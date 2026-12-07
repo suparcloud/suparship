@@ -1266,6 +1266,12 @@ func (s *Server) waitBackground(timeout time.Duration) {
 	}
 }
 
+// currentReleaseRedeployer re-runs the target stage's promotion of the release
+// it already holds, so its Git values are rewritten.
+type currentReleaseRedeployer interface {
+	RedeployCurrentRelease(ctx context.Context, project, app, target string) (KargoPromotionResult, error)
+}
+
 // verifiedReleasePromoter submits a selected release without publishing or approving it.
 type verifiedReleasePromoter interface {
 	PromoteVerifiedRelease(context.Context, string, string, string, string, string) (KargoPromotionResult, error)

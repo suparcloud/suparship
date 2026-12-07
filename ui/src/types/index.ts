@@ -863,6 +863,8 @@ export interface AppEnvironmentResponse {
 export interface PromoteRequest {
   freight?: string;
   targetEnvironment: string;
+  /** Re-run the promotion of the release targetEnvironment already holds. */
+  redeploy?: boolean;
 }
 
 /**

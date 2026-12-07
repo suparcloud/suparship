@@ -3986,6 +3986,21 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "targetEnvironment is required"})
 		return
 	}
+	if req.Redeploy {
+		if req.Freight != "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "redeploy re-runs the current release; do not set freight"})
+			return
+		}
+		resp, err := ah.redeployAppEnv(r.Context(), projectName, appName, req.TargetEnvironment)
+		if err != nil {
+			writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
+			return
+		}
+		recordAudit(r.Context(), ah.auditor, "app.redeploy", projectName, appName, audit.ResultSuccess,
+			map[string]string{"env": req.TargetEnvironment, "freight": resp.KargoPromotion.Freight})
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 
 	resp, err := ah.promoteAppEnv(r.Context(), projectName, appName, req.TargetEnvironment, req.Freight)
 	if err != nil {
@@ -3995,6 +4010,45 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 	recordAudit(r.Context(), ah.auditor, "app.promote", projectName, appName, audit.ResultSuccess,
 		map[string]string{"to": req.TargetEnvironment})
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// redeployAppEnv re-runs the Kargo promotion of the release targetEnvName
+// already holds. Kargo rewrites the environment's image tags in Git through the
+// stage's normal steps, so this repairs values that lost the promoted tag
+// without anyone editing the GitOps repo by hand.
+func (ah *appHandler) redeployAppEnv(ctx context.Context, projectName, appName, targetEnvName string) (*AppPromoteResponse, error) {
+	app, err := ah.appStore.GetApp(ctx, projectName, appName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: app %q not found in project %q", errPromoteAppNotFound, appName, projectName)
+	}
+	if app.Spec.IsDirect() {
+		return nil, fmt.Errorf("%w: direct-delivery apps deploy each environment from its values; redeploy is disabled", errPromoteBadRequest)
+	}
+	targetEnv, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, targetEnvName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: environment %q not found for app %q", errPromoteBadRequest, targetEnvName, appName)
+	}
+	if targetEnv.EnvType == domain.AppEnvPreview {
+		return nil, fmt.Errorf("%w: cannot redeploy a preview environment", errPromoteBadRequest)
+	}
+	if ov := app.Spec.EnvironmentDefaults[targetEnvName]; ov.PinnedFrom != "" {
+		return nil, fmt.Errorf("%w: environment %q is pinned to %s; unpin it first", errPromoteBadRequest, targetEnvName, pinLabel(ov.PinnedFrom, ov.PinnedImageTag))
+	}
+	redeployer, ok := ah.kargoPromoter.(currentReleaseRedeployer)
+	if !ok {
+		return nil, fmt.Errorf("%w: redeploying the current release requires Kargo", errPromoteBadRequest)
+	}
+	result, err := redeployer.RedeployCurrentRelease(ctx, projectName, appName, targetEnvName)
+	if err != nil {
+		if errors.Is(err, kube.ErrKargoNoFreight) {
+			return nil, fmt.Errorf("%w: %s has no promoted release to redeploy", errPromoteBadRequest, targetEnvName)
+		}
+		return nil, fmt.Errorf("redeploy current release: %w", err)
+	}
+	return &AppPromoteResponse{Project: projectName, App: appName, Source: targetEnvName,
+		Destination: targetEnvName, Namespace: targetEnv.Namespace, Mechanism: "kargo",
+		Message:        "Redeploy of the current release queued",
+		KargoPromotion: &KargoPromotionDTO{Name: result.Name, Stage: result.Stage, Freight: result.Freight, Phase: result.Phase}}, nil
 }
 
 // Sentinels let the per-app HTTP handler map promoteAppEnv failures back to the

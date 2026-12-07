@@ -1099,13 +1099,54 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		// re-applies the promoted tag instead of resetting it to the overlay seed
 		// (the composed analog of the single-source preserveTag). Keyed
 		// cluster → component → tagKey → tag.
+		//
+		// The committed values may sit in a different layout than the one about to
+		// be written: a single-target env keeps them under {project}/{app}/, a
+		// fan-out env under _clusters/{cluster}/. When the cluster selection grows
+		// from one to several (or shrinks back), or a cluster joins an existing
+		// fan-out, the target's own path has nothing yet, so fall back to the
+		// previous layout and then to a sibling cluster of the same env, which
+		// carries the same promoted freight. Without this the publish silently
+		// resets every component's tag to the overlay seed (often "").
+		priorValuePaths := func(target, comp string) []string {
+			clusterPath := func(cluster string) string {
+				return p.appEnvDir(repoDir, env, "_clusters", cluster, app.ProjectName, app.Name, "components", comp, "values.yaml")
+			}
+			var paths []string
+			seen := map[string]bool{}
+			add := func(path string) {
+				if !seen[path] {
+					seen[path] = true
+					paths = append(paths, path)
+				}
+			}
+			add(p.appEnvDir(repoDir, env, compValueParts(target, comp)...))
+			if fanOut {
+				add(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components", comp, "values.yaml"))
+			} else if target != "" {
+				add(clusterPath(target))
+			}
+			siblings, _ := filepath.Glob(clusterPath("*"))
+			sort.Strings(siblings)
+			for _, s := range siblings {
+				add(s)
+			}
+			return paths
+		}
 		preservedTags := map[string]map[string]map[string]string{}
 		previousValues := map[string]map[string]map[string]any{}
 		if app.Spec.CD.Managed {
 			for _, target := range targets {
 				for _, c := range app.Spec.ComposedComponents() {
-					vp := p.appEnvDir(repoDir, env, compValueParts(target.Name, c.Name)...)
-					if raw, err := os.ReadFile(vp); err == nil {
+					candidates := priorValuePaths(target.Name, c.Name)
+					for _, vp := range candidates {
+						raw, err := os.ReadFile(vp)
+						if os.IsNotExist(err) {
+							continue
+						}
+						if err != nil {
+							return fmt.Errorf("read existing component values: %w", err)
+						}
 						var values map[string]any
 						if err := yaml.Unmarshal(raw, &values); err != nil {
 							return fmt.Errorf("read existing component values: %w", err)
@@ -1114,12 +1155,17 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 							previousValues[target.Name] = map[string]map[string]any{}
 						}
 						previousValues[target.Name][c.Name] = values
-					} else if !os.IsNotExist(err) {
-						return fmt.Errorf("read existing component values: %w", err)
+						break
 					}
 
 					for _, tagKey := range componentPublishTagKeys(c, env) {
-						if tag := existingImageTag(vp, tagKey); tag != "" {
+						tag := ""
+						for _, vp := range candidates {
+							if tag = existingImageTag(vp, tagKey); tag != "" {
+								break
+							}
+						}
+						if tag != "" {
 							if preservedTags[target.Name] == nil {
 								preservedTags[target.Name] = map[string]map[string]string{}
 							}

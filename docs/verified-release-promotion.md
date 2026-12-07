@@ -43,6 +43,25 @@ configured soak time. Submission creates a pending Promotion; it does not mean
 the rollout succeeded. No explicit Freight approval is performed. A missing target is prepared in Git
 with automatic sync disabled before the Promotion is submitted.
 
+### Redeploy the current release
+
+Promoting the release an environment already holds returns the earlier
+Promotion and changes nothing. To re-run the stage's promotion steps for that
+release, for example when the environment's Git values lost the promoted image
+tag, send `redeploy` instead of `freight`:
+
+```http
+POST /api/v1/projects/{project}/apps/{app}/promote
+Content-Type: application/json
+
+{"targetEnvironment":"prod","redeploy":true}
+```
+
+Kargo rewrites the image tags through the stage's normal steps. CD is not
+paused. A redeploy is refused while the environment is pinned or another release
+is being promoted to it. In the UI it is the **Redeploy** button on the current
+image under Deployments → Previous images.
+
 ## Prerequisites and boundaries
 
 - The destination Stage must exist. A missing Application is prepared without
