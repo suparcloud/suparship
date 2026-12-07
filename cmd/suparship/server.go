@@ -3107,6 +3107,14 @@ func (a *kargoPromoterAdapter) PromoteVerifiedRelease(ctx context.Context, proje
 	return server.KargoPromotionResult{Name: info.Name, Stage: info.Stage, Freight: info.Freight, Phase: info.Phase}, nil
 }
 
+func (a *kargoPromoterAdapter) RedeployCurrentRelease(ctx context.Context, project, app, target string) (server.KargoPromotionResult, error) {
+	info, err := a.store.RedeployCurrentRelease(ctx, project, app, target)
+	if err != nil {
+		return server.KargoPromotionResult{}, err
+	}
+	return server.KargoPromotionResult{Name: info.Name, Stage: info.Stage, Freight: info.Freight, Phase: info.Phase}, nil
+}
+
 func (a *kargoPromoterAdapter) VerifiedReleaseCandidates(ctx context.Context, project, app, source, target string) ([]string, error) {
 	return a.store.VerifiedReleaseCandidates(ctx, project, app, source, target)
 }

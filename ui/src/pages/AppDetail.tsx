@@ -4623,8 +4623,8 @@ function RollbackPanel({
     load();
   }, [load]);
 
-  // A single entry is just the current image — nothing to roll back to.
-  if (!data?.available || data.candidates.length < 2) return null;
+  // Even a lone current image can be redeployed, so only hide when there is none.
+  if (!data?.available || data.candidates.length === 0) return null;
 
   const tagsLabel = (c: RollbackCandidate): string => {
     const tags = [...new Set(c.images.map((im) => im.tag).filter(Boolean))];
@@ -4655,6 +4655,32 @@ function RollbackPanel({
       await onChanged();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Rollback failed");
+    } finally {
+      setBusyFreight(null);
+    }
+  }
+
+  // Redeploy re-runs the current image's promotion so Kargo rewrites this env's
+  // image tags in Git. It repairs values that lost the promoted tag; CD is not
+  // paused.
+  async function redeploy(c: RollbackCandidate) {
+    const label = tagsLabel(c);
+    if (
+      !window.confirm(
+        `Redeploy ${label} to ${envName}?\n\n` +
+          "The current image is promoted again through the normal pipeline " +
+          "steps, which rewrites its image tags in Git. CD stays on.",
+      )
+    )
+      return;
+    setBusyFreight(c.freight);
+    try {
+      await promoteApp(project, appName, { targetEnvironment: envName, redeploy: true });
+      toast.success(`Redeploying ${label} to ${envName}.`);
+      load();
+      await onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Redeploy failed");
     } finally {
       setBusyFreight(null);
     }
@@ -4693,7 +4719,15 @@ function RollbackPanel({
                 </span>
               )}
             </div>
-            {!c.current && (
+            {c.current ? (
+              <button
+                onClick={() => redeploy(c)}
+                disabled={busyFreight !== null}
+                className="shrink-0 rounded-md border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                {busyFreight === c.freight ? "Redeploying…" : "Redeploy"}
+              </button>
+            ) : (
               <button
                 onClick={() => rollback(c)}
                 disabled={busyFreight !== null}
