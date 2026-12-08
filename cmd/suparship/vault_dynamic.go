@@ -294,3 +294,12 @@ func (d *dynamicVaultStore) LoadPlatformCredentials(ctx context.Context, name st
 }
 
 var _ secrets.PlatformCredentialStore = (*dynamicVaultStore)(nil)
+
+// Reveal must fail closed when the configured backend cannot be resolved.
+func (d *dynamicVaultStore) ReadValue(ctx context.Context, scope secrets.Scope, tier secrets.Tier, app, key string) ([]byte, bool, error) {
+	store, err := d.resolve(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return secrets.ReadValue(ctx, store, scope, tier, app, key)
+}

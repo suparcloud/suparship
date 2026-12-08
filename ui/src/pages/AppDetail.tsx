@@ -1,6 +1,10 @@
+import { EditorVisibility } from "../components/EditorVisibility";
+import { CompareEnvironments } from "../components/CompareEnvironments";
+import { ComponentDrawer } from "../components/ComponentDrawer";
+import { revealAppSecret } from "../lib/secrets";
 import { ApiError } from "../lib/api";
 import { useReadView } from "../lib/readViews";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -101,16 +105,16 @@ import type {
 // Tab types
 // ---------------------------------------------------------------------------
 
-// Variables & secrets are CONFIGURATION, not runtime observation, so they live
-// under Settings (the GitHub/Vercel model) rather than as a top-level tab under
-// the env pipeline widget — one place to configure, and the widget scopes only
-// the runtime tabs.
-type TabId = "overview" | "deployments" | "previews" | "settings" | "logs" | "traffic";
+// Runtime views use the pipeline selector. Variables and comparison own their
+// explicit scope selectors; component editing stays on Overview.
+type TabId = "compare" | "variables" | "overview" | "deployments" | "previews" | "settings" | "logs" | "traffic";
 
 // The runtime (env-scoped) views. Settings is NOT here — it renders as a
 // right-aligned gear tab, set apart as the app-level configuration destination.
 const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "Overview" },
+  { id: "variables", label: "Variables & secrets" },
+  { id: "compare", label: "Compare environments" },
   { id: "deployments", label: "Deployments" },
   { id: "previews", label: "Previews" },
   { id: "logs", label: "Logs" },
@@ -2263,7 +2267,7 @@ export function AppDetail() {
           chrome. Settings (app-level configuration) renders with no
           environment context at all. */}
       <div className="border-b border-gray-200">
-        <nav className="-mb-px flex items-center gap-6">
+        <nav className="-mb-px flex flex-wrap items-center gap-x-6 gap-y-3">
           {TABS.map((tab) => (
             <button
               key={tab.id}
@@ -2298,7 +2302,7 @@ export function AppDetail() {
 
       {/* Environment pipeline bar: stable envs as pipeline nodes, previews as
           pills — the env selector for the runtime tabs below it. */}
-      {activeTab !== "settings" && (
+      {activeTab !== "settings" && activeTab !== "variables" && activeTab !== "compare" && (
         <EnvPipelineBar
           project={project ?? ""}
           appName={appName ?? ""}
@@ -2314,8 +2318,10 @@ export function AppDetail() {
       )}
 
       {/* Tab panels */}
-      {activeTab === "overview" && (
+      {activeTab === "compare" && <CompareEnvironments data={data} onSaved={async () => {const refreshed = await getApp(data.project, data.name); setData(refreshed.app);}} />}
+      <div hidden={activeTab !== "overview"}><EditorVisibility value={activeTab === "overview"}>
         <OverviewTab
+          key={`${data.project}/${data.name}`}
           data={data}
           currentEnv={currentEnv}
           project={data.project}
@@ -2325,7 +2331,8 @@ export function AppDetail() {
           }}
           onUpgrade={() => setShowUpgradeDialog(true)}
         />
-      )}
+      </EditorVisibility></div>
+      <div hidden={activeTab !== "variables"}><EditorVisibility value={activeTab === "variables"}><EnvVarsTab key={`${data.project}/${data.name}`} project={data.project} appName={data.name} environments={data.environments} selectedEnvName={currentEnv?.envName ?? null} /></EditorVisibility></div>
       {activeTab === "deployments" && (
         <DeploymentsTab
           project={project ?? ""}
@@ -4371,40 +4378,8 @@ function SettingsTab({
   onRename: () => void;
   onDelete: () => void;
 }) {
-  // Settings is the configuration home (the GitHub/Vercel model): General for
-  // delivery/CD/clusters, Variables & secrets for runtime env config. Both are
-  // app-owned — the env widget above renders env-unscoped here.
-  const [section, setSection] = useState<"general" | "variables">("general");
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-gray-500">
-          App-level settings — these apply to the whole app, across all
-          environments.
-        </p>
-        <div className="inline-flex overflow-hidden rounded-md border border-gray-200 text-xs font-medium">
-          {(
-            [
-              ["general", "General"],
-              ["variables", "Variables & secrets"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSection(id)}
-              className={`px-3 py-1 ${
-                section === id
-                  ? "bg-gray-900 text-white"
-                  : "bg-white text-gray-500 hover:bg-gray-50"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {section === "general" ? (
         <>
           <AppValuesEditor
             data={data}
@@ -4460,14 +4435,6 @@ function SettingsTab({
             </div>
           </div>
         </>
-      ) : (
-        <EnvVarsTab
-          project={project}
-          appName={data.name}
-          environments={data.environments}
-          selectedEnvName={currentEnv?.envName ?? null}
-        />
-      )}
     </div>
   );
 }
@@ -5305,6 +5272,16 @@ function ComponentsTable({
   // every component carries a template, so the signal is component count.
   const composed = components.length > 1;
   const [expanded, setExpanded] = useState(true);
+  const [componentQuery, setComponentQuery] = useState("");
+  const [activeComponent, setActiveComponent] = useState<string | null>(null);
+  const [drawerEnvs, setDrawerEnvs] = useState<Record<string,string>>({});
+  const [visitedEnvs, setVisitedEnvs] = useState<Record<string,string[]>>({});
+  function visitEnvironment(component: string, env: string) {
+    setDrawerEnvs(old => ({...old, [component]: env}));
+    setVisitedEnvs(old => ({...old, [component]: [...new Set([...(old[component] ?? []), env])]}));
+  }
+  const manageInitialized = useRef(false);
+  const manageBaseline = useRef("");
   // Manage mode (merged from the old separate "Edit components" section): add /
   // remove / retemplate components as a draft, saved as the whole list. Structural
   // only — each component's VALUES are edited inline in its card (on-demand).
@@ -5361,6 +5338,10 @@ function ComponentsTable({
   const discEnv = currentEnv?.envName ?? manageEnvs[0] ?? "";
 
   function beginManage() {
+    setActiveComponent(null);
+    if (manageInitialized.current) {setManaging(true); return;}
+    manageInitialized.current = true;
+    manageBaseline.current = JSON.stringify(data.components.map(draftFromSummary));
     setDrafts(data.components.map(draftFromSummary));
     setManageError(null);
     setManaging(true);
@@ -5515,6 +5496,11 @@ function ComponentsTable({
       "Saving components — publishing to GitOps in the background…",
     );
     try {
+      const {app: latest} = await getApp(project, data.name);
+      if (JSON.stringify(latest.components.map(draftFromSummary)) !== manageBaseline.current) {
+        throw new Error("Component configuration changed while this draft was open. Cancel this draft and reopen Manage components to load the latest configuration.");
+      }
+
       // Send the component list (structure + preserved legacy base values) plus the
       // per-env component overlays edited in the canvas. envComponentValues covers
       // every stable env the canvas offered so cleared overlays are pruned server-
@@ -5561,6 +5547,7 @@ function ComponentsTable({
       });
       await onSaved();
       setManaging(false);
+      manageInitialized.current = false;
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save components";
       toast.error(msg, { id: progress });
@@ -5661,8 +5648,8 @@ function ComponentsTable({
       </div>
 
       {/* Manage mode: the add/remove/retemplate draft canvas (structural only). */}
-      {managing && (
-        <div className="space-y-4 p-5">
+      <ComponentDrawer open={managing} title="Manage components" onClose={() => setManaging(false)}>
+        <div className="space-y-4">
           <p className="text-xs text-gray-400">
             Add, remove, or retemplate components. Two or more make this a composed
             app (one chart source each). Expand a component's <em>values</em> to set
@@ -5713,7 +5700,7 @@ function ComponentsTable({
             </button>
             <button
               type="button"
-              onClick={() => setManaging(false)}
+              onClick={() => {if (window.confirm("Discard component-management changes?")) {setManaging(false); manageInitialized.current = false;}}}
               disabled={manageSaving}
               className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
             >
@@ -5721,9 +5708,10 @@ function ComponentsTable({
             </button>
           </div>
         </div>
-      )}
+      </ComponentDrawer>
 
-      {expanded && !managing && (
+      <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 rounded-md border border-gray-300 px-3 py-2 text-sm" />
+      <div hidden={!expanded}>
         <div className="divide-y divide-gray-50">
           {components.map((comp) => {
             const cs = componentStatus.get(comp.name);
@@ -5737,8 +5725,9 @@ function ComponentsTable({
                 : cs
                   ? `${cs.available}/${cs.replicas}`
                   : replicaLabel(comp);
+            const drawerEnv = drawerEnvs[comp.name] ?? envPanelEnv;
             return (
-              <div key={comp.name} className="px-5 py-2.5">
+              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className="px-5 py-2.5">
                 <div className="flex items-center justify-between">
                   {/* Left: name + type + visibility, plus the component's template. */}
                   <div className="flex min-w-0 flex-col gap-0.5">
@@ -5852,11 +5841,12 @@ function ComponentsTable({
                   // page: what this component actually renders with there.
                   const effEnv = effectiveComponentEnvVars(comp, comp.envEnvVars, envPanelEnv);
                   const envOverrideCount = effEnv.envVars.length;
-                  const pick = (s: "values" | "env") =>
-                    setCardSection((cur) => ({
-                      ...cur,
-                      [comp.name]: cur[comp.name] === s ? null : s,
-                    }));
+                  const pick = (s: "values" | "env") => {
+                    setManaging(false);
+                    setActiveComponent(comp.name);
+                    if (drawerEnv) visitEnvironment(comp.name, drawerEnv);
+                    setCardSection((cur) => ({...cur, [comp.name]: s}));
+                  };
                   const segClass = (active: boolean) =>
                     `inline-flex items-center gap-1 px-2.5 py-1 ${
                       active
@@ -5874,7 +5864,7 @@ function ComponentsTable({
                         Values
                         {hasValueOverrides && section !== "values" && (
                           <span className="rounded-full bg-indigo-50 px-1.5 py-px text-[10px] text-indigo-600">
-                            edited
+                            overrides
                           </span>
                         )}
                       </button>
@@ -5908,27 +5898,36 @@ function ComponentsTable({
                     overlay (the sole component IS the app); composed components
                     edit their own values. Always mounted so unsaved buffers
                     survive switching sections; `open` controls rendering. */}
+                <ComponentDrawer open={activeComponent === comp.name} title={`${comp.name} · ${drawerEnv ?? "Values"}`} onClose={() => setActiveComponent(null)}>
+                <label className="mb-4 flex items-center gap-3 text-sm">Environment
+                  <select aria-label="Environment" value={drawerEnv ?? ""} onChange={e => visitEnvironment(comp.name,e.target.value)} className="rounded-md border border-gray-300 bg-white px-3 py-2">
+                    {envPanelStableNames.map(env => <option key={env}>{env}</option>)}
+                  </select>
+                </label>
+                <div className="mb-4 flex flex-wrap gap-2">
+                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
+                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
+                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => {setActiveComponent(null); beginManage();}}>Component settings</button>
+                </div>
                 <ComponentValuesPanel
                   data={data}
                   project={project}
                   comp={comp}
-                  currentEnvName={currentEnv?.envName ?? null}
+                  currentEnvName={drawerEnv}
                   onSaved={onSaved}
                   appLevel={components.length === 1}
-                  open={cardSection[comp.name] === "values"}
+                  open={activeComponent === comp.name && cardSection[comp.name] === "values"}
                 />
                 {/* Per-component env vars: add/override is the default view;
                     inheritance curation sits collapsed inside the panel. */}
                 <div>
-                  {cardSection[comp.name] === "env" &&
-                    (() => {
+                  {(visitedEnvs[comp.name] ?? []).map(panelEnv => {
                       // The write is scoped to the environment selected at the
                       // top of the page (a preview edits its base env). The
                       // panel shows and edits the EFFECTIVE settings for it.
-                      const panelEnv = envPanelEnv;
                       const eff = effectiveComponentEnvVars(comp, comp.envEnvVars, panelEnv);
                       return (
-                        <ComponentEnvPanel
+                        <div key={panelEnv} hidden={cardSection[comp.name] !== "env" || drawerEnv !== panelEnv}><ComponentEnvPanel
                           componentName={comp.name}
                           env={panelEnv}
                           value={eff}
@@ -5968,15 +5967,16 @@ function ComponentsTable({
                               setEnvSavingFor(null);
                             }
                           }}
-                        />
+                        /></div>
                       );
-                    })()}
+                    })}
                 </div>
+                </ComponentDrawer>
               </div>
             );
           })}
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -6138,15 +6138,16 @@ function ComponentValuesPanel({
 
   const templateName = appLevel ? data.template.name : comp.template ?? "";
 
-  // Re-seed the editors whenever the persisted overlays change (e.g. after a save
+  const draftBaselines = useRef<Record<string, Record<string, unknown>>>({});
+  const persistedValuesKey = JSON.stringify(scopes.map(s => [s, storedOverride(s)]));
+  // Re-seed pristine editors whenever the persisted overlays change (e.g. after a save
   // reloads the app) — back to base ⊕ the new stored override.
   useEffect(() => {
     const m: Record<string, string> = {};
-    for (const s of scopes) m[s] = seedText(s);
-    setTexts(m);
-    touchedScopesRef.current = new Set();
+    for (const s of scopes) if (!touchedScopesRef.current.has(s)) {m[s] = seedText(s); draftBaselines.current[s] = structuredClone(storedOverride(s));}
+    setTexts(current => ({...current, ...m}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, comp]);
+  }, [persistedValuesKey]);
 
   useEffect(() => {
     listConfigVariables(project)
@@ -6158,10 +6159,11 @@ function ComponentValuesPanel({
   // values). Programmatic writes — persisted-state seeding, the projection
   // seed — don't count, so a merely-VISITED tab (whose projection seed diffs
   // structurally via its live required fields) is never saved as a side effect
-  // of saving another tab. Cleared when the app data reloads (post-save).
+  // of saving another tab. Cleared only after a successful explicit save.
   const touchedScopesRef = useRef<Set<string>>(new Set());
   const activeText = texts[scope] ?? "";
   const setActiveText = (t: string) => {
+    if (saving) return;
     touchedScopesRef.current.add(scope);
     setTexts((cur) => ({ ...cur, [scope]: t }));
   };
@@ -6424,6 +6426,12 @@ function ComponentValuesPanel({
     setSaving(true);
     const progress = toast.loading("Saving values — publishing to GitOps…");
     try {
+      const {app: latest} = await getApp(project, data.name);
+      for (const s of Object.keys(overlays)) {
+        const persisted = (appLevel ? latest.envRawValues?.[s] : latest.components.find(c => c.name === comp.name)?.envValues?.[s]) ?? {};
+        if (!deepEqual(persisted, draftBaselines.current[s] ?? {})) throw new Error(`Saved values for ${s} changed while you were editing. Your draft is preserved; compare it with the latest saved values before retrying.`);
+      }
+
       const req: UpdateAppRequest = appLevel
         ? { envRawValues: overlays }
         : {
@@ -6432,6 +6440,7 @@ function ComponentValuesPanel({
             ),
           };
       await updateApp(project, data.name, req);
+      for (const s of Object.keys(overlays)) touchedScopesRef.current.delete(s);
       toast.success(
         `Values saved for ${Object.keys(overlays).map(scopeLabel).join(", ")} and published to GitOps.`,
         { id: progress },
@@ -6444,6 +6453,19 @@ function ComponentValuesPanel({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function reloadScope() {
+    if (!window.confirm(`Discard your ${scope} draft and load its latest saved values?`)) return;
+    try {
+      const {app: latest} = await getApp(project, data.name);
+      const stored = (appLevel ? latest.envRawValues?.[scope] : latest.components.find(c => c.name === comp.name)?.envValues?.[scope]) ?? {};
+      draftBaselines.current[scope] = structuredClone(stored);
+      touchedScopesRef.current.delete(scope);
+      setTexts(old => ({...old, [scope]: stringifyOverlay(mergeOverlay(baseByScope[scope] ?? {}, stored))}));
+      setYamlError(null);
+      await onSaved();
+    } catch {toast.error("Could not load the latest values. Your draft is preserved.");}
   }
 
   const scopeLabel = (s: string) =>
@@ -6476,6 +6498,7 @@ function ComponentValuesPanel({
   // dirty; the debounced preview + tints refresh automatically). Uses Helm-safe
   // set/delete (arrays whole; empty ancestors pruned).
   const editScope = (fn: (o: Record<string, unknown>) => Record<string, unknown>) => {
+    if (saving) return;
     const cur = parseYamlOverlay(texts[scope] ?? "").value ?? {};
     touchedScopesRef.current.add(scope);
     setTexts((c) => ({ ...c, [scope]: stringifyOverlay(fn(cur)) }));
@@ -6565,23 +6588,7 @@ function ComponentValuesPanel({
               </button>
             </div>
           )}
-          <button
-            type="button"
-            onClick={save}
-            disabled={
-              saving ||
-              !dirty ||
-              yamlError !== null ||
-              (view === "form" && formInvalid)
-            }
-            className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-          >
-            {saving
-              ? "Saving…"
-              : dirtyScopes.length > 1
-                ? `Save (${dirtyScopes.length} envs)`
-                : "Save"}
-          </button>
+
         </div>
       </div>
 
@@ -6692,6 +6699,8 @@ function ComponentValuesPanel({
             }
           >
             <ValuesEditor
+              key={scope}
+              readOnly={saving}
               label={`Your override — ${scopeLabel(scope)}`}
               value={activeText}
               configVars={configVars}
@@ -6743,6 +6752,29 @@ function ComponentValuesPanel({
           </p>
         </div>
       )}
+      <div className="sticky bottom-0 mt-4 flex items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
+        <button type="button" disabled={saving} onClick={reloadScope} className="text-xs text-gray-600 hover:text-gray-900">Reload saved values</button>
+          <button
+            type="button"
+            onClick={() => {
+              const review = dirtyScopes.map(s => `${scopeLabel(s)}:\n${stringifyOverlay(overlayFor(s).overlay)}`).join("\n");
+              if (window.confirm(`Publish these overrides for ${comp.name}?\n\n${review}`)) void save();
+            }}
+            disabled={
+              saving ||
+              !dirty ||
+              yamlError !== null ||
+              (view === "form" && formInvalid)
+            }
+            className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
+          >
+            {saving
+              ? "Saving…"
+              : dirtyScopes.length > 1
+                ? `Review & save (${dirtyScopes.length} envs)`
+                : "Review & save"}
+          </button>
+      </div>
     </div>
   );
 }
@@ -6957,6 +6989,8 @@ function AppClusterSecrets({
           key={`cluster-secrets-${env}-${cluster}`}
           title={`"${cluster}" cluster secrets in "${env}"`}
           description={`Secrets for this app only when ${env} runs on the ${cluster} cluster (cluster scope, stored in the "${env}" env vault). Override global and env secrets.`}
+          resourceKey={`${project}/${appName}/env/${env}/cluster/${cluster}`}
+            revealFn={(key) => revealAppSecret(project, appName, `env/${encodeURIComponent(env)}/cluster/${encodeURIComponent(cluster)}`, key)}
           fetchFn={() => listAppClusterSecretKeys(project, appName, env, cluster)}
           upsertFn={(entries) =>
             upsertAppClusterSecrets(project, appName, env, cluster, entries)
@@ -7060,16 +7094,38 @@ function ResolvedSecretsPanel({
   );
 }
 
-function EnvVarsTab({
+function EnvVarsTab({project, appName, environments, selectedEnvName}: {
+  project: string; appName: string; environments: AppEnvironmentSummary[]; selectedEnvName: string | null;
+}) {
+  const visible = useContext(EditorVisibility);
+  const envs = environments.filter(e => e.envType !== "preview").sort((a,b) => a.order-b.order);
+  const initial = selectedEnvName && envs.some(e => e.envName === selectedEnvName) ? selectedEnvName : envs[0]?.envName ?? "all";
+  const [scope, setScope] = useState(initial);
+  const [visited, setVisited] = useState<string[]>([initial]);
+  function select(next: string) {setScope(next); setVisited(old => [...new Set([...old,next])]);}
+  return <div className="space-y-5">
+    <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium text-gray-700">Scope</span>
+      {[...envs.map(e => e.envName), "all"].map(name => <button key={name} type="button" onClick={() => select(name)} aria-pressed={scope === name}
+        className={`rounded-full border px-3 py-1 text-xs font-medium ${scope === name ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"}`}>
+        {name === "all" ? "All environments" : `${name} only`}
+      </button>)}
+    </div>
+    {visited.map(name => <div key={name} hidden={scope !== name}><EditorVisibility value={visible && scope === name}>
+      <EnvVarsScope project={project} appName={appName} environments={environments} scope={name}/>
+    </EditorVisibility></div>)}
+  </div>;
+}
+
+function EnvVarsScope({
   project,
   appName,
   environments,
-  selectedEnvName,
+  scope,
 }: {
   project: string;
   appName: string;
   environments: import("../types").AppEnvironmentSummary[];
-  selectedEnvName: string | null;
+  scope: string;
 }) {
   // Only non-preview environments are meaningful for per-env env-var overrides.
   // Sort by promotion order so stableEnvs[0] is the first stable env (the
@@ -7077,17 +7133,6 @@ function EnvVarsTab({
   const stableEnvs = environments
     .filter((e) => e.envType !== "preview")
     .sort((a, b) => a.order - b.order || a.envName.localeCompare(b.envName));
-  // Scope-first layout: exactly ONE scope's sections render at a time. This
-  // page lives under Settings — configuration, outside the runtime env context
-  // (the pipeline widget renders env-unscoped above) — so its explicit scope
-  // bar is the single selector in this context. selectedEnvName only seeds the
-  // INITIAL scope; the app-wide scope (which reaches production) is never the
-  // silent default — entering it takes an explicit click.
-  const [scope, setScope] = useState<string>(() =>
-    selectedEnvName && stableEnvs.some((e) => e.envName === selectedEnvName)
-      ? selectedEnvName
-      : (stableEnvs[0]?.envName ?? "all"),
-  );
   const activeEnv = scope !== "all" ? scope : null;
 
   // The blast-radius gate for app-wide writes (the "invalid env value took
@@ -7137,37 +7182,6 @@ function EnvVarsTab({
 
   return (
     <div className="space-y-6">
-      {/* Scope bar — the FIRST element, because scope is the one dimension
-          where a mistake reaches production. Env scopes are labeled "only";
-          "All environments" is last, amber, and never the default. */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-sm font-medium text-gray-700">Scope</span>
-        {stableEnvs.map((env) => (
-          <button
-            key={env.envName}
-            onClick={() => setScope(env.envName)}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-              scope === env.envName
-                ? "bg-gray-900 text-white"
-                : "border border-gray-200 text-gray-600 hover:bg-gray-50"
-            }`}
-          >
-            {env.envName} only
-          </button>
-        ))}
-        <button
-          onClick={() => setScope("all")}
-          title="Config applied to EVERY environment — including production"
-          className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-            scope === "all"
-              ? "bg-amber-600 text-white"
-              : "border border-amber-300 text-amber-700 hover:bg-amber-50"
-          }`}
-        >
-          All environments
-        </button>
-      </div>
-
       {scope === "all" && (
         <>
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
@@ -7187,6 +7201,8 @@ function EnvVarsTab({
           <SecretEditor
             title="Global secrets"
             description={`App secrets that are the same in EVERY environment${stableEnvNames ? ` (${stableEnvNames})` : ""}. Overridden by env- and cluster-scoped secrets.`}
+            resourceKey={`${project}/${appName}/global`}
+            revealFn={(key) => revealAppSecret(project, appName, "global", key)}
             fetchFn={() => listAppGlobalSecretKeys(project, appName)}
             upsertFn={(entries) => upsertAppGlobalSecrets(project, appName, entries)}
             deleteFn={(key) => deleteAppGlobalSecretKey(project, appName, key)}
@@ -7234,6 +7250,8 @@ function EnvVarsTab({
               key={`secrets-${activeEnv}`}
               title="Secrets"
               description={`Secrets for the ${activeEnv} environment (env scope). Override global secrets; overridden by cluster-scoped secrets.`}
+              resourceKey={`${project}/${appName}/env/${activeEnv}`}
+            revealFn={(key) => revealAppSecret(project, appName, `env/${encodeURIComponent(activeEnv)}`, key)}
               fetchFn={() => listAppEnvSecretKeys(project, appName, activeEnv)}
               upsertFn={(entries) => upsertAppEnvSecrets(project, appName, activeEnv, entries)}
               deleteFn={(key) => deleteAppEnvSecretKey(project, appName, activeEnv, key)}
@@ -7264,6 +7282,8 @@ function EnvVarsTab({
                   key={`preview-secrets-${activeEnv}`}
                   title="Preview secrets"
                   description={`Applied to every preview whose base env is ${activeEnv}. Stored as the "${appName}-env-preview" item in the "${activeEnv}" env vault.`}
+                  resourceKey={`${project}/${appName}/env/${activeEnv}/preview`}
+            revealFn={(key) => revealAppSecret(project, appName, `env/${encodeURIComponent(activeEnv)}/preview`, key)}
                   fetchFn={() => listAppPreviewSecretKeys(project, appName, activeEnv)}
                   upsertFn={(entries) =>
                     upsertAppPreviewSecrets(project, appName, activeEnv, entries)

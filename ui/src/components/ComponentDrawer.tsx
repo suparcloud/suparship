@@ -1,0 +1,116 @@
+import { EditorVisibility } from "./EditorVisibility";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+
+/** Non-modal inspector: the component list remains usable behind it. */
+export function ComponentDrawer({
+  open,
+  title,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const visible = useContext(EditorVisibility);
+  open = open && visible;
+  const [width, setWidth] = useState(900);
+  const [wide, setWide] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement as HTMLElement | null;
+    panel.current?.focus();
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        close.current();
+      }
+    };
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      trigger?.focus();
+    };
+  }, [open]);
+  return (
+    <aside
+      ref={panel}
+      hidden={!open}
+      role="dialog"
+      aria-modal="false"
+      aria-label={title}
+      tabIndex={-1}
+      className={`fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl outline-none `}
+      style={{
+        display: open ? undefined : "none",
+        width: wide
+          ? "calc(100vw - 1.5rem)"
+          : `min(${width}px, calc(100vw - 1.5rem))`,
+      }}
+    >
+      <div
+        role="separator"
+        aria-label="Resize component drawer"
+        aria-orientation="vertical"
+        aria-valuenow={width}
+        aria-valuemin={360}
+        aria-valuemax={1600}
+        tabIndex={0}
+        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-indigo-200 focus:bg-indigo-200"
+        onPointerDown={(e) => {
+          setWide(false);
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId))
+            setWidth(
+              Math.max(360, Math.min(1600, window.innerWidth - e.clientX - 12)),
+            );
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            setWide(false);
+            setWidth((w) =>
+              Math.max(
+                360,
+                Math.min(1600, w + (e.key === "ArrowLeft" ? 32 : -32)),
+              ),
+            );
+          }
+        }}
+      />
+
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-gray-50 px-5 py-4">
+        <div>
+          <h2 className="text-base font-semibold text-gray-900">{title}</h2>
+          <p className="mt-1 text-xs text-gray-500">
+            Drafts stay here when you close the drawer. Save to publish.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setWide(!wide)}
+            className="rounded-md border border-gray-300 px-3 py-1.5 text-xs"
+          >
+            {wide ? "Restore" : "Expand"}
+          </button>
+          <button
+            type="button"
+            aria-label="Close component drawer"
+            onClick={onClose}
+            className="rounded-md border border-gray-300 px-3 py-1.5 text-xs"
+          >
+            Close
+          </button>
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto p-5">{children}</div>
+    </aside>
+  );
+}
