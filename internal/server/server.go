@@ -1095,6 +1095,7 @@ func New(cfg Config) *Server {
 
 	if cfg.RegistryStore != nil && ah != nil {
 		rgh := &registryHandler{
+			orgProvider:  cfg.OrgProvider,
 			store:        cfg.RegistryStore,
 			auth:         ah,
 			logger:       cfg.Logger,

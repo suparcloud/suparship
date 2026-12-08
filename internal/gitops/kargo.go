@@ -199,6 +199,7 @@ type KargoBuildOptions struct {
 	// InsecureSkipTLSVerify disables TLS verification for image registry
 	// access. Required for HTTP-only registries (e.g. local dev registries).
 	InsecureSkipTLSVerify bool
+	RegistryInsecure      func(string) bool
 
 	// GitOpsRepoURL is the Git URL of the gitops repo that Kargo should
 	// update during promotion (to write new image tags into values.yaml).
@@ -266,7 +267,12 @@ func BuildKargoWarehouse(app *domain.App, opts KargoBuildOptions) *KargoWarehous
 				RepoURL:                img.Repository,
 				AllowTags:              img.TagPattern,
 				ImageSelectionStrategy: img.SelectionStrategy,
-				InsecureSkipTLSVerify:  opts.InsecureSkipTLSVerify,
+				InsecureSkipTLSVerify: func() bool {
+					if opts.RegistryInsecure != nil {
+						return opts.RegistryInsecure(img.Repository)
+					}
+					return opts.InsecureSkipTLSVerify
+				}(),
 			},
 		})
 	}

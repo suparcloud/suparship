@@ -3,12 +3,13 @@ package registry
 import (
 	"context"
 	"fmt"
+	"sync"
 
+	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 // Store reads and writes registry configuration from a ConfigMap.
 type Store struct {
 	client kubernetes.Interface
+	mu     sync.Mutex
 }
 
 // NewStore creates a registry Store.
@@ -29,6 +31,18 @@ func NewStore(client kubernetes.Interface) *Store {
 
 // Get returns the current registry configuration.
 func (s *Store) Get(ctx context.Context) (*Config, error) {
+	entries, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return &Config{}, nil
+	}
+	return &entries[0], nil
+}
+
+// List reads either the ordered list or the legacy singleton without changing it.
+func (s *Store) List(ctx context.Context) ([]Config, error) {
 	cm, err := s.client.CoreV1().ConfigMaps(namespace).Get(ctx, configMapName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -42,20 +56,76 @@ func (s *Store) Get(ctx context.Context) (*Config, error) {
 		return nil, ErrConfigNotFound
 	}
 
-	var cfg Config
-	if err := yaml.Unmarshal([]byte(data), &cfg); err != nil {
+	var doc struct {
+		Config     `yaml:",inline"`
+		Registries []Config `yaml:"registries"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &doc); err != nil {
 		return nil, fmt.Errorf("parse registry config: %w", err)
 	}
-	return &cfg, nil
+	if doc.Registries != nil {
+		if err := ValidateList(doc.Registries); err != nil {
+			return nil, err
+		}
+		if len(doc.Registries) > 0 && doc.Registries[0].ID == "" {
+			doc.Registries[0].ID = "default"
+		}
+		return doc.Registries, nil
+	}
+	doc.Config.ID = "default"
+	return []Config{doc.Config}, nil
 }
 
 // Save persists the registry configuration.
 func (s *Store) Save(ctx context.Context, cfg *Config) error {
-	if err := cfg.Validate(); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := s.List(ctx)
+	if err != nil && err != ErrConfigNotFound {
 		return err
 	}
+	if len(entries) == 0 {
+		entries = []Config{*cfg}
+	} else {
+		if cfg.ID == "" {
+			cfg.ID = entries[0].ID
+		}
+		entries[0] = *cfg
+	}
+	if err := s.saveAll(ctx, entries); err != nil {
+		return err
+	}
+	*cfg = entries[0]
+	return nil
+}
 
-	data, err := yaml.Marshal(cfg)
+func (s *Store) SaveAll(ctx context.Context, entries []Config) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveAll(ctx, entries)
+}
+
+func (s *Store) saveAll(ctx context.Context, entries []Config) error {
+	if err := ValidateList(entries); err != nil {
+		return err
+	}
+	for i := range entries {
+		if entries[i].ID == "" {
+			entries[i].ID = "default"
+		}
+		if err := s.saveCredentials(ctx, &entries[i]); err != nil {
+			return err
+		}
+	}
+	// Mirror the first entry for older readers and Helm/bootstrap compatibility.
+	doc := struct {
+		Config     `yaml:",inline"`
+		Registries []Config `yaml:"registries"`
+	}{Registries: entries}
+	if len(entries) > 0 {
+		doc.Config = entries[0]
+	}
+	data, err := yaml.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("marshal registry config: %w", err)
 	}

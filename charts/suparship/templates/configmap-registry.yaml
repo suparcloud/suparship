@@ -1,4 +1,4 @@
-{{- if .Values.registry.enabled }}
+{{- if or .Values.registry.enabled .Values.registries }}
 {{- if not (lookup "v1" "ConfigMap" (include "suparship.namespace" .) "suparship-registry-config") }}
 apiVersion: v1
 kind: ConfigMap
@@ -11,6 +11,15 @@ metadata:
     suparship.io/type: registry-config
 data:
   registry.yaml: |
+    {{- if .Values.registries }}
+    {{- range .Values.registries }}
+    {{- if .credentials }}
+    {{- fail "registry credentials must be supplied through authSecretRef, not Helm values" }}
+    {{- end }}
+    {{- end }}
+    registries:
+      {{- toYaml .Values.registries | nindent 6 }}
+    {{- else }}
     enabled: true
     url: {{ .Values.registry.url | quote }}
     {{- if .Values.registry.insecure }}
@@ -28,5 +37,6 @@ data:
       - {{ . | quote }}
       {{- end }}
     {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

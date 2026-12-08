@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
+	"github.com/suparcloud/suparship/internal/rbac"
 	"github.com/suparcloud/suparship/internal/registry"
 	"github.com/suparcloud/suparship/internal/session"
 )
@@ -124,5 +125,66 @@ func TestRegistryHandler_Unauthenticated(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", w.Code)
+	}
+}
+
+func TestRegistryListAPIAndWriteOnlyCredentials(t *testing.T) {
+	mux, ah := newRegistryMux(t)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.AddCookie(sessionCookieFor(ah, "admin", "org_admin"))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	w := request("PUT", "/api/v1/registry/config", `{"enabled":true,"url":"ghcr.io","authSecretRef":"original"}`)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	w = request("GET", "/api/v1/registries", "")
+	var list registryListResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Registries) != 1 || list.Registries[0].ID != "default" {
+		t.Fatal("legacy registry not first", w.Body.String())
+	}
+	list.Registries = append(list.Registries, registry.Config{ID: "second", Enabled: true, URL: "other.io", Username: "robot", Credentials: map[string]string{"password": "do-not-return"}})
+	raw, _ := json.Marshal(list)
+	w = request("PUT", "/api/v1/registries", string(raw))
+	if w.Code != 200 || bytes.Contains(w.Body.Bytes(), []byte("do-not-return")) {
+		t.Fatal("credential save or redaction failed", w.Code)
+	}
+	w = request("GET", "/api/v1/registries", "")
+	if bytes.Contains(w.Body.Bytes(), []byte("do-not-return")) {
+		t.Fatal("GET leaked credentials")
+	}
+	w = request("PUT", "/api/v1/registry/config", `{"enabled":true,"url":"updated.io"}`)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	w = request("GET", "/api/v1/registries", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Registries) != 2 || list.Registries[1].URL != "other.io" {
+		t.Fatal("legacy API erased second registry")
+	}
+}
+
+func TestRegistrySettingsRequireOrgAdmin(t *testing.T) {
+	_, ah := newRegistryMux(t)
+	h := &registryHandler{auth: ah, store: registry.NewStore(kubefake.NewSimpleClientset()), logger: slog.Default(), orgProvider: &staticOrgProvider{org: &rbac.Org{}}}
+	mux := http.NewServeMux()
+	h.registerRoutes(mux)
+	for _, method := range []string{"GET", "PUT"} {
+		req := httptest.NewRequest(method, "/api/v1/registries", bytes.NewBufferString(`{"registries":[]}`))
+		req.AddCookie(sessionCookieFor(ah, "viewer", "viewer"))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d", method, w.Code)
+		}
 	}
 }
