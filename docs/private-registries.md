@@ -29,17 +29,37 @@ For ECR, use the private registry hostname, such as
 hostname. Cloud registries always verify TLS. Generic registries accept a host
 and optional port, without a URL scheme or repository path.
 
-Credentials entered in the UI/API are write-only. They are stored in a dedicated
-Kubernetes Secret in `suparship-system`, never in the registry ConfigMap or API
-responses. An API entry can include `credentials: {"password": "..."}` or the
-cloud credential keys listed above. `authSecretRef` references an existing Secret
-in that namespace. For service principals, the Secret key is `clientSecret`.
-For ECR source credentials, the keys are `awsAccessKeyID`, `awsSecretAccessKey`
-and optionally `awsSessionToken`. Supply both access-key fields when rotating
-credentials. Blank credential fields preserve the current Secret reference.
-New credentials create/update Suparship's managed Secret; user-owned Secrets are
-never overwritten. Removing a registry removes its managed Kargo credentials;
-source Secrets are retained for recovery and can be removed separately.
+Credentials entered in the UI/API are write-only and stored in the **configured
+platform secret backend**: Kubernetes, 1Password, or HashiCorp Vault. Each registry
+uses a separate platform item named `platform.registry-<id>` in the global vault.
+These items are separate from application/shared secret items and are never folded
+into application environment secrets. The existing global-vault access policy
+still applies; this is item separation, not a separate vault permission boundary.
+For Kubernetes the vault is the `suparship-secrets-global` namespace; for
+1Password it is the configured global vault; for Vault it is the global path in
+the configured KV mount.
+
+The ConfigMap/API stores only `credentialRef: registry-<id>` plus non-secret
+settings. Credentials are held in a single concealed `credentials` field as a
+JSON-encoded byte map, so rotating a credential replaces the entire set, including
+removing any omitted AWS session token. No credential values are returned by the
+API. An entry can submit `credentials: {"password": "..."}` or the cloud keys
+listed above. Supply both access-key fields when rotating AWS credentials. Blank
+credential fields preserve the saved reference.
+
+Existing `authSecretRef` values remain readable for backward compatibility. When
+saved, those referenced Kubernetes Secrets are copied into the configured backend
+and the registry switches to `credentialRef`. The originals are retained for
+recovery; remove them separately once migration is verified. If the backend is
+unavailable, saving fails and the persisted registry configuration is unchanged.
+There is no automatic fallback to Kubernetes for either platform-credential reads
+or writes. Removing a registry removes its managed Kargo credentials; backend
+source items are retained for recovery.
+
+Changing the selected backend does not move credentials automatically. Save legacy
+registry references first, then use `suparship secrets migrate --from ... --to ...`
+before switching backends. Registry platform items are included in the `global`
+and `all` migration scopes. Alternatively, re-enter credentials in the new backend.
 
 ## Cloud setup and renewal
 
@@ -58,8 +78,9 @@ account, its client-ID annotation, and the `azure.workload.identity/use: "true"`
 pod label. Choose the Suparship workload-identity mode when Kargo does not support
 native ACR identity. These modes currently target Azure's public cloud.
 
-Suparship provisions a separate, host-scoped credential Secret in every Kargo
-project. It refreshes credentials at startup, on config save/app publish, and
+Suparship reads source credentials from the configured backend and provisions a
+separate, host-scoped runtime Secret in every Kargo project. These runtime copies
+are required by Kargo; they are not the authoritative credential store. It refreshes credentials at startup, on config save/app publish, and
 every five minutes. ECR access keys without a session token are handed to Kargo,
 which renews its own authorization token. Explicit IAM roles, temporary AWS
 credentials, Suparship workload identity, and Azure managed identity are exchanged
@@ -71,7 +92,7 @@ Kargo workload-identity mode deliberately removes Suparship-managed matching
 Secrets, allowing Kargo to use its identity. Other matching Secrets installed by
 operators may still take precedence. Cloud identities and permissions are not
 created automatically. Credential-health status checks configuration and Secret
-presence; it is not proof of live cloud access. Save responses include warnings
+or backend-item availability; it is not proof of live cloud access. Save responses include warnings
 when Kargo credential reconciliation fails; details are in the server logs.
 
 These credentials support Kargo image discovery. Workload-cluster image pulls
@@ -81,10 +102,12 @@ identity does not grant kubelets access. Existing environment metadata is retain
 ## Helm and backup
 
 The `registries` Helm value accepts the same ordered entries (without inline
-credentials). When nonempty it takes precedence over the legacy `registry`
+credentials), including `credentialRef` for an existing platform backend item. When nonempty it takes precedence over the legacy `registry`
 section. The chart seeds configuration only when its ConfigMap does not already
-exist. Export includes all registry settings and references; sealed-secret
-exports include every referenced registry credential Secret.
+exist. Export includes all registry settings and references. Backend credential values
+are not embedded in Helm exports: back up the selected backend separately or use
+the secret migration command. Sealed-secret exports still include legacy
+`authSecretRef` Secrets.
 
 ```yaml
 registries:

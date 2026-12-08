@@ -14,7 +14,7 @@ data:
     {{- if .Values.registries }}
     {{- range .Values.registries }}
     {{- if .credentials }}
-    {{- fail "registry credentials must be supplied through authSecretRef, not Helm values" }}
+    {{- fail "registry credentials must use credentialRef or legacy authSecretRef, not inline Helm values" }}
     {{- end }}
     {{- end }}
     registries:

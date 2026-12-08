@@ -15,6 +15,7 @@ import (
 
 	"github.com/suparcloud/suparship/internal/rbac"
 	"github.com/suparcloud/suparship/internal/registry"
+	"github.com/suparcloud/suparship/internal/secrets"
 	"github.com/suparcloud/suparship/internal/session"
 )
 
@@ -22,6 +23,8 @@ func newRegistryMux(t *testing.T) (*http.ServeMux, *authHandler) {
 	t.Helper()
 	client := kubefake.NewSimpleClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "suparship-system"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "reg-creds", Namespace: "suparship-system"}, Data: map[string][]byte{"password": []byte("legacy")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "original", Namespace: "suparship-system"}, Data: map[string][]byte{"password": []byte("legacy")}},
 	)
 
 	mux := http.NewServeMux()
@@ -33,7 +36,7 @@ func newRegistryMux(t *testing.T) (*http.ServeMux, *authHandler) {
 	ah.registerRoutes(mux)
 
 	rgh := &registryHandler{
-		store:  registry.NewStore(client),
+		store:  registry.NewStore(client, secrets.NewPlatformCredentialStore(secrets.NewK8sVaultStore(client))),
 		auth:   ah,
 		logger: slog.Default(),
 	}

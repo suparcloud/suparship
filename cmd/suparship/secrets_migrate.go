@@ -8,6 +8,7 @@ import (
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/registry"
 	"github.com/suparcloud/suparship/internal/secrets"
 )
 
@@ -201,4 +202,16 @@ func validateMigrateBackends(from, to string) error {
 		return fmt.Errorf("--from and --to are both %q — nothing to migrate", from)
 	}
 	return nil
+}
+
+// Registry source credentials follow the same explicit cross-backend migration
+// as application secrets. Legacy Kubernetes references migrate when saved first.
+func registryMigrationTargets(entries []registry.Config) []migrationTarget {
+	var result []migrationTarget
+	for _, entry := range entries {
+		if entry.CredentialRef != "" {
+			result = append(result, migrationTarget{scope: secrets.GlobalScope(), tier: secrets.TierPlatform, app: entry.CredentialRef})
+		}
+	}
+	return result
 }

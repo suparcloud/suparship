@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/suparcloud/suparship/internal/kube"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/registry"
 	"github.com/suparcloud/suparship/internal/secrets"
 	"github.com/suparcloud/suparship/internal/secrets/hcvault"
 	"github.com/suparcloud/suparship/internal/secrets/onepassword"
@@ -565,7 +567,13 @@ func runSecretsMigrate(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	targets := filterTargets(migrationTargets(org, projects, appsByProject, stacksByProject), scopeFlag)
+	entries, err := registry.NewStore(client).List(ctx)
+	if err != nil && !errors.Is(err, registry.ErrConfigNotFound) {
+		return fmt.Errorf("listing registry credentials for migration: %w", err)
+	}
+	targets := migrationTargets(org, projects, appsByProject, stacksByProject)
+	targets = append(targets, registryMigrationTargets(entries)...)
+	targets = filterTargets(targets, scopeFlag)
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 	res := migrateItems(ctx, exporter, toStore, targets, dryRun, logger)
 

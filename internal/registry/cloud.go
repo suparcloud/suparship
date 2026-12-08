@@ -17,7 +17,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // cloudCredentialData obtains short-lived tokens. The server reconciles these
@@ -27,16 +26,16 @@ func (s *Store) cloudCredentialData(ctx context.Context, c *Config) (map[string]
 	defer cancel()
 	if c.Provider == "ecr" {
 		opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(c.AWSRegion)}
-		if c.AuthSecretRef != "" && c.Mode() != "suparshipWorkloadIdentity" {
-			sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, c.AuthSecretRef, metav1.GetOptions{})
+		if (c.AuthSecretRef != "" || c.CredentialRef != "") && c.Mode() != "suparshipWorkloadIdentity" {
+			sec, err := s.credentialData(ctx, c)
 			if err != nil {
 				return nil, err
 			}
-			id, key := string(sec.Data["awsAccessKeyID"]), string(sec.Data["awsSecretAccessKey"])
+			id, key := string(sec["awsAccessKeyID"]), string(sec["awsSecretAccessKey"])
 			if id == "" || key == "" {
 				return nil, fmt.Errorf("AWS credential secret requires awsAccessKeyID and awsSecretAccessKey")
 			}
-			opts = append(opts, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(id, key, string(sec.Data["awsSessionToken"]))))
+			opts = append(opts, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(id, key, string(sec["awsSessionToken"]))))
 		}
 		cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 		if err != nil {

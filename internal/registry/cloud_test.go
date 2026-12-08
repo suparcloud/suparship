@@ -8,6 +8,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/containers/azcontainerregistry"
+	"github.com/suparcloud/suparship/internal/secrets"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +55,7 @@ func TestECRRoleTokenRefreshAndFailurePreservesCredential(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()
-	store := NewStore(client)
+	store := NewStore(client, secrets.NewPlatformCredentialStore(secrets.NewMemVaultStore()))
 	entries := []Config{{ID: "default", Enabled: true, URL: "123456789012.dkr.ecr.us-east-1.amazonaws.com", Provider: "ecr", AuthMode: "iamRole", AWSRegion: "us-east-1", RoleARN: "arn:aws:iam::123456789012:role/registry-reader", ExternalID: "registry-external", Credentials: map[string]string{"awsAccessKeyID": "source-key", "awsSecretAccessKey": "source-secret"}}}
 	if err := store.SaveAll(ctx, entries); err != nil {
 		t.Fatal(err)

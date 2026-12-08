@@ -14,6 +14,7 @@ export interface RegistryConfig {
   url: string;
   username?: string;
   authSecretRef?: string;
+  credentialRef?: string;
   credentialExpiresAt?: string;
   environments?: string[];
   /** Disable TLS verification for Kargo Warehouse subscriptions — plain-HTTP

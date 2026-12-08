@@ -342,7 +342,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				return string(sec.Data[key]), nil
 			}
 		}
-		vaultStore = newDynamicVaultStore(
+		platformVault := newDynamicVaultStore(
 			orgProvider,
 			secrets.NewK8sVaultStore(client),
 			func(ctx context.Context, token string) (onepassword.SAClient, error) {
@@ -366,9 +366,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			},
 			readTokenSecret(secrets.VaultTokenSecretName, secrets.VaultTokenSecretKey),
 		)
+		vaultStore = platformVault
 		gitopsConfigStore = gitops.NewConfigStore(client)
 		templateRegistryStore = tpl.NewRegistryStore(client)
-		registryStore = registry.NewStore(client)
+		registryStore = registry.NewStore(client, platformVault)
 		// Build the per-cluster client pool so sealing certs can be fetched
 		// directly from each registered cluster's kubeseal controller.
 		clusterPool = k8s.NewClusterClientPool(kubeDeps.ClusterStore, k8s.WithRateLimit(kubeQPS, kubeBurst))

@@ -123,7 +123,7 @@ export function RegistrySettings() {
             <Field
               label={label}
               help={
-                config.authSecretRef
+                config.credentialRef || config.authSecretRef
                   ? "Leave blank to keep the saved credentials."
                   : undefined
               }
@@ -196,6 +196,7 @@ export function RegistrySettings() {
                             : "basic",
                       credentials: undefined,
                       authSecretRef: undefined,
+                      credentialRef: undefined,
                       insecure: false,
                     });
                   }}
@@ -214,6 +215,7 @@ export function RegistrySettings() {
                       authMode: e.target.value,
                       credentials: undefined,
                       authSecretRef: undefined,
+                      credentialRef: undefined,
                     })
                   }
                 >
@@ -304,6 +306,12 @@ export function RegistrySettings() {
                   </p>
                 </>
               )}
+              {config.credentialRef && (
+                <p className="text-sm text-gray-500">
+                  Credentials saved in the configured platform secret backend.
+                  Enter new credentials to rotate them.
+                </p>
+              )}
               {mode === "workloadIdentity" ? (
                 <p className="text-sm text-gray-600">
                   {provider === "ecr"
@@ -311,13 +319,14 @@ export function RegistrySettings() {
                     : "Configure Azure Workload Identity on Kargo’s controller service account with AcrPull permissions. Your Kargo version must support ACR workload identity."}{" "}
                   Kargo obtains and refreshes its own credentials.
                 </p>
-              ) : mode === "managedIdentity" ||
+              ) : config.credentialRef ||
+                mode === "managedIdentity" ||
                 mode === "suparshipWorkloadIdentity" ? null : (
                 text(
-                  "Existing credential Secret (optional)",
+                  "Legacy Kubernetes Secret (optional)",
                   "authSecretRef",
                   "",
-                  "Use a Secret in suparship-system, or enter credentials above. New credentials are stored securely in a managed Secret.",
+                  "Existing Secrets in suparship-system are migrated to the configured platform secret backend on save.",
                 )
               )}
               <Field label="Credential expiry (optional)">

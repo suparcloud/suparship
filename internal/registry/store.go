@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"github.com/suparcloud/suparship/internal/secrets"
 	"sync"
 
 	"gopkg.in/yaml.v3"
@@ -20,13 +21,18 @@ const (
 
 // Store reads and writes registry configuration from a ConfigMap.
 type Store struct {
-	client kubernetes.Interface
-	mu     sync.Mutex
+	client           kubernetes.Interface
+	mu               sync.Mutex
+	credentialsStore secrets.PlatformCredentialStore
 }
 
 // NewStore creates a registry Store.
-func NewStore(client kubernetes.Interface) *Store {
-	return &Store{client: client}
+func NewStore(client kubernetes.Interface, credentialStores ...secrets.PlatformCredentialStore) *Store {
+	s := &Store{client: client}
+	if len(credentialStores) > 0 {
+		s.credentialsStore = credentialStores[0]
+	}
+	return s
 }
 
 // Get returns the current registry configuration.
@@ -89,6 +95,11 @@ func (s *Store) Save(ctx context.Context, cfg *Config) error {
 	} else {
 		if cfg.ID == "" {
 			cfg.ID = entries[0].ID
+		}
+		// Older clients do not know credentialRef. Preserve the saved backend
+		// reference when their first-entry update supplies no alternative source.
+		if cfg.CredentialRef == "" && cfg.AuthSecretRef == "" && cfg.ID == entries[0].ID {
+			cfg.CredentialRef = entries[0].CredentialRef
 		}
 		entries[0] = *cfg
 	}

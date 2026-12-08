@@ -96,30 +96,30 @@ func (s *Store) EnsureKargoCred(ctx context.Context, projectNamespace string) er
 
 func (s *Store) kargoCredentialData(ctx context.Context, cfg *Config) (map[string][]byte, error) {
 	if cfg.Mode() == "accessKey" {
-		sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, cfg.AuthSecretRef, metav1.GetOptions{})
+		sec, err := s.credentialData(ctx, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("read AWS credential secret: %w", err)
 		}
-		if len(sec.Data["awsAccessKeyID"]) == 0 || len(sec.Data["awsSecretAccessKey"]) == 0 {
+		if len(sec["awsAccessKeyID"]) == 0 || len(sec["awsSecretAccessKey"]) == 0 {
 			return nil, fmt.Errorf("AWS credential secret requires awsAccessKeyID and awsSecretAccessKey")
 		}
-		if len(sec.Data["awsSessionToken"]) > 0 {
+		if len(sec["awsSessionToken"]) > 0 {
 			return s.cloudCredentialData(ctx, cfg)
 		}
-		return map[string][]byte{"awsRegion": []byte(cfg.AWSRegion), "awsAccessKeyID": sec.Data["awsAccessKeyID"], "awsSecretAccessKey": sec.Data["awsSecretAccessKey"]}, nil
+		return map[string][]byte{"awsRegion": []byte(cfg.AWSRegion), "awsAccessKeyID": sec["awsAccessKeyID"], "awsSecretAccessKey": sec["awsSecretAccessKey"]}, nil
 	}
 	if cfg.Mode() == "iamRole" || cfg.Mode() == "managedIdentity" || cfg.Mode() == "suparshipWorkloadIdentity" {
 		return s.cloudCredentialData(ctx, cfg)
 	}
 	if cfg.Mode() == "servicePrincipal" {
-		sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, cfg.AuthSecretRef, metav1.GetOptions{})
+		sec, err := s.credentialData(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
-		if len(sec.Data["clientSecret"]) == 0 {
+		if len(sec["clientSecret"]) == 0 {
 			return nil, fmt.Errorf("ACR secret requires clientSecret")
 		}
-		return map[string][]byte{"username": []byte(cfg.ClientID), "password": sec.Data["clientSecret"]}, nil
+		return map[string][]byte{"username": []byte(cfg.ClientID), "password": sec["clientSecret"]}, nil
 	}
 	username, password, err := s.credentials(ctx, cfg)
 	if err != nil {
@@ -175,21 +175,21 @@ func (s *Store) upsertNamedKargoCredSecret(ctx context.Context, ns, name string,
 // "password" key (username taken from the config, then the secret) and a
 // kubernetes.io/dockerconfigjson secret.
 func (s *Store) credentials(ctx context.Context, cfg *Config) (username, password string, err error) {
-	if cfg.AuthSecretRef == "" {
+	if cfg.AuthSecretRef == "" && cfg.CredentialRef == "" {
 		return cfg.Username, "", nil
 	}
-	sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, cfg.AuthSecretRef, metav1.GetOptions{})
+	sec, err := s.credentialData(ctx, cfg)
 	if err != nil {
 		return "", "", fmt.Errorf("get registry auth secret %q: %w", cfg.AuthSecretRef, err)
 	}
-	if pw, ok := sec.Data["password"]; ok && len(pw) > 0 {
+	if pw, ok := sec["password"]; ok && len(pw) > 0 {
 		u := cfg.Username
 		if u == "" {
-			u = string(sec.Data["username"])
+			u = string(sec["username"])
 		}
 		return u, string(pw), nil
 	}
-	if dcj, ok := sec.Data[corev1.DockerConfigJsonKey]; ok && len(dcj) > 0 {
+	if dcj, ok := sec[corev1.DockerConfigJsonKey]; ok && len(dcj) > 0 {
 		return credentialsFromDockerConfig(dcj, cfg.URL, cfg.Username)
 	}
 	return "", "", fmt.Errorf("registry auth secret %q has neither a password nor a %s key", cfg.AuthSecretRef, corev1.DockerConfigJsonKey)

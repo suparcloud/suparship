@@ -308,7 +308,8 @@ secrets:
 
 # -- Container registry for private image pulls (optional)
 # -- Ordered registry list. When set, supersedes the legacy registry section.
-# Credentials must be referenced using authSecretRef; never put secrets here.
+# Credentials use credentialRef in the configured platform secret backend.
+# Legacy authSecretRef references remain supported; never put secret values here.
 # - id: production
 #   enabled: true
 #   url: 123456789012.dkr.ecr.us-east-1.amazonaws.com

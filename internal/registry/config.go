@@ -18,14 +18,15 @@ var (
 // Config is the container registry configuration persisted in the
 // suparship-registry-config ConfigMap.
 type Config struct {
-	ID         string `json:"id,omitempty" yaml:"id,omitempty"`
-	Name       string `json:"name,omitempty" yaml:"name,omitempty"`
-	Provider   string `json:"provider,omitempty" yaml:"provider,omitempty"`
-	AuthMode   string `json:"authMode,omitempty" yaml:"authMode,omitempty"`
-	AWSRegion  string `json:"awsRegion,omitempty" yaml:"awsRegion,omitempty"`
-	RoleARN    string `json:"roleArn,omitempty" yaml:"roleArn,omitempty"`
-	ExternalID string `json:"externalId,omitempty" yaml:"externalId,omitempty"`
-	ClientID   string `json:"clientId,omitempty" yaml:"clientId,omitempty"`
+	CredentialRef string `json:"credentialRef,omitempty" yaml:"credentialRef,omitempty"`
+	ID            string `json:"id,omitempty" yaml:"id,omitempty"`
+	Name          string `json:"name,omitempty" yaml:"name,omitempty"`
+	Provider      string `json:"provider,omitempty" yaml:"provider,omitempty"`
+	AuthMode      string `json:"authMode,omitempty" yaml:"authMode,omitempty"`
+	AWSRegion     string `json:"awsRegion,omitempty" yaml:"awsRegion,omitempty"`
+	RoleARN       string `json:"roleArn,omitempty" yaml:"roleArn,omitempty"`
+	ExternalID    string `json:"externalId,omitempty" yaml:"externalId,omitempty"`
+	ClientID      string `json:"clientId,omitempty" yaml:"clientId,omitempty"`
 	// Credentials is write-only and is never stored in the ConfigMap.
 	Credentials map[string]string `json:"credentials,omitempty" yaml:"-"`
 
@@ -60,6 +61,16 @@ func (c *Config) Validate() error {
 	}
 	if c.AuthSecretRef != "" && (len(c.AuthSecretRef) > 253 || !regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`).MatchString(c.AuthSecretRef)) {
 		return fmt.Errorf("registry: invalid secret reference")
+	}
+	id := c.ID
+	if id == "" {
+		id = "default"
+	}
+	if c.CredentialRef != "" && c.CredentialRef != "registry-"+id {
+		return fmt.Errorf("registry: credential reference must belong to this registry")
+	}
+	if c.CredentialRef != "" && c.AuthSecretRef != "" {
+		return fmt.Errorf("registry: choose a platform credential reference or a legacy Secret reference")
 	}
 	if !c.Enabled {
 		return nil

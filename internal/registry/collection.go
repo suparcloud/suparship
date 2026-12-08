@@ -3,8 +3,6 @@ package registry
 import (
 	"context"
 	"fmt"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"strings"
 )
@@ -50,8 +48,9 @@ func ValidateList(entries []Config) error {
 	return nil
 }
 
-// saveCredentials creates a dedicated Secret rather than modifying a user-owned
-// reference. Empty credential submissions preserve the existing reference.
+// saveCredentials writes to the selected platform backend. Existing Kubernetes
+// references migrate on save when a backend is wired; their source Secrets are
+// retained so a failed ConfigMap write cannot lose the previous credentials.
 func (s *Store) saveCredentials(ctx context.Context, c *Config) error {
 	data := map[string][]byte{}
 	for key, value := range c.Credentials {
@@ -61,26 +60,54 @@ func (s *Store) saveCredentials(ctx context.Context, c *Config) error {
 	}
 	c.Credentials = nil
 	if len(data) == 0 {
-		return nil
-	}
-	if c.Mode() == "accessKey" && (len(data["awsAccessKeyID"]) == 0 || len(data["awsSecretAccessKey"]) == 0) {
-		return fmt.Errorf("registry: provide both AWS access key ID and secret access key")
-	}
-	name := "suparship-registry-auth-" + c.ID
-	sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		sec = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{"suparship.io/registry-id": c.ID}}, Data: data}
-		_, err = s.client.CoreV1().Secrets(namespace).Create(ctx, sec, metav1.CreateOptions{})
-	} else if err == nil {
-		if sec.Labels["suparship.io/registry-id"] != c.ID {
-			return fmt.Errorf("registry: credential secret name is already in use")
+		if c.CredentialRef != "" || c.AuthSecretRef == "" || s.credentialsStore == nil {
+			return nil
 		}
-		sec.Data = data
-		_, err = s.client.CoreV1().Secrets(namespace).Update(ctx, sec, metav1.UpdateOptions{})
+		var err error
+		data, err = s.credentialData(ctx, c)
+		if err != nil {
+			return fmt.Errorf("read legacy registry credentials for migration: %w", err)
+		}
 	}
+	if s.credentialsStore == nil {
+		return fmt.Errorf("registry: platform secrets backend is not configured")
+	}
+	ref := "registry-" + c.ID
+	if err := s.credentialsStore.SavePlatformCredentials(ctx, ref, data); err != nil {
+		return fmt.Errorf("save registry credentials to platform backend: %w", err)
+	}
+	c.CredentialRef = ref
+	c.AuthSecretRef = ""
+	return nil
+}
+
+// credentialData is the only source-credential read path. A configured backend
+// reference never falls back to Kubernetes on a missing item or backend error.
+func (s *Store) credentialData(ctx context.Context, c *Config) (map[string][]byte, error) {
+	if c.CredentialRef != "" {
+		if s.credentialsStore == nil {
+			return nil, fmt.Errorf("registry: platform secrets backend is not configured")
+		}
+		return s.credentialsStore.LoadPlatformCredentials(ctx, c.CredentialRef)
+	}
+	if c.AuthSecretRef == "" {
+		return nil, fmt.Errorf("registry: credentials are not configured")
+	}
+	sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, c.AuthSecretRef, metav1.GetOptions{})
 	if err != nil {
-		return fmt.Errorf("save registry credentials: %w", err)
+		return nil, err
 	}
-	c.AuthSecretRef = name
+	return sec.Data, nil
+}
+
+// CheckCredentials reports availability without exposing secret values to HTTP handlers.
+func (s *Store) CheckCredentials(ctx context.Context, c *Config) error {
+	data, err := s.credentialData(ctx, c)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("registry: credential item is empty")
+	}
 	return nil
 }

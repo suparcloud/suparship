@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"fmt"
+	"github.com/suparcloud/suparship/internal/secrets"
 	"strings"
 	"testing"
 
@@ -13,11 +15,13 @@ import (
 func TestLegacyRegistryMigratesFirstAndLegacySavePreservesList(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: configMapName, Namespace: namespace}, Data: map[string]string{configMapKey: "enabled: true\nurl: ghcr.io\nusername: robot\nauthSecretRef: original\ninsecure: true\nenvironments: [prod]\n"}})
-	store := NewStore(client)
+	backend := secrets.NewPlatformCredentialStore(secrets.NewMemVaultStore())
+	store := NewStore(client, backend)
 	entries, err := store.List(ctx)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("legacy list: %v %v", entries, err)
 	}
+	seedAuthSecret(t, store, "original", map[string][]byte{"password": []byte("original-password")})
 	first := entries[0]
 	if first.ID != "default" || first.AuthSecretRef != "original" || !first.Insecure || first.Environments[0] != "prod" {
 		t.Fatalf("lost legacy fields: %+v", first)
@@ -30,7 +34,7 @@ func TestLegacyRegistryMigratesFirstAndLegacySavePreservesList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].URL != "ghcr.io" || got[0].AuthSecretRef != "original" {
+	if len(got) != 2 || got[0].URL != "ghcr.io" || got[0].CredentialRef != "registry-default" {
 		t.Fatalf("migration changed order: %+v", got)
 	}
 	if got[1].Credentials != nil || entries[1].Credentials != nil {
@@ -40,9 +44,13 @@ func TestLegacyRegistryMigratesFirstAndLegacySavePreservesList(t *testing.T) {
 	if strings.Contains(cm.Data[configMapKey], "private-password") {
 		t.Fatal("password leaked to ConfigMap")
 	}
-	sec, err := client.CoreV1().Secrets(namespace).Get(ctx, got[1].AuthSecretRef, metav1.GetOptions{})
-	if err != nil || string(sec.Data["password"]) != "private-password" {
-		t.Fatal("missing credential Secret", err)
+	data, err := backend.LoadPlatformCredentials(ctx, got[1].CredentialRef)
+	if err != nil || string(data["password"]) != "private-password" {
+		t.Fatal("missing backend credentials", err)
+	}
+	savedSecrets, _ := client.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{})
+	if len(savedSecrets.Items) != 1 || savedSecrets.Items[0].Name != "original" {
+		t.Fatal("created plaintext source Secret outside backend")
 	}
 	first.Name = "Updated"
 	if err := store.Save(ctx, &first); err != nil {
@@ -55,16 +63,18 @@ func TestLegacyRegistryMigratesFirstAndLegacySavePreservesList(t *testing.T) {
 	if err := store.SaveAll(ctx, got); err != nil {
 		t.Fatal(err)
 	}
-	sec, _ = client.CoreV1().Secrets(namespace).Get(ctx, got[1].AuthSecretRef, metav1.GetOptions{})
-	if string(sec.Data["password"]) != "private-password" {
+	data, err = backend.LoadPlatformCredentials(ctx, got[1].CredentialRef)
+	if err != nil || string(data["password"]) != "private-password" {
 		t.Fatal("save without credentials lost password")
 	}
+
 }
 
 func TestMultipleKargoCredentialsAndCleanup(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()
-	store := NewStore(client)
+	backend := secrets.NewPlatformCredentialStore(secrets.NewMemVaultStore())
+	store := NewStore(client, backend)
 	entries := []Config{
 		{ID: "default", Enabled: true, URL: "ghcr.io", Username: "robot", Credentials: map[string]string{"password": "first"}},
 		{ID: "ecr", Enabled: true, URL: "123456789012.dkr.ecr.us-east-1.amazonaws.com", Provider: "ecr", AuthMode: "accessKey", AWSRegion: "us-east-1", Credentials: map[string]string{"awsAccessKeyID": "key", "awsSecretAccessKey": "secret"}},
@@ -145,5 +155,71 @@ func TestRegistryEmptyListStaysEmpty(t *testing.T) {
 	entries, err := store.List(ctx)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("%v %v", entries, err)
+	}
+}
+
+type failingCredentialBackend struct{}
+
+func (failingCredentialBackend) SavePlatformCredentials(context.Context, string, map[string][]byte) error {
+	return fmt.Errorf("backend unavailable")
+}
+func (failingCredentialBackend) LoadPlatformCredentials(context.Context, string) (map[string][]byte, error) {
+	return nil, fmt.Errorf("backend unavailable")
+}
+
+func TestRegistryBackendFailureDoesNotFallBackOrChangeConfig(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	store := NewStore(client)
+	cfg := Config{ID: "default", Enabled: true, URL: "ghcr.io", AuthSecretRef: "original"}
+	seedAuthSecret(t, store, "original", map[string][]byte{"password": []byte("original")})
+	if err := store.Save(ctx, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	store.credentialsStore = failingCredentialBackend{}
+	cfg.Credentials = map[string]string{"password": "new"}
+	if err := store.Save(ctx, &cfg); err == nil {
+		t.Fatal("expected backend error")
+	}
+	persisted, err := store.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.AuthSecretRef != "original" || persisted.CredentialRef != "" {
+		t.Fatal("failed save changed persisted reference")
+	}
+	secretsList, _ := client.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{})
+	if len(secretsList.Items) != 1 {
+		t.Fatal("created fallback Secret")
+	}
+	persisted.CredentialRef = "registry-default"
+	if _, err := store.credentialData(ctx, persisted); err == nil {
+		t.Fatal("read fell back to original Secret")
+	}
+}
+
+func TestRegistryMissingBackendRefusedForNewCredentials(t *testing.T) {
+	store := NewStore(fake.NewSimpleClientset())
+	if err := store.SaveAll(context.Background(), []Config{{ID: "default", Enabled: true, URL: "ghcr.io", Credentials: map[string]string{"password": "secret"}}}); err == nil {
+		t.Fatal("new credentials accepted without a backend")
+	}
+}
+
+func TestLegacyUpdatePreservesBackendCredentialReference(t *testing.T) {
+	ctx := context.Background()
+	backend := secrets.NewPlatformCredentialStore(secrets.NewMemVaultStore())
+	store := NewStore(fake.NewSimpleClientset(), backend)
+	if err := store.SaveAll(ctx, []Config{{ID: "default", Enabled: true, URL: "ghcr.io", Credentials: map[string]string{"password": "saved"}}}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := Config{Enabled: true, URL: "ghcr.io", Username: "updated"}
+	if err := store.Save(ctx, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.CredentialRef != "registry-default" {
+		t.Fatal("old client lost backend credential reference")
+	}
+	if err := store.CheckCredentials(ctx, &legacy); err != nil {
+		t.Fatal(err)
 	}
 }

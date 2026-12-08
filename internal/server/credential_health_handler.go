@@ -179,7 +179,7 @@ func (h *credentialHealthHandler) checkRegistries(ctx context.Context) []Credent
 
 func (h *credentialHealthHandler) checkRegistryConfig(ctx context.Context, cfg registry.Config, name string) CredentialStatus {
 	cs := CredentialStatus{Name: name}
-	if cfg.Enabled && (cfg.Mode() == "workloadIdentity" || cfg.Mode() == "suparshipWorkloadIdentity" || cfg.Mode() == "managedIdentity" || (cfg.Mode() == "iamRole" && cfg.AuthSecretRef == "")) {
+	if cfg.Enabled && (cfg.Mode() == "workloadIdentity" || cfg.Mode() == "suparshipWorkloadIdentity" || cfg.Mode() == "managedIdentity" || (cfg.Mode() == "iamRole" && cfg.AuthSecretRef == "" && cfg.CredentialRef == "")) {
 		cs.Status = credStatusHealthy
 		cs.Message = "Cloud identity configured; access is verified when authenticating to the registry"
 		return cs
@@ -190,6 +190,16 @@ func (h *credentialHealthHandler) checkRegistryConfig(ctx context.Context, cfg r
 		return cs
 	}
 
+	if cfg.CredentialRef != "" {
+		cs.SecretRef = cfg.CredentialRef
+		cs.ExpiresAt = cfg.CredentialExpiresAt
+		if err := h.registryStore.CheckCredentials(ctx, &cfg); err != nil {
+			cs.Status = credStatusMissing
+			cs.Message = "Registry credentials unavailable in the configured platform secret backend"
+			return cs
+		}
+		return h.applyExpiry(cs, cfg.CredentialExpiresAt)
+	}
 	if cfg.AuthSecretRef == "" {
 		cs.Status = credStatusNotConfigured
 		cs.Message = "No auth secret reference configured"
