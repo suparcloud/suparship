@@ -84,3 +84,10 @@
 .configuration-comparison td { padding:18px; }
 .configuration-comparison td:nth-child(3) { color:#8e5c4f; }
 .configuration-comparison td:nth-child(4) { color:#19765c; }
+.component-draft-bar { position:fixed; bottom:0; left:224px; right:0; z-index:45; display:flex; align-items:center; gap:16px; padding:16px 28px; background:white; border-top:1px solid #dce2e8; box-shadow:0 -4px 18px #192b3808; font-size:13px; }
+.component-draft-bar > div { flex:1; }
+.component-draft-bar p { color:#72818d; font-size:11px; margin-top:4px; }
+.component-draft-bar button { border:1px solid #dce1e7; border-radius:7px; padding:10px 14px; }
+.component-draft-bar .draft-primary { background:#226f7d; color:white; border-color:#226f7d; }
+.component-draft-bar button:disabled { opacity:.45; }
+@media(max-width:900px) { .component-draft-bar { left:0; flex-wrap:wrap; padding:12px 16px; } }

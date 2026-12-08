@@ -1,3 +1,4 @@
+import { ComponentDraftContext, ComponentDraftWorkspace } from "../components/ComponentDraftWorkspace";
 import { AppConfigurationTable } from "../components/AppConfigurationTable";
 import "./AppDetail.css";
 import { EditorVisibility } from "../components/EditorVisibility";
@@ -4236,14 +4237,14 @@ function OverviewTab({
 
       {/* Components: view + per-component values (on-demand) + manage
           (add/remove/retemplate), all in one section. */}
-      <ComponentsTable
+      <ComponentDraftWorkspace data={data} onSaved={onSaved}><ComponentsTable
         data={data}
         components={data.components}
         currentEnv={currentEnv}
         project={project}
         onSaved={onSaved}
         onUpgrade={onUpgrade}
-      />
+      /></ComponentDraftWorkspace>
 
       <details className="rounded-lg border border-gray-200 bg-white px-4 py-3" open={!!currentEnv?.suspended || !!currentEnv?.pinnedTag}>
         <summary className="cursor-pointer text-sm font-medium text-gray-600">Environment actions & details</summary>
@@ -5977,6 +5978,7 @@ function ComponentValuesPanel({
   // reopen because the component stays mounted; we just render nothing.
   open: boolean;
 }) {
+  const workspace = useContext(ComponentDraftContext);
   const stableEnvs = (data.environments ?? [])
     .filter((e) => e.envType !== "preview")
     .map((e) => e.envName);
@@ -6096,7 +6098,7 @@ function ComponentValuesPanel({
   const touchedScopesRef = useRef<Set<string>>(new Set());
   const activeText = texts[scope] ?? "";
   const setActiveText = (t: string) => {
-    if (saving) return;
+    if (saving || workspace?.locked) return;
     touchedScopesRef.current.add(scope);
     setTexts((cur) => ({ ...cur, [scope]: t }));
   };
@@ -6126,6 +6128,30 @@ function ComponentValuesPanel({
     parsedActive.value ?? {},
   );
   const dirty = dirtyScopes.length > 0;
+  const sharedScopes = Object.fromEntries(dirtyScopes.map(s => [s, {
+    before: draftBaselines.current[s] ?? {},
+    after: overlayFor(s).overlay,
+    error: overlayFor(s).error,
+  }]));
+  const sharedKey = JSON.stringify(sharedScopes);
+  useEffect(() => {
+    workspace?.report(comp.name, dirtyScopes.length ? {
+      component: comp.name, appLevel, scopes: sharedScopes,
+      discard: () => {
+        touchedScopesRef.current.clear();
+        setTexts(Object.fromEntries(scopes.map(s => [s, stringifyOverlay(mergeOverlay(baseByScope[s] ?? {}, storedOverride(s)))])));
+        setYamlError(null);
+      },
+      committed: () => {
+        for (const [s, change] of Object.entries(sharedScopes)) {
+          touchedScopesRef.current.delete(s);
+          draftBaselines.current[s] = structuredClone(change.after);
+        }
+      },
+    } : null);
+  }, [sharedKey, workspace?.report]);
+  useEffect(() => () => workspace?.report(comp.name, null), [workspace?.report, comp.name]);
+
 
   // The env whose effective values we preview: the selected env scope, else the
   // currently-viewed env, else the first stable env.
@@ -6690,6 +6716,7 @@ function ComponentValuesPanel({
           <button
             type="button"
             onClick={() => {
+              if (workspace) {workspace.review(); return;}
               const review = dirtyScopes.map(s => `${scopeLabel(s)}:\n${stringifyOverlay(overlayFor(s).overlay)}`).join("\n");
               if (window.confirm(`Publish these overrides for ${comp.name}?\n\n${review}`)) void save();
             }}

@@ -256,6 +256,33 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
     .click();
   const box = await page.getByRole("dialog").boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 390);
+
+  await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
+  await page.setViewportSize({width:1440,height:1000});
+  await page.getByRole("button",{name:/^Values/}).nth(1).click();
+  await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 4");
+  await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
+  await expect(page.getByRole("region",{name:"Pending component changes"})).toContainText("3 pending changes across 2 components");
+  await page.getByRole("region",{name:"Pending component changes"}).getByRole("button",{name:"Review & save (3)"}).click();
+  const reviewDialog = page.getByRole("dialog",{name:"Review component changes"});
+  await expect(reviewDialog).toContainText("valkey-internal · staging");
+  await page.screenshot({path:test.info().outputPath("shared-review.png")});
+  await reviewDialog.getByRole("button",{name:"Save all component changes"}).click();
+  await expect(reviewDialog.getByRole("alert")).toContainText("changed since editing began");
+  assert.equal(writes.length,1);
+  app.components[0].envValues.production = {replicaCount:2};
+  await reviewDialog.getByRole("button",{name:"Save all component changes"}).click();
+  await expect(reviewDialog).toHaveCount(0);
+  assert.equal(writes.length,2);
+  assert.deepEqual(writes[1],{envComponentValues:{staging:{web:{replicaCount:7},"valkey-internal":{replicaCount:4}},production:{web:{replicaCount:9}}}});
+  await expect(page.getByRole("region",{name:"Pending component changes"})).toHaveCount(0);
+  await page.getByRole("button",{name:/^Values/}).nth(1).click();
+  await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 12");
+  await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
+  page.once("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Discard all",exact:true}).click();
+  await expect(page.getByRole("region",{name:"Pending component changes"})).toHaveCount(0);
+  assert.equal(writes.length,2);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: draft retention across refresh/close/environment/tab, secret hiding, management options, comparison review, mobile drawer",
