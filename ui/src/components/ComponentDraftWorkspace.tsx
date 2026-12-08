@@ -69,7 +69,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
         if(e.key==="Tab") {
           const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
           const first = buttons[0], last = buttons[buttons.length-1];
-          if(!first) {e.preventDefault(); return;}
+          if(!first || !last) {e.preventDefault(); return;}
           if(e.shiftKey && document.activeElement===first) {e.preventDefault(); last.focus();}
           else if(!e.shiftKey && document.activeElement===last) {e.preventDefault(); first.focus();}
         }

@@ -266,6 +266,11 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.getByRole("region",{name:"Pending component changes"}).getByRole("button",{name:"Review & save (3)"}).click();
   const reviewDialog = page.getByRole("dialog",{name:"Review component changes"});
   await expect(reviewDialog).toContainText("valkey-internal · staging");
+  await expect(reviewDialog.getByRole("button",{name:"Keep editing"})).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(reviewDialog.getByRole("button",{name:"Save all component changes"})).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(reviewDialog.getByRole("button",{name:"Keep editing"})).toBeFocused();
   await page.screenshot({path:test.info().outputPath("shared-review.png")});
   await reviewDialog.getByRole("button",{name:"Save all component changes"}).click();
   await expect(reviewDialog.getByRole("alert")).toContainText("changed since editing began");
