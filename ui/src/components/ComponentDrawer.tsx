@@ -1,3 +1,4 @@
+import "./ComponentDrawer.css";
 import { EditorVisibility } from "./EditorVisibility";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 

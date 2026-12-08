@@ -5580,6 +5580,18 @@ function ComponentsTable({
       {/* Manage mode: the add/remove/retemplate draft canvas (structural only). */}
       <ComponentDrawer open={managing} title="Manage components" onClose={() => setManaging(false)}>
         <div className="space-y-4">
+          {focusedManageIndex !== null && components[focusedManageIndex] && <div className="component-editor-tabs">
+            {(["values", "env"] as const).map(section => <button key={section} aria-pressed={false} className="component-editor-tab" onClick={() => {
+              const name = components[focusedManageIndex]?.name;
+              if (!name) return;
+              setManaging(false);
+              setActiveComponent(name);
+              setCardSection(previous => ({...previous, [name]: section}));
+              const env = drawerEnvs[name] ?? currentEnv?.envName ?? envPanelStableNames[0];
+              if (env) visitEnvironment(name, env);
+            }}>{section === "values" ? "Values" : "Variables"}</button>)}
+            <button aria-pressed={true} className="component-editor-tab">Component settings</button>
+          </div>}
           {focusedManageIndex !== null && <button className="text-sm text-cyan-700" onClick={()=>setFocusedManageIndex(null)}>Show all components</button>}
           <p className="text-xs text-gray-400">
             Add, remove, or retemplate components. Two or more make this a composed
@@ -5841,7 +5853,7 @@ function ComponentsTable({
                 <div className="component-editor-tabs">
                 <button aria-pressed={cardSection[comp.name] === "values"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
                 <button aria-pressed={cardSection[comp.name] === "env"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
-                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Component settings</button>
+                <button aria-pressed={false} className="component-editor-tab" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Component settings</button>
                 </div>
                 <ComponentValuesPanel
                   data={data}
