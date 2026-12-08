@@ -204,6 +204,11 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
     /replicaCount: 7/,
   );
   await page.screenshot({ path: test.info().outputPath("drawer.png") });
+  await page.getByRole("dialog").getByRole("button", {name: "Component settings", exact: true}).click();
+  await expect(page.getByRole("dialog").getByRole("button", {name: "Component settings", exact: true})).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("dialog").getByRole("button", {name: "Values", exact: true}).first().click();
+  await expect(page.getByRole("dialog").locator(".cm-content").first()).toContainText("replicaCount: 7");
+
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Close component drawer" })

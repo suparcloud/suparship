@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ComponentDrawer } from "../components/ComponentDrawer";
 import { toast } from "sonner";
 import {
   fetchRegistries,
@@ -45,6 +46,10 @@ const modes: Record<string, [string, string][]> = {
 
 export function RegistrySettings() {
   const [registries, setRegistries] = useState<RegistryConfig[]>([]);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [saved, setSaved] = useState<RegistryConfig[]>([]);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const closeEditor = () => { if (!saving) { setRegistries(saved); setEditing(null); setSaveError(null); } };
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +57,7 @@ export function RegistrySettings() {
     let cancelled = false;
     fetchRegistries()
       .then((res) => {
-        if (!cancelled) setRegistries(res.registries);
+        if (!cancelled) { setRegistries(res.registries); setSaved(res.registries); }
       })
       .catch((err) => {
         if (!cancelled)
@@ -69,15 +74,18 @@ export function RegistrySettings() {
     setRegistries((previous) =>
       previous.map((c, i) => (i === index ? { ...c, ...patch } : c)),
     );
-  const save = async () => {
+  const save = async (next = registries) => {
+    setSaveError(null);
     setSaving(true);
     try {
-      const res = await updateRegistries(registries);
+      const res = await updateRegistries(next);
       setRegistries(res.registries);
+      setSaved(res.registries);
+      setEditing(null);
       toast.success("Registries saved");
       res.warnings?.forEach((warning) => toast.warning(warning));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Save failed");
+      setSaveError(err instanceof Error ? err.message : "Save failed");
     } finally {
       setSaving(false);
     }
@@ -90,18 +98,38 @@ export function RegistrySettings() {
       </p>
     );
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">
           Private Registries
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          Manage credentials for private container registries. Your existing
-          registry is the first entry.
+          Manage credentials and environment access for private container registries.
         </p>
       </div>
+      {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
+      <div className="flex justify-end"><button type="button" disabled={saving || editing !== null} className="rounded-lg bg-cyan-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-50" onClick={() => {
+        setRegistries([...saved, {id: `registry-${crypto.randomUUID().slice(0,8)}`, enabled: true, url: "", provider: "generic", authMode: "basic"}]);
+        setEditing(saved.length);
+      }}>Add registry</button></div>
+      <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b border-gray-200 bg-gray-50 text-xs uppercase tracking-wide text-gray-500"><tr><th className="p-4">Registry</th><th className="p-4">Provider</th><th className="p-4">Environments</th><th className="p-4">Status</th><th className="p-4"><span className="sr-only">Actions</span></th></tr></thead>
+          <tbody>{saved.map((config, index) => <tr key={config.id} className="border-b border-gray-100 last:border-0">
+            <td className="p-4"><div className="font-medium text-gray-900">{config.name || config.url}</div>{config.name && <div className="mt-1 text-gray-500">{config.url}</div>}</td>
+            <td className="p-4 text-gray-600">{config.provider === "ecr" ? "Amazon ECR" : config.provider === "acr" ? "Azure ACR" : "Generic registry"}</td>
+            <td className="p-4 text-gray-600">{config.environments?.join(", ") || "All environments"}</td>
+            <td className="p-4"><span className={`rounded-full px-2 py-1 text-xs ${config.enabled ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-gray-500"}`}>{config.enabled ? "Enabled" : "Disabled"}</span></td>
+            <td className="p-4 text-right"><button type="button" disabled={saving || editing !== null} className="rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50" aria-label={`Edit ${config.name || config.url}`} onClick={() => setEditing(index)}>Edit</button></td>
+          </tr>)}</tbody>
+        </table>
+        {!saved.length && <p className="p-6 text-sm text-gray-500">No private registries configured.</p>}
+      </div>
+      <ComponentDrawer open={editing !== null} context="Registry settings" title={editing !== null && editing < saved.length ? "Edit registry" : "Add registry"} description="Save to apply your changes. Closing discards unsaved edits." onClose={closeEditor}>
+      {saveError && <p role="alert" className="mb-4 text-sm text-red-700">{saveError}</p>}
       <fieldset disabled={saving} className="space-y-6">
         {registries.map((config, index) => {
+          if (index !== editing) return null;
           const provider = config.provider || "generic";
           const mode = config.authMode || "basic";
           const text = (
@@ -156,9 +184,10 @@ export function RegistrySettings() {
                 <button
                   type="button"
                   className="text-sm text-red-600"
-                  onClick={() =>
-                    setRegistries((prev) => prev.filter((_, i) => i !== index))
-                  }
+                  onClick={() => {
+                    if (index >= saved.length) closeEditor();
+                    else if (window.confirm(`Remove ${config.name || config.url}?`)) void save(saved.filter((_, i) => i !== index));
+                  }}
                 >
                   Remove
                 </button>
@@ -377,38 +406,12 @@ export function RegistrySettings() {
             </section>
           );
         })}
-        {!registries.length && (
-          <p className="text-gray-500">No private registries configured.</p>
-        )}
-        <div className="flex gap-3">
-          <button
-            type="button"
-            className="rounded-md border px-4 py-2 text-sm"
-            onClick={() =>
-              setRegistries((prev) => [
-                ...prev,
-                {
-                  id: `registry-${crypto.randomUUID().slice(0, 8)}`,
-                  enabled: true,
-                  url: "",
-                  provider: "generic",
-                  authMode: "basic",
-                },
-              ])
-            }
-          >
-            Add registry
-          </button>
-          <button
-            type="button"
-            disabled={registries.some((c) => c.enabled && !c.url)}
-            className="rounded-md bg-blue-600 px-4 py-2 text-sm text-white disabled:opacity-50"
-            onClick={save}
-          >
-            {saving ? "Saving…" : "Save registries"}
-          </button>
+        <div className="sticky bottom-0 flex justify-end gap-3 border-t border-gray-200 bg-white p-4">
+          <button type="button" className="rounded-lg border border-gray-200 px-4 py-2 text-sm" onClick={closeEditor}>Cancel</button>
+          <button type="button" disabled={registries.some(c => c.enabled && !c.url.trim())} className="rounded-lg bg-cyan-800 px-4 py-2 text-sm text-white disabled:opacity-50" onClick={() => void save()}>{saving ? "Saving…" : "Save registry"}</button>
         </div>
       </fieldset>
+      </ComponentDrawer>
     </div>
   );
 }

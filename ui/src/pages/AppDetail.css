@@ -36,16 +36,9 @@
 .component-row-name > span:first-child { font-family: inherit; font-weight: 600; }
 .component-table-row:has(button[aria-expanded="true"]) { background:#edf7fa; }
 .component-table-row:hover { background:#f8fbfc; }
-.component-inspector { background: #f7f9f8; border-color:#d8e4e5; }
-.component-inspector header { background:#f7f9f8; padding:23px 24px 20px; border-color:#d8e4e5; }
-.inspector-kicker { display:block; font-size:10px; letter-spacing:1.6px; color:#657e83; font-weight:650; margin-bottom:10px; }
-.component-inspector header h2 { color:#18363e; font-size:20px; }
-.inspector-content { background:#f7f9f8; }
 .component-editor-tabs { display:flex; gap:8px; border-bottom:1px solid #d8e4e5; margin-bottom:24px; }
 .component-editor-tabs button { background:transparent; border:0; border-bottom:2px solid transparent; border-radius:0; padding:12px; color:#6a7e82; font-size:12px; }
 .component-editor-tabs button[aria-pressed="true"] { border-bottom-color:#267a88; color:#267a88; }
-.component-inspector .cm-editor { background:#f8fbfb; color:#244850; }
-.component-inspector .cm-gutters { background:#eff5f4; border-color:#d8e4e5; }
 .configuration-workspace { background:white; border:1px solid #dce2e8; border-radius:10px; overflow:hidden; }
 .configuration-toolbar { display:flex; flex-wrap:wrap; gap:10px; padding:17px; border-bottom:1px solid #e5e9ee; }
 .configuration-toolbar input { flex:1; min-width:180px; background:#fbfcfd; }
@@ -75,7 +68,6 @@
   .component-inspector header { padding:18px; }
   .configuration-table td, .configuration-table th { padding:12px; }
 }
-.inspector-kicker { text-transform:uppercase; }
 .inspector-savebar { padding:17px 16px; border-radius:0 0 10px 10px; }
 .inspector-savebar button:last-child { background:#226f7d; border-radius:7px; padding:10px 16px; }
 .configuration-comparison > h2 { font-size:20px; letter-spacing:-.4px; }
