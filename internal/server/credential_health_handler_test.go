@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -233,9 +234,9 @@ credentialExpiresAt: "` + expiry + `"
 
 func TestCredentialHealth_OnePasswordHealthy(t *testing.T) {
 	org := &rbac.Org{
-		Name:        "test",
-		DisplayName: "Test",
-		Teams:       []rbac.Team{{Name: "admins", DisplayName: "Admins", Members: []string{"admin"}}},
+		Name:         "test",
+		DisplayName:  "Test",
+		Teams:        []rbac.Team{{Name: "admins", DisplayName: "Admins", Members: []string{"admin"}}},
 		RoleBindings: []rbac.RoleBinding{{Project: "*", Team: "admins", Role: "org_admin"}},
 		SecretBackend: secrets.BackendConfig{
 			Type: secrets.Backend1Password,
@@ -503,5 +504,22 @@ func TestCredentialHealth_VaultNotSelected(t *testing.T) {
 	got := vaultCredStatus(t, org)
 	if got.Status != credStatusNotConfigured {
 		t.Errorf("status = %q, want not_configured", got.Status)
+	}
+}
+
+func TestCredentialHealthMultipleRegistries(t *testing.T) {
+	client := kubefake.NewSimpleClientset()
+	store := registry.NewStore(client)
+	ctx := context.Background()
+	if err := store.SaveAll(ctx, []registry.Config{
+		{ID: "default", Enabled: true, URL: "ghcr.io", AuthSecretRef: "missing"},
+		{ID: "aws", Enabled: true, URL: "123456789012.dkr.ecr.us-east-1.amazonaws.com", Provider: "ecr", AuthMode: "workloadIdentity"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &credentialHealthHandler{registryStore: store, kubeClient: client}
+	statuses := h.checkRegistries(ctx)
+	if len(statuses) != 2 || statuses[0].Status != credStatusMissing || statuses[1].Status != credStatusHealthy || statuses[1].Name != "registry:aws" {
+		t.Fatalf("unexpected health: %+v", statuses)
 	}
 }

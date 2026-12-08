@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -29,69 +30,134 @@ const (
 // the given Kargo Project namespace from the org registry config, so Warehouses
 // in that namespace can authenticate to the registry to discover image tags.
 //
-// It is a no-op when the registry is disabled or unconfigured. The namespace is
+// Unconfigured registries are a no-op; disabled registries have their managed
+// credentials removed. The namespace is
 // created if missing — Kargo adopts a pre-existing namespace whose name matches
 // the Project. Idempotent: safe to call on every publish / registry-config save.
 func (s *Store) EnsureKargoCred(ctx context.Context, projectNamespace string) error {
-	cfg, err := s.Get(ctx)
-	if err != nil {
-		if err == ErrConfigNotFound {
-			return nil
-		}
-		return fmt.Errorf("read registry config: %w", err)
-	}
-	if !cfg.Enabled || cfg.URL == "" {
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := s.List(ctx)
+	if err == ErrConfigNotFound {
 		return nil
 	}
-	username, password, err := s.credentials(ctx, cfg)
 	if err != nil {
 		return err
 	}
+	desired := map[string]bool{}
+	var errs []error
+	for i := range entries {
+		cfg := &entries[i]
+		if !cfg.Enabled || cfg.URL == "" || cfg.Mode() == "workloadIdentity" {
+			continue
+		}
+		name := KargoCredSecretName
+		if cfg.ID != "" && cfg.ID != "default" {
+			name += "-" + cfg.ID
+		}
+		// Keep the previous credential if a cloud request transiently fails.
+		desired[name] = true
+		data, err := s.kargoCredentialData(ctx, cfg)
+		if err != nil {
+			previous, readErr := s.client.CoreV1().Secrets(projectNamespace).Get(ctx, name, metav1.GetOptions{})
+			if readErr == nil && string(previous.Data["repoURL"]) != "^"+regexp.QuoteMeta(cfg.URL)+"(/.*)?$" {
+				delete(desired, name)
+			}
+			errs = append(errs, fmt.Errorf("registry %s: %w", cfg.URL, err))
+			continue
+		}
+		if err := k8s.EnsureKargoProjectNamespace(ctx, s.client, projectNamespace); err != nil {
+			return err
+		}
+		data["repoURL"] = []byte("^" + regexp.QuoteMeta(cfg.URL) + "(/.*)?$")
+		data["repoURLIsRegex"] = []byte("true")
+		if err := s.upsertNamedKargoCredSecret(ctx, projectNamespace, name, data); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	// Remove only our managed image credentials. This also permits switching to
+	// ambient identity: stale Secrets would otherwise override Kargo's identity.
+	existing, err := s.client.CoreV1().Secrets(projectNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/managed-by=suparship,kargo.akuity.io/cred-type=image"})
+	if err != nil && !apierrors.IsNotFound(err) {
+		errs = append(errs, err)
+	}
+	if existing != nil {
+		for _, sec := range existing.Items {
+			if (sec.Name == KargoCredSecretName || sec.Labels["suparship.io/registry-credential"] == "true") && !desired[sec.Name] {
+				if err := s.client.CoreV1().Secrets(projectNamespace).Delete(ctx, sec.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Store) kargoCredentialData(ctx context.Context, cfg *Config) (map[string][]byte, error) {
+	if cfg.Mode() == "accessKey" {
+		sec, err := s.credentialData(ctx, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("read AWS credential secret: %w", err)
+		}
+		if len(sec["awsAccessKeyID"]) == 0 || len(sec["awsSecretAccessKey"]) == 0 {
+			return nil, fmt.Errorf("AWS credential secret requires awsAccessKeyID and awsSecretAccessKey")
+		}
+		if len(sec["awsSessionToken"]) > 0 {
+			return s.cloudCredentialData(ctx, cfg)
+		}
+		return map[string][]byte{"awsRegion": []byte(cfg.AWSRegion), "awsAccessKeyID": sec["awsAccessKeyID"], "awsSecretAccessKey": sec["awsSecretAccessKey"]}, nil
+	}
+	if cfg.Mode() == "iamRole" || cfg.Mode() == "managedIdentity" || cfg.Mode() == "suparshipWorkloadIdentity" {
+		return s.cloudCredentialData(ctx, cfg)
+	}
+	if cfg.Mode() == "servicePrincipal" {
+		sec, err := s.credentialData(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if len(sec["clientSecret"]) == 0 {
+			return nil, fmt.Errorf("ACR secret requires clientSecret")
+		}
+		return map[string][]byte{"username": []byte(cfg.ClientID), "password": sec["clientSecret"]}, nil
+	}
+	username, password, err := s.credentials(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if password == "" {
-		return fmt.Errorf("registry auth secret %q has no usable password", cfg.AuthSecretRef)
+		return nil, fmt.Errorf("registry auth secret %q has no usable password", cfg.AuthSecretRef)
 	}
-
-	if err := k8s.EnsureKargoProjectNamespace(ctx, s.client, projectNamespace); err != nil {
-		return fmt.Errorf("ensure kargo namespace %q: %w", projectNamespace, err)
-	}
-
-	// Kargo matches a credential to a subscription by repoURL — EXACTLY unless
-	// repoURLIsRegex is set. Subscriptions use the full repo path
-	// (host/repo), so a host-only repoURL would never match. Emit a regex that
-	// matches the registry host and every repository under it, so one
-	// project-level credential covers all of a chart's images.
-	repoURLPattern := "^" + regexp.QuoteMeta(cfg.URL) + "(/.*)?$"
-
-	return s.upsertKargoCredSecret(ctx, projectNamespace, map[string][]byte{
-		"repoURL":        []byte(repoURLPattern),
-		"repoURLIsRegex": []byte("true"),
-		"username":       []byte(username),
-		"password":       []byte(password),
-	})
+	return map[string][]byte{"username": []byte(username), "password": []byte(password)}, nil
 }
 
 func (s *Store) upsertKargoCredSecret(ctx context.Context, ns string, data map[string][]byte) error {
+	return s.upsertNamedKargoCredSecret(ctx, ns, KargoCredSecretName, data)
+}
+
+func (s *Store) upsertNamedKargoCredSecret(ctx context.Context, ns, name string, data map[string][]byte) error {
 	labels := map[string]string{
-		kargoCredTypeLabel:             kargoCredTypeImage,
-		"app.kubernetes.io/managed-by": "suparship",
+		"suparship.io/registry-credential": "true",
+		kargoCredTypeLabel:                 kargoCredTypeImage,
+		"app.kubernetes.io/managed-by":     "suparship",
 	}
-	existing, err := s.client.CoreV1().Secrets(ns).Get(ctx, KargoCredSecretName, metav1.GetOptions{})
+	existing, err := s.client.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, createErr := s.client.CoreV1().Secrets(ns).Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: KargoCredSecretName, Namespace: ns, Labels: labels},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels},
 			Type:       corev1.SecretTypeOpaque,
 			Data:       data,
 		}, metav1.CreateOptions{})
 		if createErr != nil {
-			return fmt.Errorf("create kargo cred secret %s/%s: %w", ns, KargoCredSecretName, createErr)
+			return fmt.Errorf("create kargo cred secret %s/%s: %w", ns, name, createErr)
 		}
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("get kargo cred secret %s/%s: %w", ns, KargoCredSecretName, err)
+		return fmt.Errorf("get kargo cred secret %s/%s: %w", ns, name, err)
 	}
-	if existing.Labels == nil {
-		existing.Labels = map[string]string{}
+	if existing.Labels["app.kubernetes.io/managed-by"] != "suparship" || existing.Labels[kargoCredTypeLabel] != kargoCredTypeImage {
+		return fmt.Errorf("refusing to overwrite unrelated secret %s/%s", ns, name)
 	}
 	for k, v := range labels {
 		existing.Labels[k] = v
@@ -99,7 +165,7 @@ func (s *Store) upsertKargoCredSecret(ctx context.Context, ns string, data map[s
 	existing.Data = data
 	existing.Type = corev1.SecretTypeOpaque
 	if _, err := s.client.CoreV1().Secrets(ns).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("update kargo cred secret %s/%s: %w", ns, KargoCredSecretName, err)
+		return fmt.Errorf("update kargo cred secret %s/%s: %w", ns, name, err)
 	}
 	return nil
 }
@@ -109,21 +175,21 @@ func (s *Store) upsertKargoCredSecret(ctx context.Context, ns string, data map[s
 // "password" key (username taken from the config, then the secret) and a
 // kubernetes.io/dockerconfigjson secret.
 func (s *Store) credentials(ctx context.Context, cfg *Config) (username, password string, err error) {
-	if cfg.AuthSecretRef == "" {
+	if cfg.AuthSecretRef == "" && cfg.CredentialRef == "" {
 		return cfg.Username, "", nil
 	}
-	sec, err := s.client.CoreV1().Secrets(namespace).Get(ctx, cfg.AuthSecretRef, metav1.GetOptions{})
+	sec, err := s.credentialData(ctx, cfg)
 	if err != nil {
 		return "", "", fmt.Errorf("get registry auth secret %q: %w", cfg.AuthSecretRef, err)
 	}
-	if pw, ok := sec.Data["password"]; ok && len(pw) > 0 {
+	if pw, ok := sec["password"]; ok && len(pw) > 0 {
 		u := cfg.Username
 		if u == "" {
-			u = string(sec.Data["username"])
+			u = string(sec["username"])
 		}
 		return u, string(pw), nil
 	}
-	if dcj, ok := sec.Data[corev1.DockerConfigJsonKey]; ok && len(dcj) > 0 {
+	if dcj, ok := sec[corev1.DockerConfigJsonKey]; ok && len(dcj) > 0 {
 		return credentialsFromDockerConfig(dcj, cfg.URL, cfg.Username)
 	}
 	return "", "", fmt.Errorf("registry auth secret %q has neither a password nor a %s key", cfg.AuthSecretRef, corev1.DockerConfigJsonKey)

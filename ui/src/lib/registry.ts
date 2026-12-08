@@ -1,10 +1,20 @@
 import { api } from "./api";
 
 export interface RegistryConfig {
+  id?: string;
+  name?: string;
+  provider?: "generic" | "ecr" | "acr";
+  authMode?: string;
+  awsRegion?: string;
+  roleArn?: string;
+  externalId?: string;
+  clientId?: string;
+  credentials?: Record<string, string>;
   enabled: boolean;
   url: string;
   username?: string;
   authSecretRef?: string;
+  credentialRef?: string;
   credentialExpiresAt?: string;
   environments?: string[];
   /** Disable TLS verification for Kargo Warehouse subscriptions — plain-HTTP
@@ -27,4 +37,17 @@ export function updateRegistryConfig(
   config: RegistryConfig,
 ): Promise<RegistryConfigResponse> {
   return api.put<RegistryConfigResponse>("/registry/config", config);
+}
+
+export interface RegistryListResponse {
+  warnings?: string[];
+  registries: RegistryConfig[];
+}
+export function fetchRegistries(): Promise<RegistryListResponse> {
+  return api.get<RegistryListResponse>("/registries");
+}
+export function updateRegistries(
+  registries: RegistryConfig[],
+): Promise<RegistryListResponse> {
+  return api.put<RegistryListResponse>("/registries", { registries });
 }

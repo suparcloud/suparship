@@ -296,3 +296,60 @@ func TestDynamicVaultStore_MigratorDelegation(t *testing.T) {
 		t.Errorf("item survived delete: %v", keys)
 	}
 }
+
+func TestPlatformCredentialsFollowSelectedBackendAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	k8s := secrets.NewMemVaultStore()
+	hv := secrets.NewMemVaultStore()
+	opClient := onepassword.NewFakeClient()
+	if _, err := opClient.CreateVault(ctx, "global", ""); err != nil {
+		t.Fatal(err)
+	}
+	vaults, _ := opClient.ListVaults(ctx)
+	org := &fakeOrgStore{org: &rbac.Org{}}
+	available := true
+	d := newDynamicVaultStore(org, k8s, func(context.Context, string) (onepassword.SAClient, error) { return opClient, nil }, func(context.Context) (string, error) {
+		if !available {
+			return "", errors.New("unavailable")
+		}
+		return "op-token", nil
+	}, slog.Default()).withHCVault(
+		func(secrets.HCVaultConfig, string) (secrets.VaultStore, error) { return hv, nil },
+		func(context.Context) (string, error) {
+			if !available {
+				return "", errors.New("unavailable")
+			}
+			return "vault-token", nil
+		},
+	)
+	if err := d.SavePlatformCredentials(ctx, "registry-default", map[string][]byte{"password": []byte("k8s-value")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, backend := range []secrets.BackendType{secrets.Backend1Password, secrets.BackendVault} {
+		t.Run(string(backend), func(t *testing.T) {
+			available = true
+			org.org.SecretBackend = secrets.BackendConfig{Type: backend, OnePassword: &secrets.OnePasswordConfig{GlobalVault: secrets.VaultRef{VaultID: vaults[0].ID}}, Vault: &secrets.HCVaultConfig{Address: "http://vault:8200"}}
+			if _, err := d.LoadPlatformCredentials(ctx, "registry-default"); err == nil {
+				t.Fatal("fell back to Kubernetes for missing backend item")
+			}
+			if err := d.SavePlatformCredentials(ctx, "registry-default", map[string][]byte{"password": []byte(string(backend))}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.LoadPlatformCredentials(ctx, "registry-default")
+			if err != nil || string(got["password"]) != string(backend) {
+				t.Fatal("wrong backend", err)
+			}
+			available = false
+			if _, err := d.LoadPlatformCredentials(ctx, "registry-default"); err == nil {
+				t.Fatal("read fell back to Kubernetes during backend outage")
+			}
+			if err := d.SavePlatformCredentials(ctx, "registry-default", map[string][]byte{"password": []byte("must-not-save")}); err == nil {
+				t.Fatal("write fell back to Kubernetes")
+			}
+		})
+	}
+	got, err := secrets.NewPlatformCredentialStore(k8s).LoadPlatformCredentials(ctx, "registry-default")
+	if err != nil || string(got["password"]) != "k8s-value" {
+		t.Fatal("fallback store was modified", err)
+	}
+}

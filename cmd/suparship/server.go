@@ -342,7 +342,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				return string(sec.Data[key]), nil
 			}
 		}
-		vaultStore = newDynamicVaultStore(
+		platformVault := newDynamicVaultStore(
 			orgProvider,
 			secrets.NewK8sVaultStore(client),
 			func(ctx context.Context, token string) (onepassword.SAClient, error) {
@@ -366,9 +366,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			},
 			readTokenSecret(secrets.VaultTokenSecretName, secrets.VaultTokenSecretKey),
 		)
+		vaultStore = platformVault
 		gitopsConfigStore = gitops.NewConfigStore(client)
 		templateRegistryStore = tpl.NewRegistryStore(client)
-		registryStore = registry.NewStore(client)
+		registryStore = registry.NewStore(client, platformVault)
 		// Build the per-cluster client pool so sealing certs can be fetched
 		// directly from each registered cluster's kubeseal controller.
 		clusterPool = k8s.NewClusterClientPool(kubeDeps.ClusterStore, k8s.WithRateLimit(kubeQPS, kubeBurst))
@@ -411,7 +412,18 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		// git steps can authenticate without waiting for a config-save or app-publish.
 		// The cred path also ensures+labels each kargo-{project} namespace as a Kargo
 		// Project namespace. Best-effort, async.
-		go reconcileKargoRegistryCreds(context.Background(), registryStore, gitopsConfigStore, projectStore, logger)
+		go func() {
+			ticker := time.NewTicker(5 * time.Minute)
+			defer ticker.Stop()
+			for {
+				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, logger)
+				select {
+				case <-cmd.Context().Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
 
 		// Templates stored as ConfigMaps in the cluster (label
 		// suparship.io/type=template, namespace suparship-system) are served
@@ -470,11 +482,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				}
 			}
 
-			// InsecureRegistry is read from the registry ConfigMap (if configured).
+			// Resolve TLS policy per registry so a local HTTP registry never disables
+			// certificate verification for unrelated private registries.
 			if registryStore != nil {
-				if regCfg, regErr := registryStore.Get(cmd.Context()); regErr == nil {
-					pubCfg.InsecureRegistry = regCfg.Insecure
-				}
+				pubCfg.RegistryInsecure = registryInsecureResolver(cmd.Context(), registryStore)
 			}
 
 			pub, err := gitops.NewPublisher(pubCfg)
@@ -623,6 +634,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 			// 3. Rebuild the publisher from the new config.
 			pub, err := gitops.NewPublisher(gitops.PublisherConfig{
+				RegistryInsecure:  registryInsecureResolver(cmd.Context(), registryStore),
 				RepoURL:           repoCfg.RepoURL,
 				RepoUser:          username,
 				RepoPassword:      password,
@@ -3243,4 +3255,23 @@ func activeValidationServer(pub gitops.AppPublishEnv) string {
 		return pub.Clusters[0].Server
 	}
 	return "https://kubernetes.default.svc"
+}
+
+func registryInsecureResolver(ctx context.Context, store *registry.Store) func(string) bool {
+	return func(repository string) bool {
+		if store == nil {
+			return false
+		}
+		entries, err := store.List(ctx)
+		if err != nil {
+			return false
+		}
+		host := strings.SplitN(repository, "/", 2)[0]
+		for _, entry := range entries {
+			if entry.Enabled && entry.URL == host {
+				return entry.Insecure
+			}
+		}
+		return false
+	}
 }

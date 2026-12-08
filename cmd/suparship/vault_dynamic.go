@@ -274,3 +274,23 @@ func (d *dynamicVaultStore) ExportItem(ctx context.Context, scope secrets.Scope,
 	}
 	return e.ExportItem(ctx, scope, tier, app)
 }
+
+// Registry authentication must not silently read stale Kubernetes credentials
+// when the selected external backend is unavailable.
+func (d *dynamicVaultStore) SavePlatformCredentials(ctx context.Context, name string, data map[string][]byte) error {
+	store, err := d.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return secrets.NewPlatformCredentialStore(store).SavePlatformCredentials(ctx, name, data)
+}
+
+func (d *dynamicVaultStore) LoadPlatformCredentials(ctx context.Context, name string) (map[string][]byte, error) {
+	store, err := d.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return secrets.NewPlatformCredentialStore(store).LoadPlatformCredentials(ctx, name)
+}
+
+var _ secrets.PlatformCredentialStore = (*dynamicVaultStore)(nil)
