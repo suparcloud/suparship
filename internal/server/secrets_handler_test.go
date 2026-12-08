@@ -46,7 +46,10 @@ func newSecretsMux() (*http.ServeMux, *authHandler) {
 		Namespace:   "api-backend-staging",
 	})
 
-	orgStore := &staticOrgProvider{org: testRBACOrg()}
+	org := testRBACOrg()
+	org.Teams = append(org.Teams, rbac.Team{Name: "maintainers", Members: []string{"dave"}}, rbac.Team{Name: "other-maintainers", Members: []string{"erin"}})
+	org.RoleBindings = append(org.RoleBindings, rbac.RoleBinding{Project: "api", Team: "maintainers", Role: rbac.RoleProjectAdmin}, rbac.RoleBinding{Project: "other", Team: "other-maintainers", Role: rbac.RoleProjectAdmin})
+	orgStore := &staticOrgProvider{org: org}
 
 	sh := &secretsHandler{
 		orgStore: orgStore,

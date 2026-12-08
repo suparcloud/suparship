@@ -285,7 +285,9 @@ export function ComposeComponents({
   environments,
   initialEnv,
   appRef,
+  focusedIndex,
 }: {
+  focusedIndex?: number | null;
   templates: TemplateSummary[];
   components: ComponentDraft[];
   onChange: (next: ComponentDraft[]) => void;
@@ -573,6 +575,7 @@ export function ComposeComponents({
       {components.map((c, i) => (
         <div
           key={i}
+          hidden={focusedIndex != null && focusedIndex !== i}
           className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm"
         >
           {/* Row header: name · template · type · remove */}

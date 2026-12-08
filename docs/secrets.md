@@ -604,7 +604,11 @@ The UI Save button does this for you via
 | app-tier writes (any scope) | `developer` (or higher) for the project |
 | Backend setup, SA token, vault registration | `org_admin` |
 
-All scopes are readable by any authenticated user (`viewer` and above).
+App-tier key lists are available to project viewers and above. Shared organization key lists require `org_admin`. Listing never returns values.
+
+App-tier values can be revealed one key at a time by project maintainers (`project_admin` in the current role model) and `org_admin`. Developers and viewers cannot reveal values, including through direct API requests. `POST .../secrets/{scope}/reveal` accepts `{"key":"NAME"}` for global, environment, cluster, and preview scopes. Authorization uses the requested project, including token grants and SSO group membership. The response has `Cache-Control: no-store`; successful reads are audited with actor, key and scope, never value. Configured backend failures return an error instead of falling back to stale Kubernetes secrets.
+
+In **Variables & secrets**, use search to find a key, then **Reveal**. Values hide after 30 seconds, when switching scopes or tabs, or when the window loses focus. Plaintext is not written to browser storage or API debug logs.
 
 ## Security guarantees
 
