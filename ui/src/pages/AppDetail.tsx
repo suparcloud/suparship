@@ -1,3 +1,4 @@
+import { AppConfigurationTable } from "../components/AppConfigurationTable";
 import "./AppDetail.css";
 import { EditorVisibility } from "../components/EditorVisibility";
 import { CompareEnvironments } from "../components/CompareEnvironments";
@@ -1326,7 +1327,7 @@ export function AppDetail() {
       </nav>
 
       {/* App header */}
-      <div className="app-details-hero flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="app-details-heading flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="truncate text-2xl font-semibold text-gray-900">
@@ -4768,7 +4769,7 @@ function PreviewsTab({
                 </span>
               )}
             </div>
-            <div className="ml-4 flex flex-shrink-0 items-center gap-3">
+            <div className="component-row-status flex flex-wrap items-center gap-2">
               <StatusBadge status={env.status.phase} />
               {env.urls[0] && (
                 <a
@@ -5513,6 +5514,7 @@ function ComponentsTable({
     return "—";
   }
 
+  const [focusedManageIndex, setFocusedManageIndex] = useState<number | null>(null);
   const headerTitle = "Components";
 
   return (
@@ -5565,7 +5567,7 @@ function ComponentsTable({
           {!managing && (
             <button
               type="button"
-              onClick={beginManage}
+              onClick={() => {setFocusedManageIndex(null); beginManage();}}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50"
             >
               {components.length > 1 ? "Manage components" : "Add / split components"}
@@ -5577,6 +5579,7 @@ function ComponentsTable({
       {/* Manage mode: the add/remove/retemplate draft canvas (structural only). */}
       <ComponentDrawer open={managing} title="Manage components" onClose={() => setManaging(false)}>
         <div className="space-y-4">
+          {focusedManageIndex !== null && <button className="text-sm text-cyan-700" onClick={()=>setFocusedManageIndex(null)}>Show all components</button>}
           <p className="text-xs text-gray-400">
             Add, remove, or retemplate components. Two or more make this a composed
             app (one chart source each). Expand a component's <em>values</em> to set
@@ -5584,6 +5587,7 @@ function ComponentsTable({
             re-publishes to GitOps.
           </p>
           <ComposeComponents
+            focusedIndex={focusedManageIndex}
             templates={templates}
             components={drafts}
             onChange={setDrafts}
@@ -5639,6 +5643,7 @@ function ComponentsTable({
 
       <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 w-[calc(100%-2rem)] max-w-sm rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:border-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-100" />
       <div hidden={!expanded}>
+        <div className="component-table-head"><span>Component</span><span>Template</span><span>Status & replicas</span><span>Actions</span></div>
         <div className="divide-y divide-gray-50">
           {components.map((comp) => {
             const cs = componentStatus.get(comp.name);
@@ -5654,11 +5659,11 @@ function ComponentsTable({
                   : replicaLabel(comp);
             const drawerEnv = drawerEnvs[comp.name] ?? envPanelEnv;
             return (
-              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className="grid items-center gap-3 px-5 py-3 md:grid-cols-[minmax(0,1fr)_auto]">
-                <div className="flex items-center justify-between">
+              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className="component-table-row">
+                <div className="component-row-content">
                   {/* Left: name + type + visibility, plus the component's template. */}
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <div className="flex min-w-0 items-center gap-2">
+                  <div className="component-row-identity">
+                    <div className="component-row-name flex min-w-0 flex-wrap items-center gap-2">
                       <span className="font-mono text-sm text-gray-900">
                         {comp.name}
                       </span>
@@ -5679,7 +5684,7 @@ function ComponentsTable({
                           ? comp.envUpgradeAvailable[envPanelEnv]
                           : !!comp.upgradeAvailable;
                       return (
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-400">
+                      <div className="component-row-template flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
                         <span className="truncate">
                           template{" "}
                           <span className="font-medium text-gray-500">
@@ -5733,7 +5738,7 @@ function ComponentsTable({
                   </div>
 
                   {/* Right: replicas + status + preview eligibility */}
-                  <div className="ml-4 flex flex-shrink-0 items-center gap-3">
+                  <div className="component-row-status flex flex-wrap items-center gap-2">
                     {!excludedFromValidation && replicas !== "—" && (
                       <span className="text-xs text-gray-400">
                         {replicas}{" "}
@@ -5781,7 +5786,7 @@ function ComponentsTable({
                         : "bg-white text-gray-500 hover:bg-gray-50"
                     }`;
                   return (
-                    <div className="inline-flex w-fit overflow-hidden rounded-md border border-gray-200 text-xs font-medium">
+                    <div className="component-row-actions inline-flex w-fit overflow-hidden rounded-md border border-gray-200 text-xs font-medium">
                       <button
                         type="button"
                         onClick={() => pick("values")}
@@ -5816,6 +5821,7 @@ function ComponentsTable({
                           </span>
                         )}
                       </button>
+                      <button type="button" className="border-l border-gray-200 px-2.5 py-1 text-gray-500 hover:bg-gray-50" aria-label={`Settings for ${comp.name}`} onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Settings</button>
                     </div>
                   );
                 })()}
@@ -5831,10 +5837,10 @@ function ComponentsTable({
                     {envPanelStableNames.map(env => <option key={env}>{env}</option>)}
                   </select>
                 </label>
-                <div className="mb-4 flex flex-wrap gap-2">
-                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
-                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
-                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => {setActiveComponent(null); beginManage();}}>Component settings</button>
+                <div className="component-editor-tabs">
+                <button aria-pressed={cardSection[comp.name] === "values"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
+                <button aria-pressed={cardSection[comp.name] === "env"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
+                <button className="rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Component settings</button>
                 </div>
                 <ComponentValuesPanel
                   data={data}
@@ -6679,7 +6685,7 @@ function ComponentValuesPanel({
           </p>
         </div>
       )}
-      <div className="sticky bottom-0 mt-4 flex items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
+      <div className="inspector-savebar sticky bottom-0 mt-4 flex items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
         <button type="button" disabled={saving} onClick={reloadScope} className="text-xs text-gray-600 hover:text-gray-900">Reload saved values</button>
           <button
             type="button"
@@ -7031,6 +7037,7 @@ function EnvVarsTab({project, appName, environments, selectedEnvName}: {
   const [visited, setVisited] = useState<string[]>([initial]);
   function select(next: string) {setScope(next); setVisited(old => [...new Set([...old,next])]);}
   return <div className="space-y-5">
+    <div><h2 className="text-xl font-semibold tracking-tight text-gray-900">Variables & secrets</h2><p className="mt-2 text-sm text-gray-500">Find, inspect, and update application configuration in one place.</p></div>
     <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium text-gray-700">Scope</span>
       {[...envs.map(e => e.envName), "all"].map(name => <button key={name} type="button" onClick={() => select(name)} aria-pressed={scope === name}
         className={`rounded-full border px-3 py-1 text-xs font-medium ${scope === name ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"}`}>
@@ -7118,23 +7125,11 @@ function EnvVarsScope({
             {hasProd ? " — including production" : ""}. For a single
             environment, use its scope above.
           </div>
-          <EnvConfigEditor
-            title="App-level variables"
-            description={`Applied to this app in ALL environments${stableEnvNames ? ` (${stableEnvNames})` : ""}. Overrides org, environment-type, and project defaults.`}
-            fetchFn={fetchAppCfg}
-            saveFn={saveAppCfg}
-            confirmSave={confirmAllEnvs}
-          />
-          <SecretEditor
-            title="Global secrets"
-            description={`App secrets that are the same in EVERY environment${stableEnvNames ? ` (${stableEnvNames})` : ""}. Overridden by env- and cluster-scoped secrets.`}
-            resourceKey={`${project}/${appName}/global`}
-            revealFn={(key) => revealAppSecret(project, appName, "global", key)}
-            fetchFn={() => listAppGlobalSecretKeys(project, appName)}
-            upsertFn={(entries) => upsertAppGlobalSecrets(project, appName, entries)}
-            deleteFn={(key) => deleteAppGlobalSecretKey(project, appName, key)}
-            confirmSave={confirmAllEnvs}
-          />
+          <AppConfigurationTable scope="All environments" fetchConfig={fetchAppCfg} saveConfig={saveAppCfg}
+            fetchSecrets={() => listAppGlobalSecretKeys(project, appName)}
+            saveSecrets={entries => upsertAppGlobalSecrets(project, appName, entries)}
+            deleteSecret={key => deleteAppGlobalSecretKey(project, appName, key)}
+            reveal={key => revealAppSecret(project, appName, "global", key)} confirmSave={confirmAllEnvs}/>
           {hasLegacyPreviewVars && (
             <EnvConfigEditor
               title="Legacy all-previews variables (deprecated)"
@@ -7166,30 +7161,18 @@ function EnvVarsScope({
             </p>
             {/* The scope pill already names the env — generic titles, with the
                 single contextual mention living in each description. */}
-            <EnvConfigEditor
-              key={`appenv-${activeEnv}`}
-              title="Variables"
-              description={`Apply only when the app runs in ${activeEnv}. Override all upper levels.`}
-              fetchFn={fetchEnvCfg}
-              saveFn={saveEnvCfg}
-            />
-            <SecretEditor
-              key={`secrets-${activeEnv}`}
-              title="Secrets"
-              description={`Secrets for the ${activeEnv} environment (env scope). Override global secrets; overridden by cluster-scoped secrets.`}
-              resourceKey={`${project}/${appName}/env/${activeEnv}`}
-            revealFn={(key) => revealAppSecret(project, appName, `env/${encodeURIComponent(activeEnv)}`, key)}
-              fetchFn={() => listAppEnvSecretKeys(project, appName, activeEnv)}
-              upsertFn={(entries) => upsertAppEnvSecrets(project, appName, activeEnv, entries)}
-              deleteFn={(key) => deleteAppEnvSecretKey(project, appName, activeEnv, key)}
-            />
+            <AppConfigurationTable scope={activeEnv} fetchConfig={fetchEnvCfg} saveConfig={saveEnvCfg}
+              fetchSecrets={() => listAppEnvSecretKeys(project, appName, activeEnv)}
+              saveSecrets={entries => upsertAppEnvSecrets(project, appName, activeEnv, entries)}
+              deleteSecret={key => deleteAppEnvSecretKey(project, appName, activeEnv, key)}
+              reveal={key => revealAppSecret(project, appName, `env/${encodeURIComponent(activeEnv)}`, key)}/>
             {/* Cluster-scoped overrides for this env's bound cluster(s) */}
-            <AppClusterSecrets
+            <Disclosure title="Cluster overrides"><AppClusterSecrets
               key={`cluster-secrets-${activeEnv}`}
               project={project}
               appName={appName}
               env={activeEnv}
-            />
+            /></Disclosure>
             {/* Previews of THIS env: previews clone a base env, so their band
                 lives under it — vars via EnvironmentOverride.PreviewEnvConfig,
                 secrets as preview-scoped items in this env's vault. Previews of
@@ -7221,7 +7204,7 @@ function EnvVarsScope({
                 />
               </div>
             </Disclosure>
-            <ResolvedEnvPanel
+            <Disclosure title="Resolved configuration"><ResolvedEnvPanel
               key={`resolved-${activeEnv}`}
               project={project}
               appName={appName}
@@ -7232,7 +7215,7 @@ function EnvVarsScope({
               project={project}
               appName={appName}
               envName={activeEnv}
-            />
+            /></Disclosure>
           </>
         </div>
       )}

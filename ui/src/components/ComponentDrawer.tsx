@@ -7,15 +7,19 @@ export function ComponentDrawer({
   title,
   onClose,
   children,
+  context = "Component workspace",
+  description = "Drafts stay here when you close the drawer. Save to publish.",
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
+  context?: string;
+  description?: string;
 }) {
   const visible = useContext(EditorVisibility);
   open = open && visible;
-  const [width, setWidth] = useState(900);
+  const [width, setWidth] = useState(760);
   const [wide, setWide] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const close = useRef(onClose);
@@ -44,7 +48,7 @@ export function ComponentDrawer({
       aria-modal="false"
       aria-label={title}
       tabIndex={-1}
-      className={`fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_16px_64px_-12px_rgba(15,42,58,0.28)] outline-none `}
+      className={`component-inspector fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_16px_64px_-12px_rgba(15,42,58,0.28)] outline-none `}
       style={{
         display: open ? undefined : "none",
         width: wide
@@ -87,9 +91,10 @@ export function ComponentDrawer({
 
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 bg-gradient-to-r from-white to-cyan-50/60 px-6 py-5">
         <div>
+          <span className="inspector-kicker">{context}</span>
           <h2 className="text-lg font-semibold tracking-tight text-gray-900">{title}</h2>
           <p className="mt-1 text-xs text-gray-500">
-            Drafts stay here when you close the drawer. Save to publish.
+            {description}
           </p>
         </div>
         <div className="flex gap-2">
@@ -110,7 +115,7 @@ export function ComponentDrawer({
           </button>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto p-5">{children}</div>
+      <div className="inspector-content min-h-0 flex-1 overflow-auto p-6">{children}</div>
     </aside>
   );
 }

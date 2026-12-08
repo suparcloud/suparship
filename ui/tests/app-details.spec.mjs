@@ -57,6 +57,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   };
   let revealCalls = 0;
   const writes = [];
+  const configWrites = [];
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -90,8 +91,10 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
             canReveal: true,
           };
     else if (path.includes("/resolved")) data = { vars: [], secrets: [] };
-    else if (path.includes("/envconfig") || path.includes("/env-config"))
-      data = { vars: { MODEL: "test-model", URL: "test-url" } };
+    else if (path.includes("/envconfig") || path.includes("/env-config")) {
+      if (route.request().method() === "PUT") configWrites.push(route.request().postDataJSON());
+      data = { vars: { MODEL: "test-model", URL: "test-url" }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
+    }
     else if (path.includes("/config-variables"))
       data = { platform: [], vars: [] };
     else if (path.includes("/values/"))
@@ -106,6 +109,8 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
     });
   });
   await page.goto("http://127.0.0.1:5188/tests/interaction.html");
+  await expect(page.locator(".component-table-row")).toHaveCount(8);
+  await page.screenshot({path:test.info().outputPath("overview.png")});
   await page
     .getByRole("button", { name: /^Values/ })
     .first()
@@ -155,6 +160,14 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page
     .getByRole("button", { name: "Variables & secrets", exact: true })
     .click();
+  await page.getByRole("button", {name:"Edit MODEL",exact:true}).click();
+  await page.getByRole("dialog").getByLabel("Value",{exact:true}).fill("updated-model");
+  await page.getByRole("button",{name:"Review change",exact:true}).click();
+  await page.getByRole("button",{name:"Save change",exact:true}).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  assert.equal(configWrites[0].vars.MODEL,"updated-model");
+  assert.equal(configWrites[0].vars.URL,"test-url");
+  assert.equal(configWrites[0].secretRefs[0].envKey,"TOKEN");
   await page
     .getByRole("button", { name: "Reveal LIVEKIT_API_KEY", exact: true })
     .click();
@@ -162,6 +175,9 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
     page.getByText("fixture-secret-only", { exact: true }),
   ).toHaveCount(1);
   assert.equal(revealCalls, 1);
+  await page.getByRole("button", {name:"Hide LIVEKIT_API_KEY", exact:true}).click();
+  await page.screenshot({path:test.info().outputPath("configuration.png")});
+  await page.getByRole("button", {name:"Reveal LIVEKIT_API_KEY", exact:true}).click();
   await page
     .getByRole("button", { name: "production only", exact: true })
     .click();
@@ -170,7 +186,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   ).toHaveCount(0);
   await page.getByRole("button", { name: "staging only", exact: true }).click();
   await page
-    .getByRole("textbox", { name: "Search Secrets", exact: true })
+    .getByRole("textbox", { name: "Search variables and secrets", exact: true })
     .fill("LIVEKIT");
   assert.equal(
     await page
