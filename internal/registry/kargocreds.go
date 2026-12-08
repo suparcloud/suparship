@@ -131,10 +131,6 @@ func (s *Store) kargoCredentialData(ctx context.Context, cfg *Config) (map[strin
 	return map[string][]byte{"username": []byte(username), "password": []byte(password)}, nil
 }
 
-func (s *Store) upsertKargoCredSecret(ctx context.Context, ns string, data map[string][]byte) error {
-	return s.upsertNamedKargoCredSecret(ctx, ns, KargoCredSecretName, data)
-}
-
 func (s *Store) upsertNamedKargoCredSecret(ctx context.Context, ns, name string, data map[string][]byte) error {
 	labels := map[string]string{
 		"suparship.io/registry-credential": "true",
