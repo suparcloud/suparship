@@ -1,0 +1,27 @@
+
+/* App details introduces the next visual treatment without changing other pages. */
+.app-details { color: #243448; }
+.app-details-hero {
+  padding: 24px;
+  border: 1px solid #e1e8ee;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #fff 60%, #f0fafc);
+}
+.app-details-hero h1 { font-size: 28px; letter-spacing: -.035em; }
+.app-details-tabs { padding: 0 4px; }
+.app-details-tabs nav { gap: 24px; }
+.app-details-tabs button { padding-top: 6px; padding-bottom: 14px; }
+.app-details-tabs button[aria-current="page"] { color: #0e7490; border-color: #0891b2; }
+.app-details-environments { padding: 4px 0; }
+.app-details-environments button[aria-pressed] { min-width: 160px; padding: 12px 16px; }
+.app-details-environments button[aria-pressed="true"] { background: #164e63; border-color: #164e63; box-shadow: 0 3px 9px #164e6318; }
+.app-details-components { overflow: hidden; box-shadow: 0 2px 6px #162b4405; }
+.app-details-components > div.grid { transition: background .15s; }
+.app-details-components > div.grid:hover { background: #f8fcfd; }
+.app-details button:focus-visible, .app-details a:focus-visible { outline: 2px solid #0891b2; outline-offset: 3px; }
+@media (max-width: 640px) {
+  .app-details-hero { padding: 16px; }
+  .app-details-hero h1 { font-size: 24px; }
+  .app-details-tabs nav { gap: 16px; }
+  .app-details-environments button[aria-pressed] { min-width: 130px; }
+}

@@ -44,7 +44,7 @@ export function ComponentDrawer({
       aria-modal="false"
       aria-label={title}
       tabIndex={-1}
-      className={`fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-2xl outline-none `}
+      className={`fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_16px_64px_-12px_rgba(15,42,58,0.28)] outline-none `}
       style={{
         display: open ? undefined : "none",
         width: wide
@@ -60,7 +60,7 @@ export function ComponentDrawer({
         aria-valuemin={360}
         aria-valuemax={1600}
         tabIndex={0}
-        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-indigo-200 focus:bg-indigo-200"
+        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-cyan-200 focus:bg-cyan-200"
         onPointerDown={(e) => {
           setWide(false);
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -85,9 +85,9 @@ export function ComponentDrawer({
         }}
       />
 
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-gray-50 px-5 py-4">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 bg-gradient-to-r from-white to-cyan-50/60 px-6 py-5">
         <div>
-          <h2 className="text-base font-semibold text-gray-900">{title}</h2>
+          <h2 className="text-lg font-semibold tracking-tight text-gray-900">{title}</h2>
           <p className="mt-1 text-xs text-gray-500">
             Drafts stay here when you close the drawer. Save to publish.
           </p>
@@ -96,7 +96,7 @@ export function ComponentDrawer({
           <button
             type="button"
             onClick={() => setWide(!wide)}
-            className="rounded-md border border-gray-300 px-3 py-1.5 text-xs"
+            className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-600 hover:bg-gray-50 focus-visible:outline-cyan-600"
           >
             {wide ? "Restore" : "Expand"}
           </button>
@@ -104,7 +104,7 @@ export function ComponentDrawer({
             type="button"
             aria-label="Close component drawer"
             onClick={onClose}
-            className="rounded-md border border-gray-300 px-3 py-1.5 text-xs"
+            className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-600 hover:bg-gray-50 focus-visible:outline-cyan-600"
           >
             Close
           </button>

@@ -1,3 +1,4 @@
+import "./AppDetail.css";
 import { EditorVisibility } from "../components/EditorVisibility";
 import { CompareEnvironments } from "../components/CompareEnvironments";
 import { ComponentDrawer } from "../components/ComponentDrawer";
@@ -706,7 +707,7 @@ function EnvPipelineBar({
       )}
       {/* Pipeline row: stable envs connected by promotion arrows; each env
           carries its previews stacked beneath it. */}
-      <div className="flex flex-wrap items-start gap-2">
+      <div className="app-details-environments flex flex-wrap items-start gap-2">
         {nonPreviewEnvs.map((env, i) => {
           const stage = stageMap[env.envName];
           const isSelected = selectedEnvName === env.envName;
@@ -721,6 +722,7 @@ function EnvPipelineBar({
               <div className="flex items-center">
               <button
                 onClick={() => onSelect(env.envName)}
+                aria-pressed={isSelected}
                 className={`flex min-w-[108px] flex-col gap-1.5 rounded-xl border px-3 py-2 text-left transition-all ${
                   isSelected
                     ? "border-gray-900 bg-gray-900 shadow-sm"
@@ -1309,7 +1311,7 @@ export function AppDetail() {
   const primaryUrl = currentEnv?.urls[0];
 
   return (
-    <div className="space-y-6">
+    <div className="app-details space-y-5">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1.5 text-sm text-gray-400">
         <Link to="/" className="hover:text-gray-600">
@@ -1324,7 +1326,7 @@ export function AppDetail() {
       </nav>
 
       {/* App header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="app-details-hero flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="truncate text-2xl font-semibold text-gray-900">
@@ -2266,11 +2268,12 @@ export function AppDetail() {
           widget belongs to the env-scoped tabs' content, not to the page
           chrome. Settings (app-level configuration) renders with no
           environment context at all. */}
-      <div className="border-b border-gray-200">
+      <div className="app-details-tabs border-b border-gray-200">
         <nav className="-mb-px flex flex-wrap items-center gap-x-6 gap-y-3">
           {TABS.map((tab) => (
             <button
               key={tab.id}
+              aria-current={activeTab === tab.id ? "page" : undefined}
               onClick={() => setActiveTab(tab.id)}
               className={`pb-3 text-sm font-medium transition-colors ${
                 activeTab === tab.id
@@ -4217,102 +4220,18 @@ function OverviewTab({
 
   return (
     <div className="space-y-6">
-      {/* Environment context bar: status, primary URL, namespace */}
-      {currentEnv ? (
-        <div className="flex flex-wrap items-center justify-between gap-y-1.5 rounded-lg border border-gray-100 bg-gray-50/50 px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <StatusBadge status={currentEnv.status.phase} />
+      <section aria-label="Environment summary" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div className="grid gap-0 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4">
+          <QuickStat label="Ready replicas" value={replicas} />
+          <QuickStat label="Release" value={releaseTag} mono hint={releaseHint} tone={mixedRelease ? "warning" : undefined} />
+          <QuickStat label="Last deployed" value={lastDeployed} />
+          <div className="min-w-0 px-4 py-3">
+            <p className="text-xs text-gray-500">Endpoints</p>
+            {urls.length ? urls.map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="mt-1 block truncate text-sm text-blue-600 hover:underline" title={url}>{url.replace(/^https?:\/\//, "")} ↗</a>) : <p className="mt-1 text-sm text-gray-500">No public endpoint</p>}
           </div>
-          {/* Namespace shown subtly for advanced users; not the focus of the view */}
-          <span
-            className="font-mono text-xs text-gray-400"
-            title="Kubernetes namespace"
-          >
-            {currentEnv.namespace}
-          </span>
         </div>
-      ) : (
-        <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/50 px-4 py-8 text-center">
-          <p className="text-sm text-gray-500">Not yet deployed</p>
-          <p className="mt-1 text-xs text-gray-400">
-            No environment data available for this selection.
-          </p>
-        </div>
-      )}
-
-      {/* Pin a preview to a stable env (promote without merging) / unpin */}
-      <PinControls
-        project={project}
-        app={data.name}
-        currentEnv={currentEnv}
-        environments={data.environments}
-        isDirect={data.deliveryMode === "direct"}
-        onChanged={onSaved}
-      />
-
-      {/* Delivery diagnostics — why an env is stuck / "not deployed" */}
+      </section>
       <DiagnosticsPanel diagnostics={currentEnv?.status.diagnostics ?? []} />
-
-      {/* Quick stats */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <QuickStat label="Replicas" value={replicas} />
-        <QuickStat
-          label="Release"
-          value={releaseTag !== "—" ? releaseTag : "—"}
-          mono
-          hint={releaseHint}
-          tone={mixedRelease ? "warning" : undefined}
-        />
-        <QuickStat label="Last deployed" value={lastDeployed} />
-      </div>
-
-      {/* Endpoints */}
-      {urls.length > 0 && (
-        <div className="rounded-xl border border-gray-200 bg-white">
-          <div className="border-b border-gray-100 px-5 py-3">
-            <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">
-              Endpoints
-            </h2>
-          </div>
-          <div className="divide-y divide-gray-50">
-            {urls.map((url) => (
-              <div
-                key={url}
-                className="flex items-center justify-between px-5 py-2.5"
-              >
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-sm text-blue-600 hover:text-blue-800 hover:underline"
-                >
-                  {url}
-                </a>
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-gray-400 hover:text-gray-600"
-                >
-                  <svg
-                    className="h-4 w-4"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={1.5}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"
-                    />
-                  </svg>
-                </a>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Components: view + per-component values (on-demand) + manage
           (add/remove/retemplate), all in one section. */}
@@ -4324,6 +4243,14 @@ function OverviewTab({
         onSaved={onSaved}
         onUpgrade={onUpgrade}
       />
+
+      <details className="rounded-lg border border-gray-200 bg-white px-4 py-3" open={!!currentEnv?.suspended || !!currentEnv?.pinnedTag}>
+        <summary className="cursor-pointer text-sm font-medium text-gray-600">Environment actions & details</summary>
+        <div className="mt-3 space-y-3">
+          {currentEnv && <p className="text-xs text-gray-500">Namespace: <code>{currentEnv.namespace}</code></p>}
+          <PinControls project={project} app={data.name} currentEnv={currentEnv} environments={data.environments} isDirect={data.deliveryMode === "direct"} onChanged={onSaved} />
+        </div>
+      </details>
 
       {/* App-wide settings (delivery / CD-images / previews / clusters) live on
           the Settings tab now — Overview is the app's components + their values. */}
@@ -5589,7 +5516,7 @@ function ComponentsTable({
   const headerTitle = "Components";
 
   return (
-    <div className="rounded-xl border border-gray-200 bg-white">
+    <div className="app-details-components rounded-xl border border-gray-200 bg-white">
       {/* Header: a toggle (left) for compact/expand + a Manage action (right).
           Add/remove/retemplate lives here now — no separate "Edit components". */}
       <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
@@ -5609,7 +5536,7 @@ function ComponentsTable({
           >
             <path strokeLinecap="round" strokeLinejoin="round" d="m9 18 6-6-6-6" />
           </svg>
-          <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">
+          <h2 className="text-sm font-semibold text-gray-900">
             {headerTitle}
           </h2>
           {composed && (
@@ -5710,7 +5637,7 @@ function ComponentsTable({
         </div>
       </ComponentDrawer>
 
-      <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 rounded-md border border-gray-300 px-3 py-2 text-sm" />
+      <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 w-[calc(100%-2rem)] max-w-sm rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:border-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-100" />
       <div hidden={!expanded}>
         <div className="divide-y divide-gray-50">
           {components.map((comp) => {
@@ -5727,7 +5654,7 @@ function ComponentsTable({
                   : replicaLabel(comp);
             const drawerEnv = drawerEnvs[comp.name] ?? envPanelEnv;
             return (
-              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className="px-5 py-2.5">
+              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className="grid items-center gap-3 px-5 py-3 md:grid-cols-[minmax(0,1fr)_auto]">
                 <div className="flex items-center justify-between">
                   {/* Left: name + type + visibility, plus the component's template. */}
                   <div className="flex min-w-0 flex-col gap-0.5">
@@ -5854,7 +5781,7 @@ function ComponentsTable({
                         : "bg-white text-gray-500 hover:bg-gray-50"
                     }`;
                   return (
-                    <div className="mt-3 inline-flex overflow-hidden rounded-md border border-gray-200 text-[11px] font-medium">
+                    <div className="inline-flex w-fit overflow-hidden rounded-md border border-gray-200 text-xs font-medium">
                       <button
                         type="button"
                         onClick={() => pick("values")}
@@ -6795,8 +6722,8 @@ function QuickStat({
   tone?: "warning";
 }) {
   return (
-    <div className="rounded-xl border border-gray-200 bg-white px-4 py-3">
-      <p className="text-xs text-gray-400">{label}</p>
+    <div className="min-w-0 px-4 py-3">
+      <p className="text-xs text-gray-500">{label}</p>
       <p
         className={`mt-0.5 text-lg font-semibold ${tone === "warning" ? "text-amber-700" : "text-gray-900"} ${mono ? "font-mono" : ""}`}
       >
