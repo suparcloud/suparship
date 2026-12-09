@@ -132,6 +132,12 @@ and every app inherits the platform's env objects:
 
 ---
 
+## AI assistant
+
+An optional [AI assistant](docs/assistant.md) supports OpenAI and Claude for contextual
+configuration help and reviewed template-form changes. Existing page controls remain
+available; provider keys are configured on the server.
+
 ## Key concepts
 
 suparship is built around a four-level hierarchy:

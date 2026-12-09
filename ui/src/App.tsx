@@ -1,3 +1,4 @@
+import { AssistantPage } from "./components/Assistant";
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Toaster } from "sonner";
@@ -58,6 +59,7 @@ export function App() {
               <Route path="/onboarding" element={<Onboarding />} />
               <Route element={<AppShell />}>
                 <Route index element={<Dashboard />} />
+                <Route path="/assistant" element={<AssistantPage />} />
                 <Route
                   path="/projects/:project"
                   element={<ProjectDetail />}

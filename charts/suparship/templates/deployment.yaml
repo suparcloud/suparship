@@ -70,6 +70,24 @@ spec:
             {{- end }}
             - name: SUPARSHIP_CLUSTER_MODE
               value: kubernetes
+            {{- if and .Values.assistant.existingSecret .Values.assistant.openaiModel }}
+            - name: SUPARSHIP_ASSISTANT_OPENAI_MODEL
+              value: {{ .Values.assistant.openaiModel | quote }}
+            - name: SUPARSHIP_ASSISTANT_OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.assistant.existingSecret }}
+                  key: openai-api-key
+            {{- end }}
+            {{- if and .Values.assistant.existingSecret .Values.assistant.claudeModel }}
+            - name: SUPARSHIP_ASSISTANT_CLAUDE_MODEL
+              value: {{ .Values.assistant.claudeModel | quote }}
+            - name: SUPARSHIP_ASSISTANT_CLAUDE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.assistant.existingSecret }}
+                  key: claude-api-key
+            {{- end }}
             {{- if .Values.changeReviews.enabled }}
             - name: SUPARSHIP_CHANGE_REVIEWS_CONFIG
               value: /etc/suparship/change-reviews/config.json

@@ -293,3 +293,6 @@ func isNumber(v any) bool {
 		return false
 	}
 }
+
+// ValidateDeveloperValues validates a standalone form using the template rules.
+func ValidateDeveloperValues(fields []ValueField) error { return validateDeveloperValues(fields) }

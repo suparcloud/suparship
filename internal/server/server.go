@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/suparcloud/suparship/internal/assistant"
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/auth"
 	"github.com/suparcloud/suparship/internal/changerequest"
@@ -623,6 +624,7 @@ func (h *SealPublisherHolder) Swap(p SealedTokenPublisher) {
 
 // Config holds server configuration.
 type Config struct {
+	Assistant           assistant.Config
 	ArgoServer          string
 	ChangeReviews       *changerequest.Service
 	ChangeReviewManager *changerequest.Manager
@@ -863,6 +865,10 @@ func New(cfg Config) *Server {
 			}
 		}
 		th.registerRoutes(mux)
+		if cfg.OrgProvider != nil {
+			rh := &rbacHandler{auth: ah, orgStore: cfg.OrgProvider, authz: cfg.Authorizer}
+			(&assistantHandler{config: cfg.Assistant, mux: mux, templates: th, auditor: auditor}).register(ah, rh)
+		}
 		cfg.Logger.Info("template endpoints enabled", "count", len(cfg.Templates))
 	}
 
