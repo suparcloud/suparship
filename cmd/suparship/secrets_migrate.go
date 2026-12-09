@@ -215,3 +215,20 @@ func registryMigrationTargets(entries []registry.Config) []migrationTarget {
 	}
 	return result
 }
+
+// Integration credentials share the platform tier with registry credentials.
+// Include disabled providers too: disabling delivery must not strand a saved
+// credential when the operator explicitly migrates the organization's backend.
+// Immutable references remain unchanged; only their backing items are copied.
+func integrationMigrationTargets(cfg rbac.OrgIntegrations) []migrationTarget {
+	var result []migrationTarget
+	seen := map[string]bool{}
+	for _, ref := range []string{cfg.Slack.CredentialRef, cfg.GitHub.CredentialRef} {
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		result = append(result, migrationTarget{scope: secrets.GlobalScope(), tier: secrets.TierPlatform, app: ref})
+	}
+	return result
+}

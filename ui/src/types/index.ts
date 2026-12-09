@@ -55,6 +55,8 @@ export interface CreatePreviewRequest {
 
 /** Body for the app-scoped preview create endpoint. */
 export interface CreateAppPreviewRequest {
+  /** GitHub pull request to update with preview deployment status. */
+  pullRequest?: number;
   name: string;
   /**
    * Stable env the preview clones (cluster + per-env config/secrets). Omit to
@@ -71,6 +73,7 @@ export interface CreateAppPreviewRequest {
 
 /** Response from the app-scoped preview create/list endpoints. */
 export interface AppPreviewSummary {
+  pullRequest?: number;
   name: string;
   appName: string;
   project: string;
@@ -741,6 +744,8 @@ export interface AppSummary {
 }
 
 export interface AppDetail {
+  slackChannel?: string;
+  githubRepository?: string;
   name: string;
   project: string;
   displayName?: string;
@@ -1041,6 +1046,8 @@ export interface ComponentImage {
 }
 
 export interface CreateAppRequest {
+  slackChannel?: string;
+  githubRepository?: string;
   name: string;
   displayName?: string;
   description?: string;

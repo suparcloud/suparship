@@ -9,6 +9,7 @@ import (
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/secrets"
 )
 
 // ProjectExtractor returns the project name relevant to a request.
@@ -26,20 +27,21 @@ func ProjectFromPathValue(param string) ProjectExtractor {
 // It composes authentication (via authHandler) with authorization
 // (via rbac.OrgStore).
 type rbacHandler struct {
-	reads            *readProjection
-	auth             *authHandler
-	orgStore         rbac.OrgStore
-	projectStore     project.Store     // optional: merges project store into project listing
-	serviceHandler   *serviceHandler   // optional: enables POST .../services
-	inventoryHandler *inventoryHandler // optional: enables inventory endpoints
-	previewHandler   *previewHandler   // optional: enables preview endpoints
-	promoteHandler   *promoteHandler   // optional: enables promote endpoint
-	logsHandler      *logsHandler      // optional: enables logs endpoint
-	appHandler       *appHandler       // optional: enables app read endpoints
-	stackStore       domain.StackStore // optional: enables stack grouping endpoints
-	envConfigHandler *envConfigHandler // optional: enables env config endpoints
-	secretsHandler   *secretsHandler   // optional: enables simple secret management
-	tokenHandler     *tokenHandler     // optional: enables project API token endpoints
+	platformCredentials secrets.PlatformCredentialStore
+	reads               *readProjection
+	auth                *authHandler
+	orgStore            rbac.OrgStore
+	projectStore        project.Store     // optional: merges project store into project listing
+	serviceHandler      *serviceHandler   // optional: enables POST .../services
+	inventoryHandler    *inventoryHandler // optional: enables inventory endpoints
+	previewHandler      *previewHandler   // optional: enables preview endpoints
+	promoteHandler      *promoteHandler   // optional: enables promote endpoint
+	logsHandler         *logsHandler      // optional: enables logs endpoint
+	appHandler          *appHandler       // optional: enables app read endpoints
+	stackStore          domain.StackStore // optional: enables stack grouping endpoints
+	envConfigHandler    *envConfigHandler // optional: enables env config endpoints
+	secretsHandler      *secretsHandler   // optional: enables simple secret management
+	tokenHandler        *tokenHandler     // optional: enables project API token endpoints
 	// storeReconciler republishes ESO ClusterSecretStores when an environment
 	// is created/changed. Optional; nil disables the hook.
 	storeReconciler SecretStoreReconciler
@@ -146,6 +148,11 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	// exposed); write org_admin. The client secret lives in a k8s Secret.
 	mux.HandleFunc("GET /api/v1/org/auth", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetAuthConfig)))
 	mux.HandleFunc("PUT /api/v1/org/auth", requireOrgAdmin(rh.requireOrgAdmin(rh.handlePutAuthConfig)))
+
+	mux.HandleFunc("POST /api/v1/org/integrations/delivery/retry", requireOrgAdmin(rh.requireOrgAdmin(rh.handleRetryIntegrationDelivery)))
+	mux.HandleFunc("GET /api/v1/org/integrations/delivery", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetIntegrationDelivery)))
+	mux.HandleFunc("GET /api/v1/org/integrations", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetOrgIntegrations)))
+	mux.HandleFunc("PUT /api/v1/org/integrations", requireOrgAdmin(rh.requireOrgAdmin(rh.handlePutOrgIntegrations)))
 
 	// Project lifecycle — org_admin only.
 	mux.HandleFunc("POST /api/v1/projects", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleCreateProject)))
@@ -417,6 +424,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews", devProject(rh.appHandler.handleCreateAppPreview))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/previews/{name}", devProject(rh.appHandler.handleDeleteAppPreview))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/promote", manageProject(rh.appHandler.handlePromoteApp))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/builds", manageProject(rh.appHandler.handleImageBuild))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/promotion-candidates", viewProject(rh.appHandler.handleVerifiedReleaseCandidates))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/environments/{env}/undeploy", manageProject(rh.appHandler.handleUndeployAppEnv))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/environments/{env}/pin", manageProject(rh.appHandler.handlePinAppEnv))
