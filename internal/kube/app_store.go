@@ -87,10 +87,11 @@ func (s *K8sAppStore) SaveApp(ctx context.Context, projectName string, app *doma
 
 	existing, err := s.client.CoreV1().ConfigMaps(project.Namespace).Get(ctx, cmName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = s.client.CoreV1().ConfigMaps(project.Namespace).Create(ctx, cm, metav1.CreateOptions{})
+		created, err := s.client.CoreV1().ConfigMaps(project.Namespace).Create(ctx, cm, metav1.CreateOptions{})
 		if err != nil {
 			return fmt.Errorf("creating app configmap %s: %w", cmName, err)
 		}
+		app.StoreVersion = created.ResourceVersion
 		return nil
 	}
 	if err != nil {

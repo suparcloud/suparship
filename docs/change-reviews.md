@@ -108,6 +108,8 @@ The current publisher uses a shared repository transaction, so a conflicting con
 
 If concurrent direct edits conflict with a merged patch, keep the merged Git version, inspect the request's approved fields and current app record, resolve those fields explicitly, and retry. Never clear the marker just to silence an error. A later successful direct edit is preserved; old markers are not reapplied once recorded in `appliedReviews`.
 
+While a scope is enabled and has a merged review marker, the publisher rejects removal of its managed values file. Before undeploying, deleting or renaming that app/environment, drain its pending reviews and remove the scope configuration using the disable procedure below. This restriction does not apply when reviews are disabled.
+
 To disable the feature, close open PRs or set their approval checks to failure first. Keep the worker and publisher guard running until all merged patches reconcile. Then remove the feature configuration. Do not delete credentials or turn off reconciliation with pending merges.
 
 ## Boundaries and operational checks

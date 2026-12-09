@@ -204,3 +204,28 @@ func TestReconciliationRejectsConcurrentDesiredStateWrite(t *testing.T) {
 		t.Fatal("concurrent desired state overwritten")
 	}
 }
+
+func TestCopiedAppCanBeSavedAgainAfterCreation(t *testing.T) {
+	ctx := context.Background()
+	s, _ := fixture(t)
+	original, err := s.Apps.GetApp(ctx, "demo", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := *original
+	copied.Name = "api-copy"
+	if err := s.Apps.SaveApp(ctx, "demo", &copied); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := s.Apps.GetApp(ctx, "demo", "api-copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copied.StoreVersion != persisted.StoreVersion {
+		t.Fatal("created app retained its source version")
+	}
+	Apply(&copied, s.Config.Scopes[0], Patch{"replicaCount": float64(5)})
+	if err := s.Apps.SaveApp(ctx, "demo", &copied); err != nil {
+		t.Fatalf("save after creation failed: %v", err)
+	}
+}
