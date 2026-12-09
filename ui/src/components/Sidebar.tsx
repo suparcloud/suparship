@@ -4,6 +4,7 @@ import { useAuth } from "../lib/AuthContext";
 
 const mainNav = [
   { to: "/", label: "Dashboard" },
+  { to: "/assistant", label: "Assistant" },
   { to: "/templates", label: "Templates" },
   { to: "/previews", label: "Previews" },
 ];

@@ -1,3 +1,4 @@
+import { useAssistantEnvironment } from "../components/Assistant";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -901,6 +902,7 @@ export function AppDetail() {
 
   const [activeTab, setActiveTab] = useState<TabId>("overview");
   const [selectedEnvName, setSelectedEnvName] = useState<string | null>(null);
+  useAssistantEnvironment(`/projects/${encodeURIComponent(project ?? "")}/apps/${encodeURIComponent(appName ?? "")}`, selectedEnvName);
   // Freshly-fetched detail for the selected environment; falls back to the
   // summary embedded in the app detail response when unavailable.
   const [selectedEnvDetail, setSelectedEnvDetail] =

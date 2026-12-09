@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "assistant": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "openaiModel": {
+          "type": "string"
+        },
+        "claudeModel": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

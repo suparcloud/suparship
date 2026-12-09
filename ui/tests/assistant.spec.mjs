@@ -1,0 +1,212 @@
+import { test, expect } from "@playwright/test";
+
+async function setup(page, { disabled = false, failSave = false } = {}) {
+  const requests = [];
+  const saves = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/auth/me"))
+      return route.fulfill({ json: { username: "alice", role: "org_admin" } });
+    if (path.endsWith("/assistant/status"))
+      return route.fulfill({
+        json: {
+          providers: disabled
+            ? []
+            : [
+                { name: "openai", model: "configured-openai" },
+                { name: "claude", model: "configured-claude" },
+              ],
+        },
+      });
+    if (path.endsWith("/assistant/chat")) {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({
+        json: {
+          message: "Add a replicas field while preserving existing fields.",
+          proposal: {
+            template: "web",
+            revision: "revision-1",
+            overrideRevision: "2",
+            before: [
+              { path: "image.repository", title: "Image", type: "string" },
+            ],
+            fields: [
+              { path: "image.repository", title: "Image", type: "string" },
+              {
+                path: "replicaCount",
+                title: "Replicas",
+                type: "number",
+                min: 1,
+                max: 10,
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (path.endsWith("/assistant/template-form")) {
+      saves.push(route.request().postDataJSON());
+      return route.fulfill({
+        status: failSave ? 409 : 200,
+        json: failSave
+          ? {
+              error:
+                "template changed since this proposal; request and review a fresh proposal",
+            }
+          : { saved: true },
+      });
+    }
+    if (path === "/api/v1/templates")
+      return route.fulfill({
+        json: {
+          templates: [
+            {
+              name: "web",
+              title: "Web",
+              version: "1",
+              category: "web",
+              engine: "helm",
+            },
+          ],
+        },
+      });
+    if (path === "/api/v1/templates/web")
+      return route.fulfill({
+        json: {
+          name: "web",
+          title: "Web",
+          version: "1",
+          category: "web",
+          engine: "helm",
+          editable: true,
+          inputs: [],
+          advancedInputs: [],
+          secretInputs: [],
+          presets: [],
+          developerValues: [],
+          images: [],
+          defaultValues: {},
+        },
+      });
+    if (path.endsWith("/effective-values"))
+      return route.fulfill({
+        json: {
+          values: {},
+          developerValues: [],
+          layers: [],
+          chartDefaultsAvailable: true,
+        },
+      });
+    if (path.endsWith("/org/environments"))
+      return route.fulfill({ json: { environments: [] } });
+    if (path.endsWith("/clusters"))
+      return route.fulfill({ json: { clusters: [] } });
+    if (path.endsWith("/projects"))
+      return route.fulfill({ json: { projects: [] } });
+    return route.fulfill({ json: {} });
+  });
+  return { requests, saves };
+}
+test("general workspace retains conversations and requires review before saving a real proposal", async ({
+  page,
+}) => {
+  const { requests, saves } = await setup(page);
+  await page.goto("http://127.0.0.1:5188/assistant");
+  const nav = page.getByRole("navigation");
+  await expect(nav.getByRole("link").nth(1)).toHaveText("Assistant");
+  await expect(
+    page.getByRole("heading", { name: "What would you like to configure?" }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Context", exact: true })
+    .selectOption("web");
+  await page.getByRole("button", { name: "Start conversation" }).click();
+  await page
+    .getByLabel("Message assistant", { exact: true })
+    .fill("Add replicas to this form");
+  await page.getByLabel("Model provider").selectOption("claude");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Proposed template form" }),
+  ).toBeVisible();
+  expect(requests[0].provider).toBe("claude");
+  expect(requests[0].context.template).toBe("web");
+  expect(saves).toHaveLength(0);
+  await page.getByRole("button", { name: "Form preview" }).click();
+  await expect(page.getByText("Preview only.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Review template form" }),
+  ).toBeVisible();
+  expect(saves).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "Save template form", exact: true })
+    .click();
+  await expect(page.getByRole("heading", { name: "Form saved" })).toBeVisible();
+  expect(saves[0].revision).toBe("revision-1");
+  expect(saves[0].fields).toHaveLength(2);
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "What would you like to configure?" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Add replicas to this form/ }).click();
+  await expect(page.getByRole("heading", { name: "Form saved" })).toBeVisible();
+});
+test("floating widget follows page context and keeps the same conversation when expanded", async ({
+  page,
+}) => {
+  const { requests } = await setup(page);
+  await page.goto("http://127.0.0.1:5188/templates");
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const widget = page.getByRole("region", { name: "Assistant", exact: true });
+  await expect(
+    widget.getByText("Help choose a template", { exact: true }),
+  ).toBeVisible();
+  await widget
+    .getByLabel("Message assistant", { exact: true })
+    .fill("How do I choose?");
+  await widget.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(
+    widget.getByText("How do I choose?", { exact: true }),
+  ).toBeVisible();
+  expect(requests[0].context.page).toBe("templates");
+  await widget.getByRole("link", { name: "Open page" }).click();
+  await expect(page).toHaveURL(/\/assistant$/);
+  await expect(
+    page.getByText("How do I choose?", { exact: true }),
+  ).toBeVisible();
+});
+test("stale proposal save leaves the proposal available and shows the conflict", async ({
+  page,
+}) => {
+  await setup(page, { failSave: true });
+  await page.goto("http://127.0.0.1:5188/assistant");
+  await page
+    .getByRole("combobox", { name: "Context", exact: true })
+    .selectOption("web");
+  await page.getByRole("button", { name: "Start conversation" }).click();
+  await page
+    .getByLabel("Message assistant", { exact: true })
+    .fill("Add replicas");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByRole("button", { name: "Review changes" }).click();
+  await page
+    .getByRole("button", { name: "Save template form", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText("template changed");
+  await expect(
+    page.getByRole("heading", { name: "Form saved" }),
+  ).not.toBeVisible();
+});
+test("unconfigured providers show actionable status without fake chat replies", async ({
+  page,
+}) => {
+  await setup(page, { disabled: true });
+  await page.goto("http://127.0.0.1:5188/assistant");
+  await expect(page.getByRole("status")).toContainText(
+    "Assistant is not configured",
+  );
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).not.toBeVisible();
+});

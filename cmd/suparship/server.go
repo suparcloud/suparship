@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/suparcloud/suparship/internal/assistant"
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/auth"
 	"github.com/suparcloud/suparship/internal/bootstrap"
@@ -652,6 +653,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	}
 
 	srv := server.New(server.Config{
+		Assistant:             assistant.FromEnv(),
 		Addr:                  addr,
 		UIDir:                 uiDir,
 		CORSOrigins:           origins,
