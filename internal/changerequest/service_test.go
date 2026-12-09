@@ -64,6 +64,7 @@ type ghFixture struct {
 	closed           bool
 	checks           map[string]string
 	files            map[string][]byte
+	deployed         map[string][]byte
 	reviews          []map[string]any
 	denyRepo         bool
 	wrongHead        bool
@@ -134,6 +135,10 @@ func (f *ghFixture) serve(w http.ResponseWriter, r *http.Request) {
 		content := []byte("replicaCount: 1\nimage:\n  tag: v1\n")
 		if r.URL.Query().Get("ref") == "merged" {
 			content = f.files[file]
+		} else if value, ok := f.deployed[file]; ok {
+			content = value
+		} else if f.merged {
+			content = f.files[file]
 		}
 		reply(map[string]any{"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString(content)})
 	case strings.HasSuffix(p, "/git/trees"):
@@ -181,7 +186,7 @@ func fixture(t *testing.T) (*Service, *ghFixture) {
 			t.Fatal(e)
 		}
 	}
-	f := &ghFixture{base: "base", checks: map[string]string{}, files: map[string][]byte{}}
+	f := &ghFixture{base: "base", checks: map[string]string{}, files: map[string][]byte{}, deployed: map[string][]byte{}}
 	httpServer := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(httpServer.Close)
 	s.GitHub.API = httpServer.URL
@@ -364,6 +369,7 @@ func TestGuardRecoversMissedMergeAndRejectsStalePublisher(t *testing.T) {
 		}
 	}
 	marker, _ := json.Marshal(r.Marker())
+	f.deployed[r.Scope.Marker()] = marker
 	write(r.Scope.Marker(), marker)
 	write(r.Scope.ValuesPath, []byte("replicaCount: 3\nimage:\n  tag: promoted\n"))
 	git("add", ".")

@@ -939,6 +939,9 @@ type App struct {
 	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
 	StoreVersion   string            `json:"-" yaml:"-"`
 	AppliedReviews map[string]string `json:"appliedReviews,omitempty" yaml:"-"`
+	// ReviewReceipts are append-only completion records, saved atomically with
+	// desired state so a historical merge cannot be reapplied after restart.
+	ReviewReceipts map[string]bool `json:"reviewReceipts,omitempty" yaml:"-"`
 	// Name is the unique identifier for this app within its project.
 	Name string `json:"name" yaml:"name"`
 	// ProjectName is the owning project.

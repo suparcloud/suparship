@@ -460,8 +460,28 @@ func (s *Service) reconcile(ctx context.Context, m Marker) error {
 	if e != nil {
 		return e
 	}
-	if a.AppliedReviews[m.Scope.Key()] == m.ID {
+	if a.AppliedReviews[m.Scope.Key()] == m.ID || a.ReviewReceipts[m.ID] {
 		return nil
+	}
+	// Read app state before resolving the current branch. Its resourceVersion
+	// fences a concurrent newer reconciliation between this check and SaveApp.
+	base, err := s.GitHub.Base(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := s.GitHub.File(ctx, m.Scope.Marker(), base)
+	if err != nil {
+		return fmt.Errorf("read current review marker: %w", err)
+	}
+	var latest Marker
+	if json.Unmarshal(raw, &latest) != nil || Digest(latest.Scope) != Digest(m.Scope) || ValidatePatch(latest.Patch) != nil {
+		return fmt.Errorf("invalid current review marker")
+	}
+	if latest.ID != m.ID {
+		return nil
+	} // Superseded merge: only poll its rollout.
+	if Digest(latest) != Digest(m) {
+		return fmt.Errorf("current marker differs from reviewed proposal")
 	}
 	current := Selected(Values(a, m.Scope), m.Patch)
 	if Digest(current) != Digest(m.Before) && Digest(current) != Digest(m.Patch) {
@@ -471,6 +491,13 @@ func (s *Service) reconcile(ctx context.Context, m Marker) error {
 	if a.AppliedReviews == nil {
 		a.AppliedReviews = map[string]string{}
 	}
+	if a.ReviewReceipts == nil {
+		a.ReviewReceipts = map[string]bool{}
+	}
+	if previous := a.AppliedReviews[m.Scope.Key()]; previous != "" {
+		a.ReviewReceipts[previous] = true
+	}
+	a.ReviewReceipts[m.ID] = true
 	a.AppliedReviews[m.Scope.Key()] = m.ID
 	return s.Apps.SaveApp(ctx, m.Scope.Project, a)
 }

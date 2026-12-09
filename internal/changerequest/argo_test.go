@@ -63,7 +63,7 @@ func TestDiffExitCodesAndReadOnlyCommands(t *testing.T) {
 	}
 }
 func TestRevisionTargetsOnlyGitOpsSource(t *testing.T) {
-	args := revisionArgs(Scope{SourcePosition: 3}, "abc")
+	args := revisionArgs([]int{3}, "abc")
 	if strings.Join(args, " ") != "--revisions abc --source-positions 3" {
 		t.Fatal(args)
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 type Argo struct {
@@ -41,7 +42,7 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	}
 	// Use env for the credential, never a command-line argument or shell command.
 	cmd := exec.CommandContext(ctx, "argocd", append(args, "--server", a.Config.ArgoServer, "--grpc-web", "--prompts-enabled=false")...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "ARGOCD_AUTH_TOKEN=" + strings.TrimSpace(string(token)), "KUBECONFIG=/dev/null", "KUBECTL_EXTERNAL_DIFF=diff"}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "ARGOCD_AUTH_TOKEN=" + strings.TrimSpace(string(token)), "KUBECONFIG=/dev/null", "KUBECTL_EXTERNAL_DIFF=" + argoExternalDiff}
 	var out limitedBuffer
 	out.limit = 4 << 20
 	cmd.Stdout = &out
@@ -55,11 +56,24 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	}
 	return out.Bytes(), 0, nil
 }
-func revisionArgs(s Scope, sha string) []string {
-	if s.SourcePosition > 0 {
-		return []string{"--revisions", sha, "--source-positions", strconv.Itoa(s.SourcePosition)}
+
+const argoExternalDiff = "diff -u"
+
+func revisionArgs(positions []int, sha string) []string {
+	if len(positions) == 0 {
+		return []string{"--revision", sha}
 	}
-	return []string{"--revision", sha}
+	args := make([]string, 0, 4*len(positions))
+	for _, position := range positions {
+		args = append(args, "--revisions", sha, "--source-positions", strconv.Itoa(position))
+	}
+	return args
+}
+
+var commitRevision = regexp.MustCompile(`^[a-f0-9]{40}$`)
+
+func githubRepository(repo string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo, "https://github.com/"), "git@github.com:"), ".git")
 }
 func (a *Argo) application(ctx context.Context, s Scope) (map[string]any, error) {
 	b, code, e := a.run(ctx, "app", "get", s.ArgoApplication, "-o", "json")
@@ -74,40 +88,53 @@ func (a *Argo) application(ctx context.Context, s Scope) (map[string]any, error)
 }
 func obj(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func (a *Argo) Validate(ctx context.Context, s Scope) error {
+	_, err := a.revisionPositions(ctx, s)
+	return err
+}
+
+// Resolve once per comparison so base, proposed and live diffs override the
+// same sources. Bundled charts and their values ref share a deployment branch.
+// Independent sources retain their pinned revisions.
+func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	app, e := a.application(ctx, s)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	spec := obj(app["spec"])
 	if spec["project"] != s.Project {
-		return fmt.Errorf("Argo Application project does not match scope")
+		return nil, fmt.Errorf("Argo Application project does not match scope")
 	}
+	var positions []int
 	source := obj(spec["source"])
 	if s.SourcePosition > 0 {
 		sources, _ := spec["sources"].([]any)
 		if s.SourcePosition > len(sources) {
-			return fmt.Errorf("invalid Argo source position")
+			return nil, fmt.Errorf("invalid Argo source position")
 		}
 		source = obj(sources[s.SourcePosition-1])
 		for i, v := range sources {
-			if i == s.SourcePosition-1 {
+			src := obj(v)
+			repo, _ := src["repoURL"].(string)
+			rev, _ := src["targetRevision"].(string)
+			chart, _ := src["chart"].(string)
+			if chart != "" {
 				continue
 			}
-			src := obj(v)
-			rev, _ := src["targetRevision"].(string)
-			if src["chart"] == nil && !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(rev) {
-				return fmt.Errorf("other Git sources must use immutable commit revisions")
+			if githubRepository(repo) == a.Config.Repository && rev == a.Config.Branch {
+				positions = append(positions, i+1)
+			} else if !commitRevision.MatchString(rev) {
+				return nil, fmt.Errorf("independent Git sources must use immutable commit revisions")
 			}
 		}
 	} else {
 		if len(obj(spec["source"])) == 0 {
-			return fmt.Errorf("multi-source Application requires sourcePosition")
+			return nil, fmt.Errorf("multi-source Application requires sourcePosition")
 		}
 	}
 	repo, _ := source["repoURL"].(string)
-	repo = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo, "https://github.com/"), "git@github.com:"), ".git")
+	repo = githubRepository(repo)
 	if repo != a.Config.Repository || source["targetRevision"] != a.Config.Branch {
-		return fmt.Errorf("Argo GitOps source does not match configured repository/branch")
+		return nil, fmt.Errorf("Argo GitOps source does not match configured repository/branch")
 	}
 	// Single-source Helm resolves values relative to its path. Multi-source values
 	// use $<ref>/<path>; require an actual reference from a Helm source.
@@ -134,12 +161,12 @@ func (a *Argo) Validate(ctx context.Context, s Scope) error {
 		}
 	}
 	if !matches {
-		return fmt.Errorf("values file is not referenced by the Argo Application")
+		return nil, fmt.Errorf("values file is not referenced by the Argo Application")
 	}
-	return nil
+	return positions, nil
 }
-func (a *Argo) manifests(ctx context.Context, s Scope, sha string) ([]map[string]any, error) {
-	args := append([]string{"app", "manifests", s.ArgoApplication}, revisionArgs(s, sha)...)
+func (a *Argo) manifests(ctx context.Context, s Scope, positions []int, sha string) ([]map[string]any, error) {
+	args := append([]string{"app", "manifests", s.ArgoApplication}, revisionArgs(positions, sha)...)
 	b, code, e := a.run(ctx, args...)
 	if e != nil || code != 0 {
 		return nil, fmt.Errorf("Argo manifest generation failed")
@@ -250,33 +277,71 @@ func desiredDiff(base, proposed []map[string]any) (string, error) {
 	return out.String(), nil
 }
 
-var safeDiffLine = regexp.MustCompile(`^[ +\-]*(replicas|replicaCount|cpu|memory):[ 0-9A-Za-z.]+$`)
+var diffResourceHeader = regexp.MustCompile(`^===== [a-zA-Z0-9.-]*/[a-zA-Z][a-zA-Z0-9]* [a-z0-9.-]*/[a-z0-9.-]+ ======$`)
+var tuningScalar = regexp.MustCompile(`^[0-9.eE+MGTPEKkmuni-]+$`)
+var diffHunkHeader = regexp.MustCompile(`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@$`)
+
+func safeTuningLine(line string) bool {
+	// Accept both GNU/BSD normal (<, >) and unified (+, -) output. YAML often
+	// quotes integral resource quantities; validate the scalar, not arbitrary text.
+	text := strings.TrimLeft(line, " +-<>")
+	parts := strings.SplitN(text, ":", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	scalar := strings.TrimSpace(parts[1])
+	if len(scalar) > 128 {
+		return false
+	}
+	// Reject comments and multiline scalars before echoing the original line.
+	unquoted := scalar
+	if len(scalar) >= 2 && ((scalar[0] == '"' && scalar[len(scalar)-1] == '"') || (scalar[0] == '\'' && scalar[len(scalar)-1] == '\'')) {
+		unquoted = scalar[1 : len(scalar)-1]
+	}
+	if !tuningScalar.MatchString(unquoted) {
+		return false
+	}
+	var value any
+	if yaml.Unmarshal([]byte(scalar), &value) != nil {
+		return false
+	}
+	switch parts[0] {
+	case "replicas", "replicaCount":
+		_, err := strconv.ParseUint(fmt.Sprint(value), 10, 32)
+		return err == nil
+	case "cpu", "memory":
+		q, err := resource.ParseQuantity(fmt.Sprint(value))
+		return err == nil && q.Sign() >= 0
+	}
+	return false
+}
 
 // Never persist raw CLI output: drift can include plaintext env/config values.
-// Keep tuning values and structural diff markers; suppress other lines entirely.
+// Keep resource identities, numeric tuning changes and controlled hunk markers.
 func redactDiff(b []byte) string {
 	var out strings.Builder
 	hidden := false
 	for _, line := range strings.Split(string(b), "\n") {
-		if safeDiffLine.MatchString(line) || strings.HasPrefix(line, "@@") {
+		if diffResourceHeader.MatchString(line) || diffHunkHeader.MatchString(line) || safeTuningLine(line) {
 			out.WriteString(line + "\n")
 			hidden = false
 		} else if line != "" && !hidden {
-			out.WriteString("[resource context or non-tuning values redacted]\n")
+			out.WriteString("[non-tuning values redacted]\n")
 			hidden = true
 		}
 	}
 	return out.String()
 }
 func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
-	if e := a.Validate(ctx, r.Scope); e != nil {
-		return "", "", e
-	}
-	base, e := a.manifests(ctx, r.Scope, r.Base)
+	positions, e := a.revisionPositions(ctx, r.Scope)
 	if e != nil {
 		return "", "", e
 	}
-	proposed, e := a.manifests(ctx, r.Scope, r.Head)
+	base, e := a.manifests(ctx, r.Scope, positions, r.Base)
+	if e != nil {
+		return "", "", e
+	}
+	proposed, e := a.manifests(ctx, r.Scope, positions, r.Head)
 	if e != nil {
 		return "", "", e
 	}
@@ -284,7 +349,7 @@ func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
 	if e != nil {
 		return "", "", e
 	}
-	args := append([]string{"app", "diff", r.Scope.ArgoApplication, "--exit-code", "--diff-exit-code", "1"}, revisionArgs(r.Scope, r.Head)...)
+	args := append([]string{"app", "diff", r.Scope.ArgoApplication, "--exit-code", "--diff-exit-code", "1"}, revisionArgs(positions, r.Head)...)
 	b, code, e := a.run(ctx, args...)
 	if e != nil || code > 1 {
 		return "", "", fmt.Errorf("Argo live diff failed")

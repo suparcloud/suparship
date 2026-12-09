@@ -112,6 +112,11 @@ func (s *K8sAppStore) SaveApp(ctx context.Context, projectName string, app *doma
 			}
 		}
 	}
+	for id, applied := range persisted.ReviewReceipts {
+		if applied && !app.ReviewReceipts[id] {
+			return apierrors.NewConflict(corev1.Resource("configmaps"), cmName, fmt.Errorf("review completion records must be preserved"))
+		}
+	}
 	existing.Labels = cm.Labels
 	existing.Data = cm.Data
 	updated, err := s.client.CoreV1().ConfigMaps(project.Namespace).Update(ctx, existing, metav1.UpdateOptions{})
