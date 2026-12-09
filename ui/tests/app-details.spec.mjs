@@ -55,12 +55,18 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
       envVars: [],
     })),
   };
+  let reviewReads = 0;
   let revealCalls = 0;
   const writes = [];
   const configWrites = [];
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path.endsWith("/change-requests")) {
+      reviewReads++;
+      await route.fulfill({status:404,contentType:"application/json",body:JSON.stringify({error:"not found"})});
+      return;
+    }
     let data = {
       available: false,
       stages: [],
@@ -111,6 +117,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.goto("http://127.0.0.1:5188/tests/interaction.html");
   await expect(page.locator(".component-table-row")).toHaveCount(8);
   await page.screenshot({path:test.info().outputPath("overview.png")});
+  assert.equal(reviewReads,0, "normal app editing must not call the optional review API");
   await page
     .getByRole("button", { name: /^Values/ })
     .first()
@@ -126,6 +133,12 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.waitForTimeout(300);
   assert.match(await editor.innerText(), /replicaCount: 7/);
   await drawer.getByRole("button", { name: "Close component drawer" }).click();
+  await page.getByRole("button",{name:"Change reviews",exact:true}).click();
+  await expect(page.getByText("Optional reviews are not enabled", {exact:false})).toBeVisible();
+  assert.equal(reviewReads,1);
+  assert.equal(writes.length,0,"opening disabled reviews must not save pending edits");
+  await page.getByRole("button",{name:"Overview",exact:true}).click();
+
   await page
     .getByRole("button", { name: /^Values/ })
     .first()

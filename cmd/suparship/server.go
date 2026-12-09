@@ -19,6 +19,7 @@ import (
 	"github.com/suparcloud/suparship/internal/auth"
 	"github.com/suparcloud/suparship/internal/bootstrap"
 	"github.com/suparcloud/suparship/internal/branding"
+	"github.com/suparcloud/suparship/internal/changerequest"
 	"github.com/suparcloud/suparship/internal/config"
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/envconfig"
@@ -441,6 +442,38 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	// Optional reviews are deliberately fail-closed on invalid configuration.
+	reviewConfig, reviewErr := changerequest.LoadConfig(os.Getenv("SUPARSHIP_CHANGE_REVIEWS_CONFIG"))
+	if reviewErr != nil {
+		return fmt.Errorf("change reviews: %w", reviewErr)
+	}
+	var reviews *changerequest.Service
+	var reviewGuard func(context.Context, string, bool) error
+	if reviewConfig != nil {
+		if kubeClient == nil || appStore == nil || orgProvider == nil {
+			return fmt.Errorf("change reviews require Kubernetes app storage and authorization")
+		}
+		if gitopsConfigStore == nil {
+			return fmt.Errorf("change reviews require configured GitOps repository")
+		}
+		activeRepo, err := gitopsConfigStore.Get(cmd.Context())
+		if err != nil {
+			return fmt.Errorf("change reviews require configured GitOps repository: %w", err)
+		}
+		if activeRepo.Provider != "github" {
+			return fmt.Errorf("change reviews require GitHub provider")
+		}
+		authProvider := authorizationProvider
+		if authProvider == nil {
+			authProvider = orgProvider
+		}
+		reviews = changerequest.New(*reviewConfig, &changerequest.Store{Client: kubeClient}, appStore, rbac.NewOrgAuthorizer(authProvider))
+		if err := reviews.ValidateRepository(activeRepo.RepoURL, activeRepo.ToPublisherConfig().Branch); err != nil {
+			return err
+		}
+		reviewGuard = reviews.Guard
+	}
+
 	// Wire the GitOps publisher from the ConfigMap (the single source of truth).
 	// In fake/local dev mode the ConfigStore is nil and the publisher is disabled.
 	var gitOpsPublisher server.GitOpsPublisher
@@ -450,6 +483,12 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		if cfgErr == nil && repoCfg.RepoURL != "" {
 			username, password, _ := gitopsConfigStore.GetCredentials(cmd.Context(), repoCfg)
 			pubCfg := repoCfg.ToPublisherConfig()
+			pubCfg.ReviewGuard = reviewGuard
+			if reviews != nil {
+				if err := reviews.ValidateRepository(repoCfg.RepoURL, pubCfg.Branch); err != nil {
+					return err
+				}
+			}
 			pubCfg.RepoUser = username
 			pubCfg.RepoPassword = password
 			pubCfg.SyncAutomated = true
@@ -598,6 +637,12 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	var gitOpsActivator server.GitOpsActivatorFunc
 	if cfg.RuntimeMode != config.ModeFake && kubeClient != nil {
 		gitOpsActivator = func(ctx context.Context, repoCfg *gitops.RepoConfig, username, password string) error {
+			if reviews != nil {
+				if err := reviews.ValidateRepository(repoCfg.RepoURL, repoCfg.ToPublisherConfig().Branch); err != nil {
+					return err
+				}
+			}
+
 			// 1. Register the repo with ArgoCD so it can clone for syncs.
 			if regErr := gitops.RegisterArgoCDRepo(ctx, kubeClient, repoCfg, username, password); regErr != nil {
 				// Non-fatal: ArgoCD may not be installed yet, or its namespace
@@ -634,6 +679,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 			// 3. Rebuild the publisher from the new config.
 			pub, err := gitops.NewPublisher(gitops.PublisherConfig{
+				ReviewGuard:       reviewGuard,
 				RegistryInsecure:  registryInsecureResolver(cmd.Context(), registryStore),
 				RepoURL:           repoCfg.RepoURL,
 				RepoUser:          username,
@@ -686,6 +732,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		authorizationProvider = orgProvider
 	}
 	srv := server.New(server.Config{
+		ChangeReviews:         reviews,
 		Addr:                  addr,
 		UIDir:                 uiDir,
 		CORSOrigins:           origins,
@@ -755,6 +802,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	)
 
 	srv.StartCDNotificationLoop(cmd.Context(), 30*time.Second)
+	srv.StartChangeReviewLoop(cmd.Context())
 
 	// CD auto-promotion reconciler: promotes opted-in apps down their pipeline
 	// when an upstream env runs newer freight (see server/auto_promote.go).

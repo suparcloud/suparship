@@ -21,7 +21,7 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, options?: RequestInit, attempt = 0): Promise<T> {
   const method = options?.method ?? "GET";
-  const sensitive = path.includes("/secrets/") || path.startsWith("/org/integrations");
+  const sensitive = path.includes("/secrets/") || path.startsWith("/org/integrations") || path.startsWith("/change-reviews/identity");
   const url = `${BASE_URL}${path}`;
 
   // Multipart bodies must NOT carry an explicit Content-Type — the browser

@@ -1,3 +1,4 @@
+import { ChangeReviews } from "../components/ChangeReviews";
 import { AppIntegrationSettings } from "../components/IntegrationSettings";
 import { ComponentDraftContext, ComponentDraftWorkspace } from "../components/ComponentDraftWorkspace";
 import { AppConfigurationTable } from "../components/AppConfigurationTable";
@@ -111,7 +112,7 @@ import type {
 
 // Runtime views use the pipeline selector. Variables and comparison own their
 // explicit scope selectors; component editing stays on Overview.
-type TabId = "compare" | "variables" | "overview" | "deployments" | "previews" | "settings" | "logs" | "traffic";
+type TabId = "reviews" | "compare" | "variables" | "overview" | "deployments" | "previews" | "settings" | "logs" | "traffic";
 
 // The runtime (env-scoped) views. Settings is NOT here — it renders as a
 // right-aligned gear tab, set apart as the app-level configuration destination.
@@ -120,6 +121,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "variables", label: "Variables & secrets" },
   { id: "compare", label: "Compare environments" },
   { id: "deployments", label: "Deployments" },
+  { id: "reviews", label: "Change reviews" },
   { id: "previews", label: "Previews" },
   { id: "logs", label: "Logs" },
   { id: "traffic", label: "Traffic" },
@@ -911,7 +913,7 @@ export function AppDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [activeTab, setActiveTab] = useState<TabId>(new URLSearchParams(window.location.search).get("tab") === "reviews" ? "reviews" : "overview");
   const [selectedEnvName, setSelectedEnvName] = useState<string | null>(null);
   // Freshly-fetched detail for the selected environment; falls back to the
   // summary embedded in the app detail response when unavailable.
@@ -1033,7 +1035,9 @@ export function AppDetail() {
           (e) => e.envType === "staging",
         );
         const first = res.app.environments[0];
-        setSelectedEnvName(staging?.envName ?? first?.envName ?? null);
+        const requestedEnvironment = new URLSearchParams(window.location.search).get("environment");
+        const requested = res.app.environments.find(e => e.envName === requestedEnvironment);
+        setSelectedEnvName(requested?.envName ?? staging?.envName ?? first?.envName ?? null);
       })
       .catch((err) => {
         if (!cancelled)
@@ -2330,6 +2334,7 @@ export function AppDetail() {
       )}
 
       {/* Tab panels */}
+      {activeTab === "reviews" && <ChangeReviews key={`${data.project}/${data.name}/${currentEnv?.envName}`} project={data.project} app={data.name} environment={currentEnv?.envType === "preview" ? "" : currentEnv?.envName ?? ""} />}
       {activeTab === "compare" && <CompareEnvironments data={data} onSaved={async () => {const refreshed = await getApp(data.project, data.name); setData(refreshed.app);}} />}
       <div hidden={activeTab !== "overview"}><EditorVisibility value={activeTab === "overview"}>
         <OverviewTab

@@ -14,6 +14,7 @@ import (
 
 // gitopsHandler serves the GitOps configuration API.
 type gitopsHandler struct {
+	validate  func(*gitops.RepoConfig) error // optional pre-save integration guard
 	store     *gitops.ConfigStore
 	auth      *authHandler
 	logger    *slog.Logger
@@ -84,6 +85,13 @@ func (h *gitopsHandler) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 	if err := req.RepoConfig.Validate(); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
+	}
+
+	if h.validate != nil {
+		if err := h.validate(&req.RepoConfig); err != nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
+			return
+		}
 	}
 
 	hasNewCredentials := req.Credentials != nil &&
