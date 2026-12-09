@@ -97,9 +97,27 @@ func (s *K8sAppStore) SaveApp(ctx context.Context, projectName string, app *doma
 		return fmt.Errorf("checking app configmap %s: %w", cmName, err)
 	}
 
+	if app.StoreVersion != "" && app.StoreVersion != existing.ResourceVersion {
+		return apierrors.NewConflict(corev1.Resource("configmaps"), cmName, fmt.Errorf("app changed; reload and retry"))
+	}
+	var persisted domain.App
+	if err := json.Unmarshal([]byte(existing.Data[appConfigMapKey]), &persisted); err != nil {
+		return err
+	}
+	for key, id := range persisted.AppliedReviews {
+		if app.AppliedReviews[key] != id {
+			// A new review may replace the marker only when it was loaded from this version.
+			if app.StoreVersion == "" || app.StoreVersion != existing.ResourceVersion {
+				return apierrors.NewConflict(corev1.Resource("configmaps"), cmName, fmt.Errorf("review reconciliation changed this app"))
+			}
+		}
+	}
 	existing.Labels = cm.Labels
 	existing.Data = cm.Data
-	_, err = s.client.CoreV1().ConfigMaps(project.Namespace).Update(ctx, existing, metav1.UpdateOptions{})
+	updated, err := s.client.CoreV1().ConfigMaps(project.Namespace).Update(ctx, existing, metav1.UpdateOptions{})
+	if err == nil {
+		app.StoreVersion = updated.ResourceVersion
+	}
 	if err != nil {
 		return fmt.Errorf("updating app configmap %s: %w", cmName, err)
 	}
@@ -299,6 +317,7 @@ func parseAppConfigMap(cm *corev1.ConfigMap) (*domain.App, error) {
 	// template, so an app saved before the unified model loads with every
 	// component carrying a Template (idempotent).
 	app.Spec.BackfillComponentTemplates()
+	app.StoreVersion = cm.ResourceVersion
 	return &app, nil
 }
 

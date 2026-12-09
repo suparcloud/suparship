@@ -16,6 +16,7 @@ import (
 
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/auth"
+	"github.com/suparcloud/suparship/internal/changerequest"
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/envconfig"
 	"github.com/suparcloud/suparship/internal/gitops"
@@ -620,6 +621,7 @@ func (h *SealPublisherHolder) Swap(p SealedTokenPublisher) {
 
 // Config holds server configuration.
 type Config struct {
+	ChangeReviews *changerequest.Service
 	Addr          string
 	UIDir         string             // optional: path to built frontend assets
 	CORSOrigins   []string           // optional: allowed CORS origins
@@ -721,6 +723,8 @@ type Config struct {
 
 // Server is the suparship HTTP API server.
 type Server struct {
+	reviews    *changerequest.Service
+	reviewWake chan struct{}
 	httpServer *http.Server
 	logger     *slog.Logger
 	// bg tracks detached background work (async pin/unpin tasks) so graceful
@@ -859,6 +863,7 @@ func New(cfg Config) *Server {
 
 	// Carried out of the block below into the Server, for background reconcilers.
 	var appH *appHandler
+	reviewWake := make(chan struct{}, 1)
 	if cfg.OrgProvider != nil && ah != nil {
 		rh := &rbacHandler{
 			reads:        reads,
@@ -1023,6 +1028,10 @@ func New(cfg Config) *Server {
 			cfg.Logger.Info("secrets management endpoints enabled")
 		}
 		rh.registerRoutes(mux)
+		if cfg.ChangeReviews != nil && rh.appHandler != nil {
+			rh.reviewWake = reviewWake
+			(&changeRequestHandler{service: cfg.ChangeReviews, rbac: rh}).register(mux)
+		}
 		cfg.Logger.Info("RBAC-protected routes enabled")
 
 		if cfg.KubeClient != nil {
@@ -1093,6 +1102,11 @@ func New(cfg Config) *Server {
 			auth:      ah,
 			logger:    cfg.Logger,
 			activator: cfg.GitOpsActivator,
+		}
+		if cfg.ChangeReviews != nil {
+			gh.validate = func(repo *gitops.RepoConfig) error {
+				return cfg.ChangeReviews.ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
+			}
 		}
 		gh.registerRoutes(mux)
 		cfg.Logger.Info("gitops config endpoints enabled")
@@ -1193,6 +1207,8 @@ func New(cfg Config) *Server {
 		bg:         &bgWG,
 		bgCancel:   bgCancel,
 		appHandler: appH,
+		reviews:    cfg.ChangeReviews,
+		reviewWake: reviewWake,
 		reads:      reads,
 	}
 }

@@ -59,6 +59,16 @@ spec:
           env:
             - name: SUPARSHIP_CLUSTER_MODE
               value: kubernetes
+            {{- if .Values.changeReviews.enabled }}
+            - name: SUPARSHIP_CHANGE_REVIEWS_CONFIG
+              value: /etc/suparship/change-reviews/config.json
+            {{- end }}
+          {{- if .Values.changeReviews.enabled }}
+          volumeMounts:
+            - name: change-reviews
+              mountPath: /etc/suparship/change-reviews
+              readOnly: true
+          {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -79,6 +89,13 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- if .Values.changeReviews.enabled }}
+      volumes:
+        - name: change-reviews
+          secret:
+            secretName: {{ required "changeReviews.existingSecret is required" .Values.changeReviews.existingSecret }}
+            defaultMode: 0444
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

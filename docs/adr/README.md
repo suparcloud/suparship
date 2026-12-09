@@ -20,6 +20,8 @@ ADRs document significant decisions that shaped the system's design, API surface
 
 | [ADR-0008](0008-shared-read-projections.md) | Shared background UI read projections | Accepted |
 
+| [ADR-0009](0009-optional-app-change-reviews.md) | Optional app/environment change reviews | Proposed |
+
 ## Related docs
 
 - [docs/templates.md](../templates.md) — Template authoring guide: app-first model, component topology, environment overrides, secrets.

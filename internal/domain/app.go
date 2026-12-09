@@ -936,6 +936,9 @@ type CDConfig struct {
 //
 // Runtime state for each environment is tracked separately in AppEnvironment.
 type App struct {
+	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
+	StoreVersion   string            `json:"-" yaml:"-"`
+	AppliedReviews map[string]string `json:"appliedReviews,omitempty" yaml:"-"`
 	// Name is the unique identifier for this app within its project.
 	Name string `json:"name" yaml:"name"`
 	// ProjectName is the owning project.

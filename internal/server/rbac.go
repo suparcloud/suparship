@@ -27,6 +27,7 @@ func ProjectFromPathValue(param string) ProjectExtractor {
 // It composes authentication (via authHandler) with authorization
 // (via rbac.OrgStore).
 type rbacHandler struct {
+	reviewWake          chan struct{}
 	platformCredentials secrets.PlatformCredentialStore
 	reads               *readProjection
 	auth                *authHandler

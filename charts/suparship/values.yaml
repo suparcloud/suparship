@@ -402,3 +402,9 @@ extraObjects: []
 #     namespace: suparship-system
 #   stringData:
 #     password: "$2a$10$..."   # bcrypt hash
+
+# Optional app/environment change reviews. Secret contains config.json plus the
+# credential files referenced in it. See docs/change-reviews.md.
+changeReviews:
+  enabled: false
+  existingSecret: ""
