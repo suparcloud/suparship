@@ -573,6 +573,7 @@ func runSecretsMigrate(cmd *cobra.Command, _ []string) error {
 	}
 	targets := migrationTargets(org, projects, appsByProject, stacksByProject)
 	targets = append(targets, registryMigrationTargets(entries)...)
+	targets = append(targets, integrationMigrationTargets(org.Integrations)...)
 	targets = filterTargets(targets, scopeFlag)
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 	res := migrateItems(ctx, exporter, toStore, targets, dryRun, logger)

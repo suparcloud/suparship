@@ -754,6 +754,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		logger,
 	)
 
+	srv.StartCDNotificationLoop(cmd.Context(), 30*time.Second)
+
 	// CD auto-promotion reconciler: promotes opted-in apps down their pipeline
 	// when an upstream env runs newer freight (see server/auto_promote.go).
 	// Interval override / opt-out via SUPARSHIP_AUTO_PROMOTE_INTERVAL ("0" off).
@@ -3274,4 +3276,9 @@ func registryInsecureResolver(ctx context.Context, store *registry.Store) func(s
 		}
 		return false
 	}
+}
+
+// NotifyImageBuild implements server.KargoImageBuildNotifier.
+func (a *kargoPromoterAdapter) NotifyImageBuild(ctx context.Context, project, app, repository, tag string) (bool, error) {
+	return a.store.NotifyImageBuild(ctx, project, app, repository, tag)
 }

@@ -727,6 +727,8 @@ Significant design decisions are recorded as Architecture Decision Records (ADRs
 
 | Document | Purpose |
 |----------|---------|
+| [`docs/image-build-api.md`](docs/image-build-api.md) | CI image-build callbacks and Kargo discovery |
+| [`docs/cd-notifications.md`](docs/cd-notifications.md) | Slack deployment alerts and GitHub preview updates |
 | [`docs/app-model.md`](docs/app-model.md) | App, Environment, and Component concepts and guardrails |
 | [`docs/secrets.md`](docs/secrets.md) | Secrets architecture: 1Password integration, provisioning, audit policy |
 | [`docs/sso.md`](docs/sso.md) | OIDC single sign-on setup (Google Workspace, Okta, …) and group/team RBAC |

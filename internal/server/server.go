@@ -631,29 +631,30 @@ type Config struct {
 	// charts surface in the gallery without restarting the server. Built-in
 	// names take precedence on collisions.
 	ClusterTemplateLoader   ClusterTemplateLoader
-	ProjectStore            project.Store           // optional: enables service creation when set
-	RuntimeProvider         runtime.Provider        // optional: enables runtime inventory when set
-	LogsProvider            runtime.LogsProvider    // optional: enables logs endpoint when set
-	PreviewStore            preview.Store           // optional: enables preview endpoints when set
-	TokenStore              token.Store             // optional: enables project API tokens + bearer auth when set
-	LocalUserStore          localuser.Store         // optional: enables invite-provisioned local users (basic-auth escape hatch)
-	AdminAuthSecretName     string                  // optional: the (possibly renamed) admin-auth Secret, for the sealed config export
-	AppStore                domain.AppStore         // optional: enables app read endpoints when set
-	StackStore              domain.StackStore       // optional: enables stack grouping endpoints when set
-	ClusterStore            domain.ClusterStore     // optional: enables /api/v1/clusters endpoints when set
-	GitOpsPublisher         GitOpsPublisher         // optional: commits app manifests to gitops repo on create
-	TemplateConfigMirror    TemplateConfigMirrorer  // optional: mirrors template registry + overrides into the gitops repo after each change
-	KargoPromoter           KargoPromoter           // optional: enables real Kargo-backed promotions
-	ArgoAppGate             ArgoAppGate             // optional: blocks Kargo promotions until the target env's Application exists
-	ArgoChainNudger         ArgoChainNudger         // optional: nudges ArgoCD's lazy generators so a first promotion converges in seconds
-	KargoStatusReader       KargoStatusReader       // optional: enables GET promotion-status endpoint
-	KargoPipelineReader     KargoPipelineReader     // optional: enables GET pipeline-stages endpoint
-	DeploymentHistoryReader DeploymentHistoryReader // optional: enables GET .../environments/{env}/history endpoint
-	ProjectAppCounter       ProjectAppCounter       // optional: sequences two-phase project deletion against live ArgoCD apps
-	AppDiagnosticsReader    AppDiagnosticsReader    // optional: surfaces ArgoCD/ESO failure signals in app env status
-	StuckAppManager         StuckAppManager         // optional: enables platform stuck-app detection + unstick endpoints
-	VaultStore              secrets.VaultStore      // optional: enables secret CRUD across global/env/cluster scopes
-	SecretsAuditor          secrets.SecretAuditor   // optional: enables audit logging for secret ops (enterprise builds can supply a SIEM sink)
+	ProjectStore            project.Store                   // optional: enables service creation when set
+	RuntimeProvider         runtime.Provider                // optional: enables runtime inventory when set
+	LogsProvider            runtime.LogsProvider            // optional: enables logs endpoint when set
+	PreviewStore            preview.Store                   // optional: enables preview endpoints when set
+	TokenStore              token.Store                     // optional: enables project API tokens + bearer auth when set
+	LocalUserStore          localuser.Store                 // optional: enables invite-provisioned local users (basic-auth escape hatch)
+	AdminAuthSecretName     string                          // optional: the (possibly renamed) admin-auth Secret, for the sealed config export
+	AppStore                domain.AppStore                 // optional: enables app read endpoints when set
+	StackStore              domain.StackStore               // optional: enables stack grouping endpoints when set
+	ClusterStore            domain.ClusterStore             // optional: enables /api/v1/clusters endpoints when set
+	GitOpsPublisher         GitOpsPublisher                 // optional: commits app manifests to gitops repo on create
+	TemplateConfigMirror    TemplateConfigMirrorer          // optional: mirrors template registry + overrides into the gitops repo after each change
+	KargoPromoter           KargoPromoter                   // optional: enables real Kargo-backed promotions
+	ArgoAppGate             ArgoAppGate                     // optional: blocks Kargo promotions until the target env's Application exists
+	ArgoChainNudger         ArgoChainNudger                 // optional: nudges ArgoCD's lazy generators so a first promotion converges in seconds
+	KargoStatusReader       KargoStatusReader               // optional: enables GET promotion-status endpoint
+	KargoPipelineReader     KargoPipelineReader             // optional: enables GET pipeline-stages endpoint
+	DeploymentHistoryReader DeploymentHistoryReader         // optional: enables GET .../environments/{env}/history endpoint
+	ProjectAppCounter       ProjectAppCounter               // optional: sequences two-phase project deletion against live ArgoCD apps
+	AppDiagnosticsReader    AppDiagnosticsReader            // optional: surfaces ArgoCD/ESO failure signals in app env status
+	StuckAppManager         StuckAppManager                 // optional: enables platform stuck-app detection + unstick endpoints
+	PlatformCredentials     secrets.PlatformCredentialStore // optional override; defaults to the selected VaultStore
+	VaultStore              secrets.VaultStore              // optional: enables secret CRUD across global/env/cluster scopes
+	SecretsAuditor          secrets.SecretAuditor           // optional: enables audit logging for secret ops (enterprise builds can supply a SIEM sink)
 	// OnSecretBackendChanged, when set, is called in the background after the
 	// org's secret backend TYPE changes. Apps' ExternalSecrets bake in the store
 	// name (and, for Vault, the item-key shape) the backend implies, so they must
@@ -770,8 +771,38 @@ func (s *Server) StartAutoPromoteLoop(ctx context.Context, interval time.Duratio
 	}()
 }
 
+// StartCDNotificationLoop observes deployment transitions independently of
+// automatic promotion. Manual-only delivery still receives CD notifications.
+func (s *Server) StartCDNotificationLoop(ctx context.Context, interval time.Duration) {
+	if s.appHandler == nil || interval <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		s.appHandler.runCDNotificationsOnce(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.appHandler.runCDNotificationsOnce(ctx)
+			}
+		}
+	}()
+}
+
 // New creates a Server from the given Config.
 func New(cfg Config) *Server {
+	// Dynamic backends implement the strict platform interface directly. Do not
+	// wrap their fallback-capable application-secret exporter.
+	if cfg.PlatformCredentials == nil && cfg.VaultStore != nil {
+		if store, ok := cfg.VaultStore.(secrets.PlatformCredentialStore); ok {
+			cfg.PlatformCredentials = store
+		} else {
+			cfg.PlatformCredentials = secrets.NewPlatformCredentialStore(cfg.VaultStore)
+		}
+	}
 	mux := http.NewServeMux()
 	registerRoutes(mux, cfg.ReadinessProbers, cfg.License)
 
@@ -843,6 +874,7 @@ func New(cfg Config) *Server {
 		rh.projectAppCounter = cfg.ProjectAppCounter
 		rh.stuckApps = cfg.StuckAppManager
 		rh.kubeClient = cfg.KubeClient
+		rh.platformCredentials = cfg.PlatformCredentials
 		rh.stackStore = cfg.StackStore
 		if cfg.ProjectStore != nil {
 			rh.serviceHandler = newServiceHandler(cfg.ProjectStore, cfg.Templates, cfg.ClusterTemplateLoader)
@@ -875,6 +907,7 @@ func New(cfg Config) *Server {
 			rh.appHandler.auditor = auditor
 			rh.appHandler.async = asyncRunner
 			rh.appHandler.kubeClient = cfg.KubeClient
+			rh.appHandler.platformCredentials = cfg.PlatformCredentials
 			rh.appHandler.registryStore = cfg.RegistryStore
 			rh.appHandler.gitopsConfigStore = cfg.GitOpsConfigStore
 			if cfg.OrgProvider != nil {

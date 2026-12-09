@@ -92,8 +92,10 @@ func (d *dynamicVaultStore) resolve(ctx context.Context) (secrets.VaultStore, er
 			return d.k8s, d.degraded(secrets.BackendVault, "vault backend is not wired in this runtime mode")
 		}
 		return d.activeHCVault(ctx, *bc.Vault)
-	default:
+	case secrets.BackendK8s:
 		return d.k8s, nil
+	default:
+		return d.k8s, d.degraded(bc.Effective(), "the configured backend type is unsupported")
 	}
 }
 
@@ -275,7 +277,7 @@ func (d *dynamicVaultStore) ExportItem(ctx context.Context, scope secrets.Scope,
 	return e.ExportItem(ctx, scope, tier, app)
 }
 
-// Registry authentication must not silently read stale Kubernetes credentials
+// Platform authentication must not silently read stale Kubernetes credentials
 // when the selected external backend is unavailable.
 func (d *dynamicVaultStore) SavePlatformCredentials(ctx context.Context, name string, data map[string][]byte) error {
 	store, err := d.resolve(ctx)

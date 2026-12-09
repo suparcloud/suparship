@@ -1,3 +1,4 @@
+import { AppIntegrationSettings } from "../components/IntegrationSettings";
 import { ComponentDraftContext, ComponentDraftWorkspace } from "../components/ComponentDraftWorkspace";
 import { AppConfigurationTable } from "../components/AppConfigurationTable";
 import "./AppDetail.css";
@@ -922,6 +923,7 @@ export function AppDetail() {
   const [previewName, setPreviewName] = useState("");
   const [previewBaseEnv, setPreviewBaseEnv] = useState("");
   const [previewImageTag, setPreviewImageTag] = useState("");
+  const [previewPullRequest, setPreviewPullRequest] = useState("");
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewSubmitting, setPreviewSubmitting] = useState(false);
 
@@ -1587,6 +1589,7 @@ export function AppDetail() {
                   try {
                     await createAppPreview(project, appName, {
                       name: previewName.trim(),
+                      pullRequest: previewPullRequest ? Number(previewPullRequest) : undefined,
                       // Omit baseEnv to default to the first stable env (staging).
                       baseEnv: previewBaseEnv || undefined,
                       // Omit imageTag to inherit the base env's image.
@@ -1667,6 +1670,10 @@ export function AppDetail() {
                     placeholder="inherit base env"
                     className="w-40 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
+                </div>
+                <div>
+                  <label htmlFor="preview-pull-request" className="mb-1 block text-xs font-medium text-gray-700">GitHub PR <span className="text-gray-400">(optional)</span></label>
+                  <input id="preview-pull-request" type="number" min="1" step="1" value={previewPullRequest} onChange={e => setPreviewPullRequest(e.target.value)} placeholder="42" className="w-24 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm" />
                 </div>
                 <button
                   type="submit"
@@ -4317,6 +4324,7 @@ function SettingsTab({
             onSaved={onSaved}
             composed={true}
           />
+          <AppIntegrationSettings data={data} project={project} onSaved={onSaved} />
           {/* Legacy structured config (from the old form) — frozen, read-only. */}
           <LegacyConfigNotice data={data} />
           {/* Per-cluster overrides — only for fan-out environments. Advanced. */}

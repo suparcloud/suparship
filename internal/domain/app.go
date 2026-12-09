@@ -634,6 +634,9 @@ func dedupe(in []string) []string {
 //
 // Secret values MUST NOT appear here; use SecretRefs or EnvConfig.SecretRefs instead.
 type AppSpec struct {
+	// Empty integration destinations inherit organization defaults.
+	SlackChannel     string `json:"slackChannel,omitempty" yaml:"slackChannel,omitempty"`
+	GitHubRepository string `json:"githubRepository,omitempty" yaml:"githubRepository,omitempty"`
 	// renderComposed preserves the source app rendering mode in filtered copies.
 	// It is never persisted or exposed by the API.
 	renderComposed bool
@@ -1109,6 +1112,8 @@ type Diagnostic struct {
 //
 // See docs/app-model.md — "Environment — runtime context, not a navigation object".
 type AppEnvironment struct {
+	// PullRequest links a preview to a GitHub PR for deployment updates.
+	PullRequest int `json:"pullRequest,omitempty"`
 	// AppName is the parent app this instance belongs to.
 	AppName string `json:"appName"`
 	// ProjectName is the owning project.

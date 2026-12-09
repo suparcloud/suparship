@@ -39,7 +39,9 @@ import (
 // projectStore is non-nil. The logs route is registered when logsProvider
 // is non-nil.
 type appHandler struct {
-	appStore domain.AppStore
+	platformCredentials secrets.PlatformCredentialStore
+	appStore            domain.AppStore
+	cdNotifications     cdNotificationState
 	// drift memoizes GET .../gitops-drift answers per app (see app_drift_handler.go).
 	drift driftCache
 	// autoPromoteAttempts backs the auto-promotion reconciler's retry cooldown
@@ -417,6 +419,13 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validateIntegrationDestinations(req.SlackChannel, req.GitHubRepository); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
+		return
+	}
+	result.App.Spec.SlackChannel = req.SlackChannel
+	result.App.Spec.GitHubRepository = req.GitHubRepository
+
 	// Fold the per-env cluster-targeting selection into the app's
 	// EnvironmentDefaults (mirrors ClusterOverrides), rejecting any cluster that
 	// is not registered on the env first.
@@ -610,6 +619,11 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{
 			Error: "cannot change an app's template; use the upgrade-template endpoint to change the version",
 		})
+		return
+	}
+
+	prevSlackChannel, prevGitHubRepository := app.Spec.SlackChannel, app.Spec.GitHubRepository
+	if ah.updateAppIntegrations(w, r, app, req) {
 		return
 	}
 
@@ -1084,6 +1098,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				publishErr = ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs)
 			}
 			if err := publishErr; err != nil {
+				app.Spec.SlackChannel, app.Spec.GitHubRepository = prevSlackChannel, prevGitHubRepository
 				app.Spec.Values, app.Spec.DisplayName, app.Spec.Description = prevValues, prevDisplay, prevDesc
 				app.Spec.EnvironmentDefaults = prevEnvDefaults
 				app.Spec.RawValues = prevRawValues
@@ -1676,6 +1691,12 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 		URLs:        urls,
 		Status:      inst.Status,
 	}
+	if existed {
+		env.PullRequest = prior.PullRequest
+	}
+	if pr, ok := ctx.Value(previewPullRequestKey{}).(int); ok && pr > 0 {
+		env.PullRequest = pr
+	}
 	if imageTag != "" {
 		env.Release = &domain.AppReleaseRef{Tag: imageTag}
 	} else if existed {
@@ -1742,6 +1763,10 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid request body"})
 		return
 	}
+	if req.PullRequest < 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "pullRequest must be a positive number"})
+		return
+	}
 	if req.Name == "" {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "preview name is required"})
 		return
@@ -1799,6 +1824,7 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 	// clones/commits/pushes the gitops repo, so it's deferred when the caller opts
 	// into async (Prefer: respond-async / ?async=1) to avoid a gateway 504.
 	op := func(ctx context.Context) (int, any, error) {
+		ctx = context.WithValue(ctx, previewPullRequestKey{}, req.PullRequest)
 		baseDomain, secure := ah.previewRoutingForEnv(ctx, baseEnv)
 		existed, env, err := ah.upsertAppPreview(ctx, a, sanitized, baseEnv, req.ImageTag,
 			baseDomain, ah.previewNamespacePattern(ctx, projectName), "", secure)
@@ -1813,6 +1839,7 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 		if existed {
 			status = http.StatusOK
 		}
+		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-published", Environment: env.EnvName, Tag: req.ImageTag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview manifests published; deployment requested"})
 		return status, appPreviewToDTO(env), nil
 	}
 	dispatchOp(w, r, ah.async, "preview-app", projectName, op)
@@ -1853,6 +1880,9 @@ func (ah *appHandler) handleDeleteAppPreview(w http.ResponseWriter, r *http.Requ
 		}
 		if err := ah.appStore.DeleteAppEnvironment(ctx, projectName, appName, previewName); err != nil {
 			return http.StatusInternalServerError, nil, fmt.Errorf("failed to delete preview")
+		}
+		if app, err := ah.appStore.GetApp(ctx, projectName, appName); err == nil {
+			ah.notifyCD(ctx, app, cdNotification{Kind: "preview-deleted", Environment: previewName, PullRequest: env.PullRequest, Message: "Preview removed"})
 		}
 		// 204 No Content: nil result → dispatchOp writes just the status, no body.
 		return http.StatusNoContent, nil, nil
@@ -5311,10 +5341,12 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 	envDTOs := buildEnvSummaryDTOs(app, envs)
 
 	return AppDetailDTO{
-		Name:        app.Name,
-		Project:     app.ProjectName,
-		DisplayName: app.Spec.DisplayName,
-		Description: app.Spec.Description,
+		SlackChannel:     app.Spec.SlackChannel,
+		GitHubRepository: app.Spec.GitHubRepository,
+		Name:             app.Name,
+		Project:          app.ProjectName,
+		DisplayName:      app.Spec.DisplayName,
+		Description:      app.Spec.Description,
 		Template: AppTemplateRefDTO{
 			Name:    app.Spec.Template.Name,
 			Version: app.Spec.Template.Version,
@@ -5869,13 +5901,14 @@ func appPreviewToDTO(env *domain.AppEnvironment) AppPreviewSummaryDTO {
 		urls = []string{}
 	}
 	dto := AppPreviewSummaryDTO{
-		Name:      env.EnvName,
-		AppName:   env.AppName,
-		Project:   env.ProjectName,
-		Namespace: env.Namespace,
-		BaseEnv:   env.BaseEnv,
-		Status:    appRuntimeStatusDTO(env.Status),
-		URLs:      urls,
+		Name:        env.EnvName,
+		AppName:     env.AppName,
+		Project:     env.ProjectName,
+		Namespace:   env.Namespace,
+		BaseEnv:     env.BaseEnv,
+		PullRequest: env.PullRequest,
+		Status:      appRuntimeStatusDTO(env.Status),
+		URLs:        urls,
 	}
 	if env.Release != nil {
 		dto.Release = &AppReleaseRefDTO{
