@@ -384,3 +384,10 @@ extraObjects: []
 #     namespace: suparship-system
 #   stringData:
 #     password: "$2a$10$..."   # bcrypt hash
+
+# Optional AI assistant. Keys stay in an existing Secret in the release namespace.
+# Only providers with a model and key configured are available in the UI.
+assistant:
+  existingSecret: ""
+  openaiModel: ""
+  claudeModel: ""
