@@ -14,6 +14,7 @@ const buttonClass = "rounded-md bg-gray-900 px-4 py-2 text-sm text-white disable
 
 export function OrgIntegrationSettings() {
   const [settings, setSettings] = useState<OrgIntegrations | null>(null);
+  const [savedSettings, setSavedSettings] = useState("");
   const [slackToken, setSlackToken] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [clearSlack, setClearSlack] = useState(false);
@@ -23,12 +24,13 @@ export function OrgIntegrationSettings() {
   useEffect(() => {
     let cancelled = false;
     api.get<OrgIntegrations>("/org/integrations").then(result => {
-      if (!cancelled) setSettings(result);
+      if (!cancelled) { setSettings(result); setSavedSettings(JSON.stringify(result)); }
     }).catch(err => { if (!cancelled) setError(err.message); });
     return () => { cancelled = true; };
   }, []);
   if (!settings) return <p role="status" className="text-sm text-gray-600">{error || "Loading integrations…"}</p>;
   const current = settings;
+  const dirty = JSON.stringify(settings) !== savedSettings || !!slackToken || !!githubToken || clearSlack || clearGithub;
   async function save(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -42,6 +44,7 @@ export function OrgIntegrationSettings() {
           ...(clearGithub ? { token: "" } : githubToken ? { token: githubToken } : {}) },
       });
       setSettings(updated);
+      setSavedSettings(JSON.stringify(updated));
       setSlackToken(""); setGithubToken(""); setClearSlack(false); setClearGithub(false);
       toast.success("Integration settings saved");
     } catch (err) { setError(err instanceof Error ? err.message : "Failed to save integrations"); }
@@ -61,6 +64,8 @@ export function OrgIntegrationSettings() {
       {current.slack.tokenConfigured && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={clearSlack} onChange={e => setClearSlack(e.target.checked)} />Disconnect saved token (disable Slack first)</label>}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={current.slack.notifyOnSuccess ?? false} onChange={e => setSettings({ ...current, slack: { ...current.slack, notifyOnSuccess: e.target.checked } })} />Also notify on successful deployments</label>
       <p className="text-xs text-gray-500">Failures and recoveries are enabled by default. Repeated observations of the same state do not create new alerts.</p>
+      <IntegrationTest key={savedSettings + String(dirty)} path="/org/integrations/test" provider="slack" disabled={busy || dirty} onBusy={setBusy} />
+      {dirty && <p className="text-xs text-gray-500">Save your changes before testing.</p>}
     </fieldset>
     <fieldset disabled={busy} className="space-y-4">
       <legend className="mb-3 text-sm font-semibold">GitHub previews</legend>
@@ -71,7 +76,7 @@ export function OrgIntegrationSettings() {
       {current.github.tokenConfigured && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={clearGithub} onChange={e => setClearGithub(e.target.checked)} />Disconnect saved token (disable GitHub first)</label>}
     </fieldset>
     {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-    <button className={buttonClass} disabled={busy}>{busy ? "Saving…" : "Save integrations"}</button>
+    <button className={buttonClass} disabled={busy}>{busy ? "Working…" : "Save integrations"}</button>
   </form>;
 }
 
@@ -92,7 +97,10 @@ export function AppIntegrationSettings({ data, project, onSaved }: { data: AppDe
     <label className="block text-sm">Slack channel override<input className={inputClass} value={channel} onChange={e => setChannel(e.target.value)} placeholder="Inherit organization channel" disabled={busy} /></label>
     <label className="block text-sm">App GitHub repository<input className={inputClass} value={repository} onChange={e => setRepository(e.target.value)} placeholder="owner/repository" disabled={busy} /></label>
     {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-    <button className={buttonClass} disabled={busy}>{busy ? "Saving…" : "Save notifications"}</button>
+    <button className={buttonClass} disabled={busy}>{busy ? "Working…" : "Save notifications"}</button>
+    <IntegrationTest key={`slack:${project}:${data.name}:${channel}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="slack" disabled={busy || channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "")} onBusy={setBusy} />
+    <IntegrationTest key={`github:${project}:${data.name}:${repository}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="github" disabled={busy || channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "")} onBusy={setBusy} />
+    {(channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "")) && <p className="text-xs text-gray-500">Save your changes before testing.</p>}
   </form>;
 }
 
@@ -122,5 +130,31 @@ function IntegrationDeliveryStatus() {
         catch (err) { setError(err instanceof Error ? err.message : "Failed to retry deliveries"); }
         finally { setBusy(false); }
       }}>{busy ? "Retrying…" : "Retry failed deliveries"}</button></>}
+  </div>;
+}
+
+function IntegrationTest({ path, provider, disabled, onBusy }: {
+  path: string; provider: "slack" | "github"; disabled: boolean; onBusy: (busy: boolean) => void;
+}) {
+  const [testing, setTesting] = useState(false);
+  const [pullRequest, setPullRequest] = useState("");
+  const [result, setResult] = useState<{ message: string; failed: boolean } | null>(null);
+  const validPR = /^[1-9][0-9]*$/.test(pullRequest) && Number.isSafeInteger(Number(pullRequest));
+  return <div className="space-y-2 border-t border-gray-200 pt-4">
+    {provider === "github" && <label className="block text-sm">Pull request number for test
+      <input type="number" min="1" step="1" className={inputClass} value={pullRequest} disabled={disabled} onChange={e => { setPullRequest(e.target.value); setResult(null); }} placeholder="123" />
+    </label>}
+    <p className="text-xs text-gray-500">{provider === "slack"
+      ? "Sends a test message using the saved channel and organization token, even when automatic notifications are disabled."
+      : "Posts a new test comment on this PR using the saved repository and organization token to verify comment write permission. The comment remains on the PR."}</p>
+    <button type="button" className={buttonClass} disabled={disabled || testing || (provider === "github" && !validPR)} onClick={async () => {
+      setTesting(true); onBusy(true); setResult(null);
+      try {
+        const response = await api.post<{ message: string }>(path, { provider, ...(provider === "github" ? { pullRequest: Number(pullRequest) } : {}) });
+        setResult({ message: response.message, failed: false });
+      } catch (err) { setResult({ message: err instanceof Error ? err.message : "Integration test failed", failed: true }); }
+      finally { setTesting(false); onBusy(false); }
+    }}>{testing ? "Testing…" : provider === "slack" ? "Send Slack test message" : "Post test PR comment"}</button>
+    {result && <p role={result.failed ? "alert" : "status"} className={`text-sm ${result.failed ? "text-red-600" : "text-green-700"}`}>{result.message}</p>}
   </div>;
 }

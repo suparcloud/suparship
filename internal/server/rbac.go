@@ -28,6 +28,7 @@ func ProjectFromPathValue(param string) ProjectExtractor {
 // (via rbac.OrgStore).
 type rbacHandler struct {
 	reviewWake          chan struct{}
+	integrationTests    cdNotificationState
 	platformCredentials secrets.PlatformCredentialStore
 	reads               *readProjection
 	auth                *authHandler
@@ -152,6 +153,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/org/integrations/delivery/retry", requireOrgAdmin(rh.requireOrgAdmin(rh.handleRetryIntegrationDelivery)))
 	mux.HandleFunc("GET /api/v1/org/integrations/delivery", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetIntegrationDelivery)))
+	mux.HandleFunc("POST /api/v1/org/integrations/test", requireOrgAdmin(rh.requireOrgAdmin(rh.handleTestIntegration)))
 	mux.HandleFunc("GET /api/v1/org/integrations", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetOrgIntegrations)))
 	mux.HandleFunc("PUT /api/v1/org/integrations", requireOrgAdmin(rh.requireOrgAdmin(rh.handlePutOrgIntegrations)))
 
@@ -413,6 +415,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	if rh.appHandler != nil {
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps", viewProject(rh.reads.wrap(rh.appHandler.handleListApps)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}", viewProject(rh.reads.wrap(rh.appHandler.handleGetApp)))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/integrations/test", manageProject(rh.handleTestIntegration))
 		mux.HandleFunc("PATCH /api/v1/projects/{project}/apps/{app}", manageProject(rh.appHandler.handleUpdateApp))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}", manageProject(rh.appHandler.handleDeleteApp))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/rename", manageProject(rh.appHandler.handleRenameApp))
