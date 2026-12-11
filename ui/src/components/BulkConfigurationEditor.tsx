@@ -60,7 +60,7 @@ export function BulkConfigurationEditor(props:Props) {
     <td><input aria-label={`Secret ${i+1}`} type="checkbox" checked={r.secret} onChange={e=>change(i,{secret:e.target.checked})}/></td>
     <td><button aria-label={`Remove row ${i+1}`} onClick={()=>{setRows(rows.filter((_,j)=>j!==i));setReview(false);}}>Remove</button></td>
    </tr>)}</tbody></table></div>
-   <div className="my-4 flex gap-3"><button onClick={()=>setRows([...rows,{key:"",value:"",secret:false}])}>Add row</button><button onClick={()=>{setRows(rows.map(r=>({...r,secret:true})));setReview(false);}}>Mark all as secrets</button></div>
+   <div className="my-4 flex gap-3"><button onClick={()=>setRows([...rows,{key:"",value:"",secret:false}])}>+ Add</button><button onClick={()=>{setRows(rows.map(r=>({...r,secret:true})));setReview(false);}}>Mark all as secrets</button></div>
    <details><summary>Paste .env text</summary><textarea aria-label="Paste KEY=value entries" rows={6} className="w-full border p-3 font-mono" value={paste} onChange={e=>setPaste(e.target.value)} spellCheck={false}/><button disabled={!paste.trim()} onClick={()=>importText(paste)}>Add pasted entries</button></details>
    {review&&<p className="my-4">Confirm {active.length} changes to {props.scope}, including {active.filter(existing).length} replacements. Unlisted keys stay unchanged.</p>}
    {error&&<p role="alert" className="my-4 text-red-700">{error}</p>}

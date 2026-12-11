@@ -193,7 +193,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   const bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
   await bulk.getByLabel("Key 1",{exact:true}).fill("NEW_KEY");
   await bulk.getByLabel("Value 1",{exact:true}).fill("new-value");
-  await bulk.getByRole("button",{name:"Add row",exact:true}).click();
+  await bulk.getByRole("button",{name:"+ Add",exact:true}).click();
   await bulk.getByLabel("Key 2",{exact:true}).fill("NEW_TOKEN");
   await bulk.getByLabel("Value 2",{exact:true}).fill("private-value");
   await bulk.getByLabel("Secret 2",{exact:true}).check();
