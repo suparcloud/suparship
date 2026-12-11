@@ -4,10 +4,8 @@ import { api } from "../lib/api";
 import type { AppDetail } from "../types";
 
 interface OrganizationSettings {
-  version: string; configured: boolean; repository: string; branch: string;
-  eligibilityRepository: string; appID: number; installationID: number;
-  argoServer: string; publicURL: string;
-  privateKeyConfigured: boolean; webhookSecretConfigured: boolean; argoTokenConfigured: boolean;
+  version: string; configured: boolean; inherited: boolean; repository: string; branch: string;
+  connectionError?: string;
 }
 interface Scope {
   project: string; app: string; environment: string; component?: string;
@@ -22,55 +20,52 @@ const panelClass = "space-y-4 rounded-lg border border-gray-200 bg-white p-6";
 
 export function OrgChangeReviewSettings() {
   const [settings, setSettings] = useState<OrganizationSettings | null>(null);
-  const [credentials, setCredentials] = useState({ privateKey: "", webhookSecret: "", argoToken: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    setSettings(null); setError("");
+    setSettings(null); setError(""); setMessage("");
     api.get<OrganizationSettings>("/org/change-reviews").then(value => { if (!cancelled) setSettings(value); })
       .catch(err => { if (!cancelled) setError(err.message); });
     return () => { cancelled = true; };
   }, [reload]);
-  async function save(event: React.FormEvent) {
-    event.preventDefault(); if (!settings) return;
+  async function verify() {
+    if (!settings) return;
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await api.put<OrganizationSettings>("/org/change-reviews", { ...settings, ...credentials });
-      setSettings(result); setCredentials({ privateKey: "", webhookSecret: "", argoToken: "" });
-      setMessage("Connections verified and saved. Enable reviews in each app’s settings.");
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not save review settings"); }
+      const result = await api.put<OrganizationSettings>("/org/change-reviews", {
+        version: settings.version,
+        ...(window.location.protocol === "https:" ? { publicURL: window.location.origin } : {}),
+      });
+      setSettings(result);
+      setMessage("Existing connections verified. Enable reviews in each app’s settings.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not verify review connections"); }
     finally { setBusy(false); }
   }
-  return <form onSubmit={save} className={panelClass}>
+  return <section className={panelClass}>
     <h2 className="font-semibold text-gray-900">Organization change reviews</h2>
-    <p className="text-sm text-gray-600">Connect GitHub and ArgoCD once, then enable optional peer reviews for individual apps and environments. Direct save stays available.</p>
-    <p className="text-sm text-gray-600">Configure the GitHub App installation with access to the GitOps and platform apps repositories, Contents and Pull requests write permissions, and Checks write permission, plus Administration read access to inspect branch protection. Reviewers need contributor access to the platform apps repository and edit access in Suparship.</p>
-    <p className="text-sm text-gray-600">On the GitOps branch, require an up-to-date branch and the checks suparship/validation, suparship/deployment-diff, and suparship/approval from this GitHub App. Keep bypass access for existing GitOps/Kargo writers so direct saves continue to work. Check names become available after the first review request.</p>
+    <p className="text-sm text-gray-600">Reviews reuse your <Link to="/settings/gitops" className="underline">GitOps connection</Link> and Suparship’s existing Kubernetes access to ArgoCD. No separate repository, token, or private key is needed here. Direct save stays available.</p>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {message && <p role="status" className="text-sm text-green-700">{message}</p>}
-    {!settings && !error && <p role="status">Loading review settings…</p>}
-    {settings && <fieldset disabled={busy} className="space-y-4">
-      <legend className="font-semibold">GitHub and ArgoCD</legend>
-      {([
-        ["repository", "GitOps repository", "owner/repository"],
-        ["branch", "GitOps branch", "main"],
-        ["eligibilityRepository", "Platform apps repository", "owner/platform-apps"],
-        ["argoServer", "ArgoCD server", "argocd.example.com"],
-        ["publicURL", "Suparship public URL", "https://suparship.example.com"],
-      ] as const).map(([field, label, placeholder]) => <label className="block text-sm" key={field}>{label}<input required className={inputClass} value={settings[field]} placeholder={placeholder} onChange={e => setSettings({ ...settings, [field]: e.target.value })} /></label>)}
-      {([ ["appID", "GitHub App ID"], ["installationID", "GitHub installation ID"] ] as const).map(([field, label]) => <label className="block text-sm" key={field}>{label}<input required type="number" min="1" step="1" className={inputClass} value={settings[field] || ""} onChange={e => setSettings({ ...settings, [field]: Number(e.target.value) })} /></label>)}
-      <p className="text-sm text-gray-600">Credentials are stored in a Kubernetes Secret and never returned to the browser. Leave saved credentials blank to keep them; enter replacements to rotate them.</p>
-      <label className="block text-sm">GitHub App private key (PEM)<textarea required={!settings.privateKeyConfigured} rows={4} autoComplete="off" className={inputClass} value={credentials.privateKey} placeholder={settings.privateKeyConfigured ? "Private key saved" : "-----BEGIN RSA PRIVATE KEY-----"} onChange={e => setCredentials({ ...credentials, privateKey: e.target.value })} /></label>
-      <label className="block text-sm">GitHub webhook secret<input required={!settings.webhookSecretConfigured} type="password" autoComplete="new-password" className={inputClass} value={credentials.webhookSecret} placeholder={settings.webhookSecretConfigured ? "Webhook secret saved" : "Webhook signing secret"} onChange={e => setCredentials({ ...credentials, webhookSecret: e.target.value })} /></label>
-      <label className="block text-sm">ArgoCD token<input required={!settings.argoTokenConfigured} type="password" autoComplete="new-password" className={inputClass} value={credentials.argoToken} placeholder={settings.argoTokenConfigured ? "ArgoCD token saved" : "Token with application read access"} onChange={e => setCredentials({ ...credentials, argoToken: e.target.value })} /></label>
-      <p className="break-all text-sm text-gray-600">GitHub webhook URL: {settings.publicURL ? `${settings.publicURL.replace(/\/$/, "")}/api/v1/change-reviews/github-webhook` : "Enter the Suparship public URL above"}. Subscribe to pull requests, pull request reviews, and push events.</p>
-      <button className={buttonClass} type="submit">{busy ? "Verifying connections…" : "Verify and save review setup"}</button>
-    </fieldset>}
-    <button type="button" disabled={busy} className="text-sm underline" onClick={() => { setCredentials({ privateKey: "", webhookSecret: "", argoToken: "" }); setReload(n => n + 1); }}>Reload saved settings</button>
-  </form>;
+    {!settings && !error && <p role="status">Loading review connections…</p>}
+    {settings && <>
+      <dl className="space-y-2 text-sm">
+        <div><dt className="font-medium">GitOps repository</dt><dd>{settings.repository || "Not configured"}</dd></div>
+        <div><dt className="font-medium">Branch</dt><dd>{settings.branch || "Not configured"}</dd></div>
+        <div><dt className="font-medium">Reviewer access</dt><dd>Contributor access to this GitOps repository and edit access in Suparship</dd></div>
+        <div><dt className="font-medium">ArgoCD connection</dt><dd>Existing Kubernetes identity, namespace argocd</dd></div>
+      </dl>
+      {settings.connectionError && <p role="alert" className="text-sm text-amber-800">{settings.connectionError} <Link to="/settings/gitops" className="underline">Open GitOps settings</Link></p>}
+      <p className="text-sm text-gray-600">Check access before enabling reviews. This creates one connection-test commit status on the current GitOps commit and reports missing access. It does not change branch protection or deploy anything.</p>
+      <p className="text-sm text-gray-600">PAT reviews use commit statuses and a PR comment for ArgoCD diffs. Other repository writers who can publish statuses remain trusted; PAT statuses cannot be restricted to a GitHub App. Peer approval is optional. Review the proposed values and ArgoCD diff before applying. Existing repository merge rules still apply; direct save remains available.</p>
+      <p className="text-sm text-gray-600">Review status is refreshed automatically; no additional webhook setup is required.</p>
+      <button className={buttonClass} type="button" disabled={busy || !!settings.connectionError} onClick={verify}>{busy ? "Checking existing connections…" : "Check existing connections"}</button>
+      {settings.configured && <p className="text-sm text-green-700">Reviews use the existing connections. Enable reviews in an app’s Settings → Change reviews section.</p>}
+    </>}
+    <button type="button" disabled={busy} className="ml-3 text-sm underline" onClick={() => setReload(n => n + 1)}>Reload connections</button>
+  </section>;
 }
 
 export function AppChangeReviewSettings({ data, project, currentEnvironment }: { data: AppDetail; project: string; currentEnvironment?: string }) {
@@ -107,7 +102,7 @@ function ScopeForm({ data, project, environment }: { data: AppDetail; project: s
     {message && <p role="status" className="text-sm text-green-700">{message}</p>}
     {!settings && !error && <p role="status">Loading review enablement…</p>}
     {settings && <>
-      {!settings.organizationConfigured && <p className="text-sm text-amber-800">An organization administrator must <Link className="underline" to="/settings/org?tab=change-reviews">configure GitHub and ArgoCD</Link> first.</p>}
+      {!settings.organizationConfigured && <p className="text-sm text-amber-800">An organization administrator must <Link className="underline" to="/settings/org?tab=change-reviews">verify the existing connections</Link> first.</p>}
       {settings.canEdit === false && <p className="text-sm text-gray-600">A project administrator can change review enablement.</p>}
       <fieldset disabled={busy || !settings.organizationConfigured || settings.canEdit === false} className="space-y-4">
         <label className="flex gap-2 text-sm"><input type="checkbox" checked={settings.enabled} onChange={e => setSettings({ ...settings, enabled: e.target.checked })} />Enable peer reviews for {environment}</label>

@@ -22,6 +22,9 @@ const settingsSecret = "suparship-change-review-settings"
 // OrganizationSettings is deliberately separate from Config: credential contents
 // and operator file paths must never be returned by the settings API.
 type OrganizationSettings struct {
+	Inherited       bool   `json:"inherited"`
+	ConnectionError string `json:"connectionError,omitempty"`
+
 	Version                 string `json:"version"`
 	Configured              bool   `json:"configured"`
 	Repository              string `json:"repository"`
@@ -53,6 +56,8 @@ type ScopeSettings struct {
 // credential/configuration races and make changes visible across server replicas.
 // Credentials and configuration are committed in one Kubernetes CAS operation.
 type Manager struct {
+	Connections func(context.Context) (Config, error)
+
 	Store          *Store
 	Apps           domain.AppStore
 	Authz          rbac.Authorizer
@@ -65,7 +70,7 @@ type Manager struct {
 	cached         *Service
 }
 
-func (m *Manager) read(ctx context.Context) (*Config, string, error) {
+func (m *Manager) readStored(ctx context.Context) (*Config, string, error) {
 	secret, err := m.Store.Client.CoreV1().Secrets(namespace).Get(ctx, settingsSecret, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		if m.Fallback == nil {
@@ -90,6 +95,28 @@ func (m *Manager) read(ctx context.Context) (*Config, string, error) {
 	}
 	return &c, secret.ResourceVersion, nil
 }
+func (m *Manager) read(ctx context.Context) (*Config, string, error) {
+	c, v, e := m.readStored(ctx)
+	if e != nil || c == nil || !c.UseExistingConnections {
+		return c, v, e
+	}
+	if m.Connections == nil {
+		return nil, v, fmt.Errorf("existing connections are unavailable")
+	}
+	connection, e := m.Connections(ctx)
+	if e != nil {
+		return nil, v, e
+	}
+	if connection.Repository != c.Repository || connection.Branch != c.Branch {
+		return nil, v, fmt.Errorf("GitOps repository or branch changed; verify review connections again in organization settings")
+	}
+	c.GitHubToken = connection.GitHubToken
+	c.Kubernetes = connection.Kubernetes
+	c.ArgoServer = connection.ArgoServer
+	c.ArgoToken = connection.ArgoToken
+	c.ArgoTokenFile = connection.ArgoTokenFile
+	return c, v, nil
+}
 func settings(c *Config, version string) OrganizationSettings {
 	out := OrganizationSettings{Version: version}
 	if c == nil {
@@ -98,11 +125,32 @@ func settings(c *Config, version string) OrganizationSettings {
 	return OrganizationSettings{Version: version, Configured: true, Repository: c.Repository, Branch: c.Branch, EligibilityRepository: c.EligibilityRepository, AppID: c.AppID, InstallationID: c.InstallationID, ArgoServer: c.ArgoServer, PublicURL: c.PublicURL, PrivateKeyConfigured: c.PrivateKey != "" || c.PrivateKeyFile != "", WebhookSecretConfigured: c.WebhookSecret != "" || c.WebhookSecretFile != "", ArgoTokenConfigured: c.ArgoToken != "" || c.ArgoTokenFile != ""}
 }
 func (m *Manager) Organization(ctx context.Context) (OrganizationSettings, error) {
-	c, v, e := m.read(ctx)
-	return settings(c, v), e
+	c, v, e := m.readStored(ctx)
+	if e != nil {
+		return OrganizationSettings{}, e
+	}
+	out := settings(c, v)
+	if m.Connections != nil {
+		out.Inherited = true
+		connection, err := m.Connections(ctx)
+		if err != nil {
+			out.ConnectionError = err.Error()
+			out.Configured = false
+		} else {
+			out.Repository = connection.Repository
+			out.Branch = connection.Branch
+			out.EligibilityRepository = connection.Repository
+			out.ArgoServer = "Existing Kubernetes connection (argocd namespace)"
+			if connection.ArgoServer != "" {
+				out.ArgoServer = connection.ArgoServer
+			}
+			out.Configured = c != nil && c.UseExistingConnections && c.Repository == connection.Repository && c.Branch == connection.Branch
+		}
+	}
+	return out, nil
 }
 func (m *Manager) Scope(ctx context.Context, project, app, env string) (ScopeSettings, error) {
-	c, v, e := m.read(ctx)
+	c, v, e := m.readStored(ctx)
 	out := ScopeSettings{Version: v, OrganizationConfigured: c != nil, Scope: Scope{Project: project, App: app, Environment: env}}
 	if c != nil {
 		if scope, ok := c.Scope(project, app, env); ok {
@@ -119,7 +167,11 @@ func (m *Manager) Service(ctx context.Context) (*Service, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cached != nil && m.cachedVersion == v {
+	cacheVersion := v
+	if c.UseExistingConnections {
+		cacheVersion += Digest(c.GitHubToken) + Digest(c.ArgoToken) + c.ArgoServer
+	}
+	if m.cached != nil && m.cachedVersion == cacheVersion {
 		return m.cached, nil
 	}
 	s := New(*c, m.Store, m.Apps, m.Authz)
@@ -130,20 +182,27 @@ func (m *Manager) Service(ctx context.Context) (*Service, error) {
 		return m.RenderValues(ctx, a, scope, b)
 	}
 	s.CheckCurrent = func(ctx context.Context) error {
-		_, current, e := m.read(ctx)
+		latest, current, e := m.read(ctx)
 		if e != nil {
 			return e
 		}
-		if current != v {
+		if current != v || (c.UseExistingConnections && (latest == nil || Digest(latest.GitHubToken) != Digest(c.GitHubToken))) {
 			return fmt.Errorf("review settings changed; retry the operation")
 		}
 		return nil
 	}
 	m.cached = s
-	m.cachedVersion = v
+	m.cachedVersion = cacheVersion
 	return s, nil
 }
 func (m *Manager) Guard(ctx context.Context, repo string, beforePush bool) error {
+	stored, _, err := m.readStored(ctx)
+	if err != nil {
+		return err
+	}
+	if stored == nil || len(stored.Scopes) == 0 {
+		return nil
+	}
 	s, e := m.Service(ctx)
 	if e != nil {
 		return e
@@ -156,14 +215,14 @@ func (m *Manager) Guard(ctx context.Context, repo string, beforePush bool) error
 func (m *Manager) ValidateRepository(repo, branch string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s, e := m.Service(ctx)
-	if e != nil {
-		return e
+	c, _, err := m.readStored(ctx)
+	if err != nil {
+		return err
 	}
-	if s == nil || len(s.Config.Scopes) == 0 {
+	if c == nil || len(c.Scopes) == 0 {
 		return nil
 	}
-	return s.ValidateRepository(repo, branch)
+	return (&Service{Config: *c}).ValidateRepository(repo, branch)
 }
 func (m *Manager) RunOnce(ctx context.Context) {
 	s, e := m.Service(ctx)
@@ -173,23 +232,32 @@ func (m *Manager) RunOnce(ctx context.Context) {
 }
 
 func (m *Manager) save(ctx context.Context, c Config, version string) error {
-	// Materialize legacy file credentials when adopting operator configuration.
-	for _, item := range []struct {
-		value *string
-		file  *string
-	}{{&c.PrivateKey, &c.PrivateKeyFile}, {&c.WebhookSecret, &c.WebhookSecretFile}, {&c.ArgoToken, &c.ArgoTokenFile}} {
-		b, e := Credential(*item.value, *item.file)
-		if e != nil {
-			return fmt.Errorf("cannot read existing review credential")
+	// Existing connections are references, never copied credentials.
+	if !c.UseExistingConnections {
+		for _, item := range []struct {
+			value *string
+			file  *string
+		}{{&c.PrivateKey, &c.PrivateKeyFile}, {&c.WebhookSecret, &c.WebhookSecretFile}, {&c.ArgoToken, &c.ArgoTokenFile}} {
+			b, e := Credential(*item.value, *item.file)
+			if e != nil {
+				return fmt.Errorf("cannot read existing review credential")
+			}
+			*item.value = string(b)
+			*item.file = ""
 		}
-		*item.value = string(b)
-		*item.file = ""
 	}
-	raw, e := json.Marshal(c)
+	persisted := c
+	if c.UseExistingConnections {
+		persisted.ArgoTokenFile = ""
+	}
+	raw, e := json.Marshal(persisted)
 	if e != nil {
 		return e
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: settingsSecret, Namespace: namespace, ResourceVersion: version}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"config.json": raw, "privateKey": []byte(c.PrivateKey), "webhookSecret": []byte(c.WebhookSecret), "argoToken": []byte(c.ArgoToken)}}
+	if c.UseExistingConnections {
+		secret.Data = map[string][]byte{"config.json": raw}
+	}
 	if version == "" {
 		_, e = m.Store.Client.CoreV1().Secrets(namespace).Create(ctx, secret, metav1.CreateOptions{})
 	} else {
@@ -216,6 +284,15 @@ func (m *Manager) probe(ctx context.Context, c Config, scope *Scope) error {
 	s := New(c, m.Store, m.Apps, m.Authz)
 	if m.Probe != nil {
 		return m.Probe(ctx, s, scope)
+	}
+	if c.UseExistingConnections {
+		if scope == nil {
+			return fmt.Errorf("verify existing connections through organization settings")
+		}
+		if _, err := s.GitHub.File(ctx, scope.ValuesPath, c.Branch); err != nil {
+			return fmt.Errorf("GitOps connection cannot read this values file; check the path and Contents read permission")
+		}
+		return s.Argo.Validate(ctx, *scope)
 	}
 	key, e := Credential(c.PrivateKey, c.PrivateKeyFile)
 	if e != nil {
@@ -306,7 +383,7 @@ func (m *Manager) SaveScope(ctx context.Context, in ScopeSettings) error {
 		return e
 	}
 	defer unlock()
-	c, v, e := m.read(ctx)
+	c, v, e := m.readStored(ctx)
 	if e != nil {
 		return e
 	}
@@ -342,6 +419,10 @@ func (m *Manager) SaveScope(ctx context.Context, in ScopeSettings) error {
 		}
 	}
 	if in.Enabled {
+		c, _, e = m.read(ctx)
+		if e != nil {
+			return e
+		}
 		app, e := m.Apps.GetApp(ctx, in.Scope.Project, in.Scope.App)
 		if e != nil {
 			return fmt.Errorf("app not found")

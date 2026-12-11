@@ -108,7 +108,7 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
         <button className={buttonClass} disabled={busy || !current.diff} onClick={() => void act(() => api.post(`${base}/${current.id}/reviews`, { head: current.head, verdict: "approved" }), "Approval recorded. GitHub checks will refresh shortly.")}>Approve</button>
         <button className={buttonClass} disabled={busy || !current.head} onClick={() => void act(() => api.post(`${base}/${current.id}/reviews`, { head: current.head, verdict: "changes_requested" }), "Changes requested.")}>Request changes</button>
         <button className={buttonClass} disabled={busy} onClick={() => void act(() => api.post(`${base}/${current.id}/refresh`, {}), "Checks refreshed.")}>Refresh checks</button>
-        <button className={buttonClass} disabled={busy || !current.ready} onClick={() => void act(() => api.post(`${base}/${current.id}/merge`, { head: current.head }), "PR merge submitted. Deployment status is tracked separately.")}>Merge</button>
+        <button className={buttonClass} disabled={busy || !current.ready} onClick={() => void act(() => api.post(`${base}/${current.id}/merge`, { head: current.head }), "PR merge submitted. Deployment status is tracked separately.")}>Apply reviewed changes</button>
         <button className={buttonClass} disabled={busy} onClick={() => void act(() => api.post(`${base}/${current.id}/close`, {}), "Request closed without applying its proposal.")}>Close request</button>
       </div>}
     </article>}

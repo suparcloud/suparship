@@ -13,9 +13,16 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"k8s.io/client-go/rest"
 )
 
 type Config struct {
+	RequireApproval        bool         `json:"requireApproval,omitempty"`
+	StatusPublisher        int64        `json:"statusPublisher,omitempty"`
+	UseExistingConnections bool         `json:"useExistingConnections,omitempty"`
+	GitHubToken            string       `json:"-"`
+	Kubernetes             *rest.Config `json:"-"`
+
 	PrivateKey            string  `json:"-"`
 	WebhookSecret         string  `json:"-"`
 	ArgoToken             string  `json:"-"`
@@ -75,10 +82,14 @@ func LoadConfig(filename string) (*Config, error) {
 	return &c, nil
 }
 func (c Config) Validate() error {
-	if !repoRE.MatchString(c.Repository) || !repoRE.MatchString(c.EligibilityRepository) || c.AppID <= 0 || c.InstallationID <= 0 || c.Branch == "" || strings.HasPrefix(c.Branch, "-") {
+	if c.ArgoServer != "" && (strings.HasPrefix(c.ArgoServer, "-") || strings.ContainsAny(c.ArgoServer, " \t\r\n")) {
+		return fmt.Errorf("invalid ArgoCD server")
+	}
+
+	if !repoRE.MatchString(c.Repository) || !repoRE.MatchString(c.EligibilityRepository) || (!c.UseExistingConnections && (c.AppID <= 0 || c.InstallationID <= 0)) || c.Branch == "" || strings.HasPrefix(c.Branch, "-") {
 		return fmt.Errorf("change reviews require GitHub repositories, branch and App installation")
 	}
-	if (c.PrivateKeyFile == "" && c.PrivateKey == "") || (c.WebhookSecretFile == "" && c.WebhookSecret == "") || (c.ArgoTokenFile == "" && c.ArgoToken == "") || c.ArgoServer == "" || !strings.HasPrefix(c.PublicURL, "https://") {
+	if !c.UseExistingConnections && ((c.PrivateKeyFile == "" && c.PrivateKey == "") || (c.WebhookSecretFile == "" && c.WebhookSecret == "") || (c.ArgoTokenFile == "" && c.ArgoToken == "") || c.ArgoServer == "" || !strings.HasPrefix(c.PublicURL, "https://")) {
 		return fmt.Errorf("change reviews require credentials, Argo server and HTTPS publicURL")
 	}
 	seen := map[string]bool{}
@@ -210,6 +221,9 @@ type CheckRun struct {
 }
 
 type Request struct {
+	DiffCommentID     int64  `json:"diffCommentID,omitempty"`
+	DiffCommentDigest string `json:"diffCommentDigest,omitempty"`
+
 	ValuesMode  bool                `json:"valuesMode,omitempty"`
 	GitChanges  []ValueChange       `json:"gitChanges,omitempty"`
 	GitDigest   string              `json:"gitDigest,omitempty"`
