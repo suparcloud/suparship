@@ -112,6 +112,9 @@ func (m *Manager) read(ctx context.Context) (*Config, string, error) {
 	}
 	c.GitHubToken = connection.GitHubToken
 	c.Kubernetes = connection.Kubernetes
+	c.ArgoServer = connection.ArgoServer
+	c.ArgoToken = connection.ArgoToken
+	c.ArgoTokenFile = connection.ArgoTokenFile
 	return c, v, nil
 }
 func settings(c *Config, version string) OrganizationSettings {
@@ -138,6 +141,9 @@ func (m *Manager) Organization(ctx context.Context) (OrganizationSettings, error
 			out.Branch = connection.Branch
 			out.EligibilityRepository = connection.Repository
 			out.ArgoServer = "Existing Kubernetes connection (argocd namespace)"
+			if connection.ArgoServer != "" {
+				out.ArgoServer = connection.ArgoServer
+			}
 			out.Configured = c != nil && c.UseExistingConnections && c.Repository == connection.Repository && c.Branch == connection.Branch
 		}
 	}
@@ -163,7 +169,7 @@ func (m *Manager) Service(ctx context.Context) (*Service, error) {
 	defer m.mu.Unlock()
 	cacheVersion := v
 	if c.UseExistingConnections {
-		cacheVersion += Digest(c.GitHubToken)
+		cacheVersion += Digest(c.GitHubToken) + Digest(c.ArgoToken) + c.ArgoServer
 	}
 	if m.cached != nil && m.cachedVersion == cacheVersion {
 		return m.cached, nil
@@ -240,7 +246,11 @@ func (m *Manager) save(ctx context.Context, c Config, version string) error {
 			*item.file = ""
 		}
 	}
-	raw, e := json.Marshal(c)
+	persisted := c
+	if c.UseExistingConnections {
+		persisted.ArgoTokenFile = ""
+	}
+	raw, e := json.Marshal(persisted)
 	if e != nil {
 		return e
 	}

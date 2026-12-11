@@ -474,7 +474,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				return changerequest.Config{}, fmt.Errorf("the existing GitOps connection needs a GitHub API token; update its credential in GitOps settings")
 			}
 			name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo.RepoURL, "https://github.com/"), "git@github.com:"), ".git")
-			return changerequest.Config{UseExistingConnections: true, Repository: name, EligibilityRepository: name, Branch: repo.ToPublisherConfig().Branch, GitHubToken: token, Kubernetes: reviewKubeConfig}, nil
+			return changerequest.Config{UseExistingConnections: true, Repository: name, EligibilityRepository: name, Branch: repo.ToPublisherConfig().Branch, GitHubToken: token, Kubernetes: reviewKubeConfig, ArgoServer: os.Getenv("ARGOCD_SERVER"), ArgoToken: os.Getenv("ARGOCD_AUTH_TOKEN"), ArgoTokenFile: os.Getenv("SUPARSHIP_ARGOCD_TOKEN_FILE")}, nil
 		}
 		reviews.ValidateTarget = func(ctx context.Context, c changerequest.Config) error {
 			repo, e := gitopsConfigStore.Get(ctx)

@@ -58,11 +58,12 @@ func versionedClient() *fake.Clientset {
 }
 
 type ghFixture struct {
-	pat           bool
-	statuses      []map[string]any
-	statusPosts   int
-	comment       string
-	commentWrites int
+	missingProtection bool
+	pat               bool
+	statuses          []map[string]any
+	statusPosts       int
+	comment           string
+	commentWrites     int
 
 	base, head, tree string
 	pr               bool
@@ -109,6 +110,10 @@ func (f *ghFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.commentWrites++
 		reply(map[string]any{"id": 7})
 	case strings.HasSuffix(p, "/protection"):
+		if f.missingProtection {
+			reply(map[string]any{})
+			return
+		}
 		checks := []any{}
 		for _, n := range []string{"validation", "deployment-diff", "approval"} {
 			appID := 1
@@ -213,7 +218,9 @@ func fixture(t *testing.T) (*Service, *ghFixture) {
 	if e := apps.SaveApp(ctx, "demo", app); e != nil {
 		t.Fatal(e)
 	}
-	s := New(testConfig(), &Store{Client: c}, apps, &testAuthz{})
+	config := testConfig()
+	config.RequireApproval = true
+	s := New(config, &Store{Client: c}, apps, &testAuthz{})
 	for i, u := range []string{"alice", "bob", "carol"} {
 		if e := s.Store.Link(ctx, Identity{u, int64(i + 1), u}); e != nil {
 			t.Fatal(e)
@@ -512,5 +519,44 @@ func TestFailedDiffBlocksPreviouslyApprovedRequest(t *testing.T) {
 	}
 	if r.Ready || f.checks["suparship/approval"] == "success" || f.checks["suparship/deployment-diff"] == "success" {
 		t.Fatal("failed diff left merge gate open")
+	}
+}
+
+func TestOptionalApprovalAllowsValidatedProposalWithoutPeer(t *testing.T) {
+	ctx := context.Background()
+	s, f := fixture(t)
+	s.Config.RequireApproval = false
+	f.missingProtection = true
+	r := createRequest(t, s, f)
+	if err := s.Refresh(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Ready || f.checks["suparship/approval"] != "success" {
+		t.Fatalf("optional approval blocked: ready=%v checks=%v", r.Ready, f.checks)
+	}
+	if err := s.Merge(ctx, r, "stale-head"); err == nil {
+		t.Fatal("stale head accepted")
+	}
+	if err := s.Merge(ctx, r, r.Head); err != nil {
+		t.Fatal(err)
+	}
+	if r.State != "merged" {
+		t.Fatalf("state=%s", r.State)
+	}
+}
+
+func TestOptionalApprovalStillBlocksFailedComparison(t *testing.T) {
+	ctx := context.Background()
+	s, f := fixture(t)
+	s.Config.RequireApproval = false
+	r := createRequest(t, s, f)
+	s.Argo.Run = func(context.Context, []string) ([]byte, int, error) {
+		return nil, 1, fmt.Errorf("comparison unavailable")
+	}
+	if err := s.Merge(ctx, r, r.Head); err == nil {
+		t.Fatal("applied without comparison")
+	}
+	if r.Ready || f.merged {
+		t.Fatal("failed comparison allowed apply")
 	}
 }

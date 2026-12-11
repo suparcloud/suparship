@@ -26,13 +26,9 @@ Review settings store scope mappings and the verified PAT publisher identity, no
 
 PATs publish commit statuses instead of GitHub App Checks. ArgoCD desired/live diffs appear in a maintained PR comment identifying the exact reviewed commit. Peer approval works through Suparship or GitHub; self-approval and stale-head approval are rejected. Unchanged polling does not repeatedly append statuses or comments. Failed validation marks statuses failed and marks the diff comment unvalidated.
 
-Require an up-to-date branch and these status contexts, with **any source**, on the GitOps deployment branch:
+Peer approval is optional by default. After validation and ArgoCD comparison succeed, an editor can select **Apply reviewed changes** without waiting for a peer. Direct save remains available. Existing GitHub repository rules are still enforced by GitHub; Suparship does not bypass them or require new branch-protection rules for this workflow. PAT verification does not require Administration read access in this mode.
 
-- `suparship/validation`
-- `suparship/deployment-diff`
-- `suparship/approval`
-
-The first request registers the contexts even if protection still needs configuration. Keep bypass access for existing GitOps/Kargo writers so direct saves retain their existing behavior. Ruleset-only protection and merge queues are not supported by the current protection validator. Native GitHub required approvals are separate: if enabled, a Suparship approval alone will not satisfy that additional GitHub requirement.
+Operator-managed `requireApproval: true` retains the stricter peer-approval mode and its required status/up-to-date branch checks. In optional mode, `suparship/approval` succeeds with an explicit “approval is optional” explanation; it does not claim a peer approved the proposal.
 
 **Trust boundary:** PAT statuses cannot be restricted to a dedicated GitHub App. Other repository writers with permission to publish statuses remain trusted and can replace them. Suparship verifies its PAT publisher and restores its own status on refresh, but this is not tamper-proof enforcement against those writers. This feature remains optional peer review, with direct saves available.
 
@@ -140,3 +136,19 @@ GitHub checks cannot atomically track a change in external Suparship permissions
 Use a disposable GitOps repository and cluster for a deployment acceptance test before enabling production scopes: create a proposal, verify no pre-merge rollout, approve through each interface, merge, verify active configuration reconciliation and Argo health, then test a restart/missed webhook and a concurrent Kargo promotion. The automated tests use a GitHub HTTP fixture, an Argo CLI adapter fixture, Kubernetes fake clients and real temporary Git repositories; they do not substitute for the installation-specific acceptance test.
 
 Full-values requests carry a versioned replacement mode in their reconciliation marker. Existing patch-based requests remain readable and retain their merge semantics. Full-values merge reconciliation replaces only the selected override document, preserving other components/environments. Publisher checks compare the reviewed paths against the normal current rendering, including deleted paths.
+
+### Existing ArgoCD API credentials
+
+When Kubernetes core mode is unavailable, configure `ARGOCD_SERVER` and either
+`ARGOCD_AUTH_TOKEN` or `SUPARSHIP_ARGOCD_TOKEN_FILE` on the server using the existing
+secret-management integration. The GitOps PAT and repository still come from
+GitOps settings. The ArgoCD token is not copied into review settings. TLS
+verification remains enabled; this mode does not require Kubernetes port forwarding.
+
+GitHub verification accepts classic branch protection or active rulesets when
+classic protection is absent. In strict approval mode, required Suparship statuses and an up-to-date branch
+remain necessary for merging. Missing merge protection is reported separately
+from a successfully rendered ArgoCD diff, so peers can inspect the proposal while
+merging remains blocked. ArgoCD sources using `HEAD` are accepted only after
+GitHub confirms that the configured GitOps branch is the default branch; every
+source sharing that repository/branch is pinned to the compared commit.

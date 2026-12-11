@@ -74,8 +74,12 @@ func (m *Manager) VerifyExisting(ctx context.Context, version, publicURL string)
 			return err
 		}
 	} else {
-		if err = m.checkKubernetesPermissions(ctx); err != nil {
-			return err
+		if c.ArgoServer == "" {
+			if err = m.checkKubernetesPermissions(ctx); err != nil {
+				return err
+			}
+		} else if c.ArgoToken == "" && c.ArgoTokenFile == "" {
+			return fmt.Errorf("existing ArgoCD API connection needs its access token")
 		}
 		s := New(c, m.Store, m.Apps, m.Authz)
 		c.StatusPublisher, err = s.GitHub.VerifyReviewAccess(ctx)
@@ -112,9 +116,10 @@ func (g *GitHub) VerifyReviewAccess(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("could not verify pull request access: %w", e)
 	}
 	// Never change branch protection as a side effect of verifying credentials.
-	var protection any
-	if e = g.Do(ctx, "GET", g.repo()+"/branches/"+url.PathEscape(g.Config.Branch)+"/protection", nil, &protection); e != nil {
-		return 0, fmt.Errorf("cannot inspect GitOps branch protection (a 404 can mean absent protection or insufficient Administration read): %w", e)
+	if g.Config.RequireApproval {
+		if _, e = g.branchRequirements(ctx); e != nil {
+			return 0, e
+		}
 	}
 	var user struct {
 		ID int64 `json:"id"`

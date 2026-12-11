@@ -215,7 +215,7 @@ func TestPATVerificationNeverRequiresAppCredentials(t *testing.T) {
 	if e != nil || id != 99 {
 		t.Fatalf("PAT rejected: %v", e)
 	}
-	if len(calls) != 5 {
+	if len(calls) != 4 {
 		t.Fatalf("unexpected verification calls: %v", calls)
 	}
 }
@@ -309,5 +309,62 @@ func TestArgoCoreCommandUsesExistingClusterAndCleansTemporaryCredentials(t *test
 	}
 	if os.Getenv("KUBECONFIG") != "must-not-use-this" {
 		t.Fatal("mutated process Kubernetes connection")
+	}
+}
+
+func TestArgoAPIWithExistingPATDoesNotUseKubernetes(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\n[ \"$ARGOCD_AUTH_TOKEN\" = supplied-argo-token ] || exit 9\n[ \"$KUBECONFIG\" = /dev/null ] || exit 8\nprintf '%s\\n' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "argocd"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("ARGOCD_AUTH_TOKEN", "unrelated-token")
+	a := &Argo{Config: Config{UseExistingConnections: true, GitHubToken: "existing-pat", ArgoServer: "argocd.example.com", ArgoToken: "supplied-argo-token"}}
+	out, code, err := a.run(context.Background(), "app", "get", "telephony")
+	if err != nil || code != 0 {
+		t.Fatalf("API connection failed: %d %v", code, err)
+	}
+	if strings.Contains(string(out), "--core") || !strings.Contains(string(out), "argocd.example.com") || strings.Contains(string(out), "supplied-argo-token") {
+		t.Fatal("incorrect connection or token leaked into arguments")
+	}
+}
+
+func TestHeadSourcesRequireVerifiedDefaultBranch(t *testing.T) {
+	for _, branch := range []string{"main", "other", ""} {
+		t.Run("default_"+branch, func(t *testing.T) {
+			a := &Argo{Config: Config{Repository: "org/gitops", Branch: "main"}, DefaultBranch: func(context.Context) (string, error) { return branch, nil }, Run: func(context.Context, []string) ([]byte, int, error) {
+				return []byte(`{"spec":{"project":"demo","sources":[{"repoURL":"https://github.com/org/gitops.git","targetRevision":"HEAD","ref":"values"},{"repoURL":"https://github.com/org/gitops.git","targetRevision":"HEAD","path":"charts/web","helm":{"valueFiles":["$values/envs/prod/values.yaml"]}}]}}`), 0, nil
+			}}
+			positions, err := a.revisionPositions(context.Background(), Scope{Project: "demo", SourcePosition: 1, ValuesPath: "envs/prod/values.yaml"})
+			if branch == "main" {
+				if err != nil || fmt.Sprint(positions) != "[1 2]" {
+					t.Fatalf("shared sources not pinned: %v %v", positions, err)
+				}
+			} else if err == nil {
+				t.Fatal("unverified or different default branch accepted")
+			}
+		})
+	}
+}
+
+func TestMissingMergeGateKeepsDiffVisibleButBlocksMerge(t *testing.T) {
+	ctx := context.Background()
+	s, f := fixture(t)
+	f.pat = true
+	s.Config.UseExistingConnections = true
+	s.Config.GitHubToken = "existing-pat"
+	s.Config.StatusPublisher = 99
+	s.GitHub.Config = s.Config
+	r := createRequest(t, s, f)
+	f.missingProtection = true
+	if err := s.Refresh(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Ready || r.Error == "" || f.checks["suparship/validation"] != "failure" || f.checks["suparship/deployment-diff"] != "success" || !strings.Contains(f.comment, "Desired → proposed") {
+		t.Fatalf("diff or gate incorrect: ready=%v error=%s checks=%v", r.Ready, r.Error, f.checks)
+	}
+	if err := s.Merge(ctx, r, r.Head); err == nil {
+		t.Fatal("merged without repository gate")
 	}
 }

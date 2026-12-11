@@ -19,8 +19,9 @@ import (
 )
 
 type Argo struct {
-	Config Config
-	Run    func(context.Context, []string) ([]byte, int, error)
+	Config        Config
+	DefaultBranch func(context.Context) (string, error)
+	Run           func(context.Context, []string) ([]byte, int, error)
 }
 type limitedBuffer struct {
 	bytes.Buffer
@@ -38,7 +39,7 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 		return a.Run(ctx, args)
 	}
 	var cmd *exec.Cmd
-	if a.Config.UseExistingConnections {
+	if a.Config.UseExistingConnections && a.Config.ArgoServer == "" {
 		dir, err := os.MkdirTemp("", "suparship-review-argo-")
 		if err != nil {
 			return nil, -1, fmt.Errorf("cannot prepare ArgoCD connection")
@@ -57,7 +58,7 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 		cmd.Env = append(cmd.Env, "KUBECONFIG="+filename, "KUBECTL_EXTERNAL_DIFF="+argoExternalDiff)
 	} else {
 		token, err := Credential(a.Config.ArgoToken, a.Config.ArgoTokenFile)
-		if err != nil {
+		if err != nil || strings.TrimSpace(string(token)) == "" {
 			return nil, -1, fmt.Errorf("read Argo credential")
 		}
 		cmd = exec.CommandContext(ctx, "argocd", append(args, "--server", a.Config.ArgoServer, "--grpc-web", "--prompts-enabled=false")...)
@@ -125,6 +126,26 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	if spec["project"] != s.Project {
 		return nil, fmt.Errorf("Argo Application project does not match scope")
 	}
+	defaultBranch := ""
+	sourcesToCheck, _ := spec["sources"].([]any)
+	sourcesToCheck = append(append([]any{}, sourcesToCheck...), spec["source"])
+	for _, entry := range sourcesToCheck {
+		src := obj(entry)
+		repo, _ := src["repoURL"].(string)
+		if githubRepository(repo) == a.Config.Repository && src["targetRevision"] == "HEAD" {
+			if a.DefaultBranch == nil {
+				return nil, fmt.Errorf("cannot verify GitOps default branch for HEAD revision")
+			}
+			defaultBranch, e = a.DefaultBranch(ctx)
+			if e != nil || defaultBranch == "" {
+				return nil, fmt.Errorf("cannot verify GitOps default branch for HEAD revision")
+			}
+			break
+		}
+	}
+	matchesBranch := func(revision any) bool {
+		return revision == a.Config.Branch || (revision == "HEAD" && defaultBranch == a.Config.Branch)
+	}
 	var positions []int
 	source := obj(spec["source"])
 	if s.SourcePosition > 0 {
@@ -141,7 +162,7 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 			if chart != "" {
 				continue
 			}
-			if githubRepository(repo) == a.Config.Repository && rev == a.Config.Branch {
+			if githubRepository(repo) == a.Config.Repository && matchesBranch(rev) {
 				positions = append(positions, i+1)
 			} else if !commitRevision.MatchString(rev) {
 				return nil, fmt.Errorf("independent Git sources must use immutable commit revisions")
@@ -154,7 +175,7 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	}
 	repo, _ := source["repoURL"].(string)
 	repo = githubRepository(repo)
-	if repo != a.Config.Repository || source["targetRevision"] != a.Config.Branch {
+	if repo != a.Config.Repository || !matchesBranch(source["targetRevision"]) {
 		return nil, fmt.Errorf("Argo GitOps source does not match configured repository/branch")
 	}
 	// Single-source Helm resolves values relative to its path. Multi-source values

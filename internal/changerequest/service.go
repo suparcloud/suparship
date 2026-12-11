@@ -32,7 +32,15 @@ type Service struct {
 }
 
 func New(c Config, store *Store, apps domain.AppStore, authz rbac.Authorizer) *Service {
-	return &Service{Config: c, Store: store, Apps: apps, Authz: authz, GitHub: &GitHub{Config: c}, Argo: &Argo{Config: c}}
+	s := &Service{Config: c, Store: store, Apps: apps, Authz: authz, GitHub: &GitHub{Config: c}, Argo: &Argo{Config: c}}
+	s.Argo.DefaultBranch = func(ctx context.Context) (string, error) {
+		var repo struct {
+			DefaultBranch string `json:"default_branch"`
+		}
+		err := s.GitHub.Do(ctx, "GET", s.GitHub.repo(), nil, &repo)
+		return repo.DefaultBranch, err
+	}
+	return s
 }
 func newID() string {
 	b := make([]byte, 16)
@@ -366,8 +374,11 @@ func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
 	if tree != r.Tree {
 		return fmt.Errorf("PR contents differ from generated proposal")
 	}
-	if e = s.GitHub.Protection(ctx); e != nil {
-		return e
+	// A missing repository merge gate must not hide a valid deployment diff.
+	// Keep validation failed and merging disabled while still rendering the proposal.
+	var protectionErr error
+	if s.Config.RequireApproval {
+		protectionErr = s.GitHub.Protection(ctx)
 	}
 	desired, live, e := s.Argo.Diff(ctx, r)
 	if e != nil {
@@ -390,11 +401,19 @@ func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
 	if Digest(app.Spec) != r.AppDigest {
 		return fmt.Errorf("active settings changed during validation")
 	}
-	r.Ready, e = s.approval(ctx, r)
-	if e != nil {
-		return e
+	r.Ready = true
+	if s.Config.RequireApproval {
+		r.Ready, e = s.approval(ctx, r)
+		if e != nil {
+			return e
+		}
 	}
-	if e = s.GitHub.Check(ctx, r, "validation", "success", "Scoped files and immutable proposal validated."); e != nil {
+	validationState, validationSummary := "success", "Scoped files and immutable proposal validated."
+	if protectionErr != nil {
+		r.Ready = false
+		validationState, validationSummary = "failure", protectionErr.Error()
+	}
+	if e = s.GitHub.Check(ctx, r, "validation", validationState, validationSummary); e != nil {
 		return e
 	}
 	summary := "ArgoCD desired and live comparisons completed.\n\n```\n" + desired + "\n```\n\nLive → proposed (non-tuning context redacted):\n```\n" + live + "\n```"
@@ -408,10 +427,17 @@ func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
 	if r.Ready {
 		conclusion = "success"
 	}
-	if e = s.GitHub.Check(ctx, r, "approval", conclusion, "Requires one independent peer with Suparship edit and platform apps repository write access, reviewing this exact head."); e != nil {
+	approvalSummary := "Peer approval is optional. Review the diff before applying; repository merge rules still apply."
+	if s.Config.RequireApproval {
+		approvalSummary = "Requires one independent peer with Suparship edit and platform apps repository write access, reviewing this exact head."
+	}
+	if e = s.GitHub.Check(ctx, r, "approval", conclusion, approvalSummary); e != nil {
 		return e
 	}
 	r.Error = ""
+	if protectionErr != nil {
+		r.Error = protectionErr.Error()
+	}
 	return s.Store.Save(ctx, r)
 }
 func (s *Service) Review(ctx context.Context, r *Request, user, head, verdict string) error {
@@ -507,7 +533,7 @@ func (s *Service) Merge(ctx context.Context, r *Request, head string) error {
 		return e
 	}
 	if !r.Ready || r.Head != head {
-		return fmt.Errorf("peer approval and current checks are required")
+		return fmt.Errorf("current validation and deployment comparisons are required")
 	}
 	if e := s.GitHub.Merge(ctx, r); e != nil {
 		return e

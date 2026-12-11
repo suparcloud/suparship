@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,15 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+type githubHTTPError struct {
+	Method string
+	Status int
+}
+
+func (e *githubHTTPError) Error() string {
+	return fmt.Sprintf("GitHub %s returned %d", e.Method, e.Status)
+}
 
 type GitHub struct {
 	Config            Config
@@ -91,7 +101,7 @@ func (g *GitHub) call(ctx context.Context, method, path, token string, in, out a
 				return fmt.Errorf("existing GitOps connection is denied %s; update only this permission in GitOps settings", permission)
 			}
 		}
-		return fmt.Errorf("GitHub %s returned %d", method, res.StatusCode)
+		return &githubHTTPError{Method: method, Status: res.StatusCode}
 	}
 	if out == nil {
 		return nil
@@ -378,17 +388,9 @@ func (g *GitHub) Close(ctx context.Context, r *Request) error {
 // Protection verifies the merge gate is enforceable by GitHub, not merely a UI
 // convention. Required check contexts must be restricted to this integration.
 func (g *GitHub) Protection(ctx context.Context) error {
-	var p struct {
-		Required struct {
-			Strict bool `json:"strict"`
-			Checks []struct {
-				Context string `json:"context"`
-				AppID   int64  `json:"app_id"`
-			} `json:"checks"`
-		} `json:"required_status_checks"`
-	}
-	if e := g.Do(ctx, "GET", g.repo()+"/branches/"+url.PathEscape(g.Config.Branch)+"/protection", nil, &p); e != nil {
-		return fmt.Errorf("cannot verify branch protection (connection needs Administration read): %w", e)
+	p, err := g.branchRequirements(ctx)
+	if err != nil {
+		return err
 	}
 	if !p.Required.Strict {
 		return fmt.Errorf("review branch protection must require up-to-date branches")
@@ -408,4 +410,53 @@ func (g *GitHub) Protection(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// branchRequirements accepts classic protection or active repository/organization
+// rulesets. Only a genuine classic-protection 404 permits the ruleset fallback;
+// authentication and permission failures must remain visible.
+type branchProtection struct {
+	Required struct {
+		Strict bool            `json:"strict"`
+		Checks []requiredCheck `json:"checks"`
+	} `json:"required_status_checks"`
+}
+type requiredCheck struct {
+	Context string `json:"context"`
+	AppID   int64  `json:"app_id"`
+}
+
+func (g *GitHub) branchRequirements(ctx context.Context) (branchProtection, error) {
+	var p branchProtection
+	err := g.Do(ctx, "GET", g.repo()+"/branches/"+url.PathEscape(g.Config.Branch)+"/protection", nil, &p)
+	if err == nil {
+		return p, nil
+	}
+	var status *githubHTTPError
+	if !errors.As(err, &status) || status.Status != http.StatusNotFound {
+		return p, fmt.Errorf("cannot verify branch protection (connection needs Administration read): %w", err)
+	}
+	var rules []struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			Strict bool `json:"strict_required_status_checks_policy"`
+			Checks []struct {
+				Context       string `json:"context"`
+				IntegrationID int64  `json:"integration_id"`
+			} `json:"required_status_checks"`
+		} `json:"parameters"`
+	}
+	if err = g.Do(ctx, "GET", g.repo()+"/rules/branches/"+url.PathEscape(g.Config.Branch), nil, &rules); err != nil {
+		return p, fmt.Errorf("cannot inspect active GitOps branch rules: %w", err)
+	}
+	for _, rule := range rules {
+		if rule.Type != "required_status_checks" {
+			continue
+		}
+		p.Required.Strict = p.Required.Strict || rule.Parameters.Strict
+		for _, check := range rule.Parameters.Checks {
+			p.Required.Checks = append(p.Required.Checks, requiredCheck{Context: check.Context, AppID: check.IntegrationID})
+		}
+	}
+	return p, nil
 }
