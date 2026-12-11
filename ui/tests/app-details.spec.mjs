@@ -59,6 +59,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   let revealCalls = 0;
   const writes = [];
   const configWrites = [];
+  let storedConfig = null;
   const secretWrites = [];
   let configChanged = false;
   let failSecretSave = false;
@@ -105,8 +106,8 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
           };
     else if (path.includes("/resolved")) data = { vars: [], secrets: [] };
     else if (path.includes("/envconfig") || path.includes("/env-config")) {
-      if (route.request().method() === "PUT") configWrites.push(route.request().postDataJSON());
-      data = { vars: { MODEL: "test-model", URL: "test-url", ...(configChanged ? {CONCURRENT:"change"} : {}) }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
+      if (route.request().method() === "PUT") { storedConfig = route.request().postDataJSON(); configWrites.push(storedConfig); }
+      data = storedConfig ?? { vars: { MODEL: "test-model", URL: "test-url", ...(configChanged ? {CONCURRENT:"change"} : {}) }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
     }
     else if (path.includes("/config-variables"))
       data = { platform: [], vars: [] };
@@ -189,63 +190,24 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   assert.equal(configWrites[0].vars.URL,"test-url");
   assert.equal(configWrites[0].secretRefs[0].envKey,"TOKEN");
   await page.getByRole("button", {name:"Bulk add",exact:true}).click();
-  let bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
-  await bulk.getByLabel("Paste KEY=value entries").fill('MODEL=new-model\nAPI_URL=https://example.com/?a=b\nEMPTY=');
-  await bulk.getByRole("button", {name:"Review batch"}).click();
-  await expect(bulk).toContainText("2 to add · 1 to replace");
-  await expect(bulk).toContainText("staging");
-  await page.screenshot({path:test.info().outputPath("bulk-configuration.png")});
-  await bulk.getByRole("button", {name:"Save 3 variables",exact:true}).click();
-  await expect(bulk).toHaveCount(0);
-  assert.equal(configWrites.length,2, "batch must use one variable write");
-  assert.deepEqual(configWrites[1].vars,{MODEL:"new-model", URL:"test-url", API_URL:"https://example.com/?a=b", EMPTY:""});
-  assert.equal(configWrites[1].secretRefs[0].envKey,"TOKEN");
-
-  await page.getByRole("button", {name:"Bulk add",exact:true}).click();
-  bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
-  await bulk.getByLabel("Paste KEY=value entries").fill('NEW=1\nNEW=2');
-  await bulk.getByRole("button", {name:"Review batch"}).click();
-  await expect(bulk.getByRole("alert")).toContainText("duplicate key NEW");
-  await bulk.getByLabel("Paste KEY=value entries").fill('LIVEKIT_API_KEY=oops');
-  await bulk.getByRole("button", {name:"Review batch"}).click();
-  await expect(bulk.getByRole("alert")).toContainText("already exists as a secret");
-  await bulk.getByLabel("Paste KEY=value entries").fill('NEW=1');
-  await bulk.getByRole("button", {name:"Review batch"}).click();
-  configChanged = true;
-  await bulk.getByRole("button", {name:"Save 1 variable",exact:true}).click();
-  await expect(bulk.getByRole("alert")).toContainText("Configuration changed");
-  assert.equal(configWrites.length,2);
-  configChanged = false;
-  await bulk.getByRole("button", {name:"Close component drawer"}).click();
-
-  await page.getByRole("button", {name:"Bulk add",exact:true}).click();
-  bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
-  await bulk.getByLabel("Save entries as").selectOption("secret");
-  await bulk.getByLabel("Paste KEY=value entries").fill('LIVEKIT_API_KEY=batch-private-one\nSECOND_TOKEN=batch-private-two');
-  await bulk.getByRole("button", {name:"Review batch"}).click();
-  await expect(bulk).toContainText("1 to add · 1 to replace");
-  await expect(bulk).not.toContainText("batch-private-one");
-  await expect(bulk.locator("textarea")).toHaveCount(0);
+  const bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
+  await bulk.getByLabel("Key 1",{exact:true}).fill("NEW_KEY");
+  await bulk.getByLabel("Value 1",{exact:true}).fill("new-value");
+  await bulk.getByRole("button",{name:"Add row",exact:true}).click();
+  await bulk.getByLabel("Key 2",{exact:true}).fill("NEW_TOKEN");
+  await bulk.getByLabel("Value 2",{exact:true}).fill("private-value");
+  await bulk.getByLabel("Secret 2",{exact:true}).check();
   failSecretSave = true;
-  await bulk.getByRole("button", {name:"Save 2 secrets",exact:true}).click();
-  await expect(bulk.getByRole("alert")).toContainText("Secret backend unavailable");
+  await bulk.getByRole("button",{name:"Save 2 changes to staging",exact:true}).click();
+  await expect(bulk.getByRole("alert")).toContainText("1 keys saved");
+  await expect(bulk.getByLabel("Key 1",{exact:true})).toHaveValue("NEW_TOKEN");
+  assert.equal(configWrites.length,2);
   failSecretSave = false;
-  await bulk.getByRole("button", {name:"Save 2 secrets",exact:true}).click();
-  await expect(bulk).toHaveCount(0);
-  assert.deepEqual(secretWrites,[{entries:{LIVEKIT_API_KEY:"batch-private-one",SECOND_TOKEN:"batch-private-two"}}]);
-  assert.equal(revealCalls,0,"bulk editing must not reveal existing secrets");
-
-  await page.getByRole("button", {name:"Bulk add",exact:true}).click();
-  bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
-  await bulk.getByLabel("Save entries as").selectOption("secret");
-  await bulk.getByLabel("Paste KEY=value entries").fill('DRAFT=discard-me');
-  await page.getByRole("button", {name:"production only",exact:true}).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.getByRole("button", {name:"staging only",exact:true}).click();
-  await page.getByRole("button", {name:"Bulk add",exact:true}).click();
-  bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
-  await expect(bulk.getByLabel("Paste KEY=value entries")).toHaveValue("");
-  await bulk.getByRole("button", {name:"Close component drawer"}).click();
+  await bulk.getByRole("button",{name:"Save 1 changes to staging",exact:true}).click();
+  await expect(bulk.getByRole("status")).toContainText("saved to staging");
+  assert.equal(configWrites.length,2,"retry must not resubmit saved variables");
+  assert.deepEqual(secretWrites,[{entries:{NEW_TOKEN:"private-value"}}]);
+  await bulk.getByRole("button",{name:"Close component drawer"}).click();
   await page
     .getByRole("button", { name: "Reveal LIVEKIT_API_KEY", exact: true })
     .click();

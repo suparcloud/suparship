@@ -95,7 +95,7 @@ export function AppConfigurationTable(props: Props) {
     </div>
     <div className="configuration-caption">{rows.length} keys · {props.scope} · Secret values are revealed only to project maintainers and above.</div>
     <ComponentDrawer context="Configuration" title="Bulk add variables or secrets" description="Paste multiple keys, review additions and replacements, then save the batch. Closing discards the draft." open={bulk} onClose={()=>{if (!busy) setBulk(false);}}>
-      {bulk && <BulkConfigurationEditor {...props} config={config} secrets={secrets} onBusy={setBusy} onSaved={()=>{setBulk(false); void load();}} />}
+      {bulk && <BulkConfigurationEditor {...props} config={config} secrets={secrets} onBusy={setBusy} onSaved={()=>{void load();}} />}
     </ComponentDrawer>
     <ComponentDrawer context="Configuration" description="Review the key and scope before publishing. Closing discards this edit." open={!!editing} title={review ? "Review configuration change" : editing?.existing ? `Edit ${editing.key}` : "Add variable or secret"} onClose={()=>{setEditing(null);setValue("");setReview(false);}}>
       {editing && <div className="configuration-form">

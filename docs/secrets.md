@@ -731,28 +731,20 @@ generated CRs in Git); the runtime is plain ESO + sealed-secrets + ArgoCD.
 
 ### Add multiple app variables or secrets
 
-In an app's **Variables & secrets** tab, select the environment scope and choose
-**Bulk add**. Paste a `.env` block, choose **Variables** or **Secrets** for the
-batch, and select **Review batch**. The review lists each key as an addition or
-replacement. Secret values are masked in review and existing secrets are never
-revealed. Select **Save** to submit all entries of the chosen type together.
+Choose **Bulk add** in the app Variables & secrets tab. Enter editable key/value
+rows, paste a .env block, or paste two spreadsheet columns into a key field.
+Each row has a Secret toggle; **Mark all as secrets** marks the entire batch.
+Secret values are masked in the row editor after marking them.
 
-```dotenv
-API_URL=https://example.com
-LOG_LEVEL=info
-EMPTY_VALUE=
-```
+New keys save directly. Replacements and production scopes require confirmation.
+The save button names the target scope. Unlisted keys remain unchanged, and
+invalid names, duplicates, and conflicts between variable and secret types block
+saving. Existing secret values are never fetched for comparison.
 
-Comments, `export KEY=value`, quoted values, and quoted multiline values are
-supported. Double quotes support escaped newlines, carriage returns, tabs, quotes,
-and backslashes. Values are literal: shell commands and `${NAME}` references are
-not evaluated. Inline comments on unquoted values must follow whitespace; URL
-fragments remain part of the value. Duplicate or invalid keys block the batch.
-Each batch accepts up to 500 keys and 1 million characters.
+Variables and secrets use separate requests. If variables save but secrets fail,
+only the unsaved secret rows remain for retry. Successful saves leave the editor
+open for more entries. Closing or switching away discards drafts.
 
-Keys omitted from the batch remain unchanged. A key already stored as the other
-type must be resolved separately before import. Variables and secrets are saved
-in separate batches. Closing the bulk drawer or switching away discards its
-draft. If configuration changes during editing, refresh and review it again
-before saving. Existing secret values are not read for comparison; replacing a
-secret intentionally writes the supplied value through the existing secret API.
+The .env parser supports comments, export prefixes, quoted multiline values,
+empty values and literal equals signs. It does not execute commands or expand
+variable references. Paste imports accept up to 500 keys and 1 million characters.
