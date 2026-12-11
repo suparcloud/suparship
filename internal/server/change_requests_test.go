@@ -124,6 +124,10 @@ func TestValuesReviewCreationValidatesScopeAndBaseline(t *testing.T) {
 		{"missing component", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{}}`, 409},
 		{"stale baseline", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{"replicaCount":1},"component":""}`, 409},
 		{"valid", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{},"component":""}`, 202},
+		{"full values", `{"title":"Any values","values":{"image":{"tag":"v2"},"args":["a",{"enabled":true}],"nullable":null},"valuesBefore":{},"component":""}`, 202},
+		{"missing full baseline", `{"title":"Any values","values":{"args":[]},"component":""}`, 409},
+		{"ambiguous payload", `{"title":"Any values","values":{"args":[]},"patch":{"replicaCount":1},"valuesBefore":{},"component":""}`, 409},
+		{"stale full baseline", `{"title":"Any values","values":{},"valuesBefore":{"args":["old"]},"component":""}`, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux, auth, h := reviewHandler(t)

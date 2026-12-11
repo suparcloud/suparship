@@ -6,8 +6,8 @@ Change reviews are an opt-in path for configuration changes to one existing app 
 
 - GitHub repositories and ArgoCD 3.2-compatible CLI/server comparison APIs.
 - One explicitly configured values file and Argo Application per app/environment; one component for a composed app. Cluster fan-out is not supported.
-- Conventional Helm `replicaCount` and `resources.requests/limits.cpu/memory` keys. Configure only charts using these keys. Argo rendering must demonstrate that the resulting changes affect only workload replicas and CPU/memory resources; no-op or broader changes fail validation.
-- Existing Deployment, StatefulSet, ReplicaSet, DaemonSet and Job resources. Adding/removing resources, changing image/source/chart, secrets, shared configuration and release promotions are outside this workflow.
+- Any JSON-compatible Helm values object: nested maps, arrays, booleans, numbers, strings, explicit nulls, empty objects and deletions. Arrays and map/scalar transitions are replaced atomically. Omitting a key removes its override; it is distinct from setting the key to null.
+- ArgoCD comparisons include arbitrary rendered resource changes, additions and removals. These are values edits for the selected Application; changing its source/chart configuration or promoting releases still uses the existing workflows. A values change with no rendered effect is allowed and shown explicitly.
 - One open request per scope. The author can edit it in Suparship; editing regenerates the branch and invalidates its approval. GitHub supports review and merge, but arbitrary manual edits to generated files are rejected.
 - The existing direct configuration and Kargo promotion paths remain available. This feature does not impose required reviews on all deployments.
 
@@ -75,9 +75,9 @@ For non-chart deployments, set `SUPARSHIP_CHANGE_REVIEWS_CONFIG` to the mounted 
 
 ## Requesting review from app values
 
-In **Overview → Values**, edit the supported values for one component and stable environment. Open **Review & save**, enter a review title under **Request peer review instead**, then select **Request peer review**. The proposal contains only changed replica/CPU/memory fields and the saved baseline; the API rejects stale drafts or a component outside the configured scope. Queuing a proposal does not apply the values. Follow **View change request** to its GitOps PR, comparisons and approval state.
+In **Overview → Values**, edit any app values for one component and stable environment. Open **Review & save**, enter a review title under **Request peer review instead**, then select **Request peer review**. The proposal contains the complete override document and its saved baseline; the API rejects stale drafts or a component outside the configured scope. Queuing a proposal does not apply the values. Follow **View change request** to its GitOps PR, comparisons and approval state.
 
-**Save all component changes** retains the existing direct-save workflow. A failed review submission keeps your draft. Multiple components/environments, override removals and other Helm values cannot yet be submitted as one review; the dialog explains the restriction without silently dropping edits. Disabled integrations and unlinked identities are explained inline. Open account linking in the separate Change reviews tab, then use **Check availability again** without leaving your draft.
+**Save all component changes** retains the existing direct-save workflow. A failed review submission keeps your draft. A request still targets one component/environment at a time. Nested edits, arrays and override removals are supported; submitting an empty object removes all overrides. Disabled integrations and unlinked identities are explained inline. Open account linking in the separate Change reviews tab, then use **Check availability again** without leaving your draft.
 
 Disabled API routes return JSON 404 responses even when the frontend is served by the same process. If an older server or reverse proxy returns HTML, the UI displays an actionable API/version error instead of a JSON parser error or an endless loading message.
 
@@ -95,12 +95,12 @@ Account relinking requires an administrator to remove the relevant entry from `s
 
 ## Review and deployment state
 
-Requests begin as `preparing`, then become `open` when the PR exists. Errors remain attached to the request for retry. Approvals target an exact Git head; new proposal/base revisions require fresh review. A newer base rebuilds the scoped patch without discarding unrelated Git changes or Kargo image updates. A direct app-settings change makes the proposal stale; the author can edit/rebase the proposal or close it.
+Requests begin as `preparing`, then become `open` when the PR exists. Errors remain attached to the request for retry. Approvals target an exact Git head; new proposal/base revisions require fresh review. A newer base rebuilds the scoped values changes without discarding unrelated Git changes or Kargo image updates. Before/proposed values are rendered through the normal publisher in isolated temporary directories, so inheritance, interpolation, image policies and validation match direct save. Deleting an override restores lower-priority defaults where present. No publication, push or active-state mutation occurs during this preview. A direct app-settings change makes the proposal stale; the author can edit/rebase the proposal or close it.
 
 The UI and GitHub check display:
 
-- **Desired → proposed:** resource identities and before/after replica/resource fields, rendered by ArgoCD from immutable base and proposal commits. Any other rendered change fails the check.
-- **Live → proposed:** ArgoCD's own diff, with non-tuning context/values redacted before storage or publication. It may include existing drift. Secrets are excluded by ArgoCD and no raw CLI output is persisted.
+- **Desired → proposed:** added, modified and removed resources with their before/after manifests, rendered by ArgoCD from immutable base and proposal commits.
+- **Live → proposed:** ArgoCD diff determines whether drift exists; for full-values requests, structured live manifests (`argocd app manifests --source live`) are compared to the proposed manifests. Raw CLI diff text is discarded. Secret/ConfigMap payloads, literal environment values and common credential fields are redacted before storage or publication; resource identity and non-sensitive configuration remain visible. This view may include existing drift and server defaults. Keep credentials in secret references: arbitrary plaintext values are still stored in the GitOps values file just as with direct save.
 
 Checks are refreshed by a bounded worker, with signed webhooks coalescing wake-ups and a 30-second polling fallback. The authoritative PR/review state is fetched from GitHub; webhook payloads never directly approve or merge. UI merge refreshes comparisons first and supplies the expected head SHA to GitHub. GitHub merge is enforced by branch protection. Base/active-state movement during comparison blocks readiness.
 
@@ -125,3 +125,5 @@ To disable the feature, close open PRs or set their approval checks to failure f
 GitHub checks cannot atomically track a change in external Suparship permissions or live cluster state. Polling narrows that window; if the worker or GitHub integration is down, suspend merges rather than trusting old green checks. Administrators and explicitly configured bypass actors can bypass GitHub protection. This optional workflow is not a security boundary against repository administrators.
 
 Use a disposable GitOps repository and cluster for a deployment acceptance test before enabling production scopes: create a proposal, verify no pre-merge rollout, approve through each interface, merge, verify active configuration reconciliation and Argo health, then test a restart/missed webhook and a concurrent Kargo promotion. The automated tests use a GitHub HTTP fixture, an Argo CLI adapter fixture, Kubernetes fake clients and real temporary Git repositories; they do not substitute for the installation-specific acceptance test.
+
+Full-values requests carry a versioned replacement mode in their reconciliation marker. Existing patch-based requests remain readable and retain their merge semantics. Full-values merge reconciliation replaces only the selected override document, preserving other components/environments. Publisher checks compare the reviewed paths against the normal current rendering, including deleted paths.

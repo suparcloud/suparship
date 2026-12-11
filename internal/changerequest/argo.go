@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -167,6 +168,9 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 }
 func (a *Argo) manifests(ctx context.Context, s Scope, positions []int, sha string) ([]map[string]any, error) {
 	args := append([]string{"app", "manifests", s.ArgoApplication}, revisionArgs(positions, sha)...)
+	return a.readManifests(ctx, args)
+}
+func (a *Argo) readManifests(ctx context.Context, args []string) ([]map[string]any, error) {
 	b, code, e := a.run(ctx, args...)
 	if e != nil || code != 0 {
 		return nil, fmt.Errorf("Argo manifest generation failed")
@@ -193,86 +197,111 @@ func manifestID(m map[string]any) string {
 	return fmt.Sprintf("%v/%v/%v/%v", m["apiVersion"], m["kind"], meta["namespace"], meta["name"])
 }
 
-// tuning removes only supported workload tuning fields. Everything else must
-// remain identical across desired revisions, including Secrets and ConfigMaps.
-func tuning(m map[string]any) map[string]any {
-	result := map[string]any{}
-	spec := obj(m["spec"])
+// Redact structured manifests before formatting them. Raw CLI diff text is
+// never used for full-values proposals: its context can contain credentials.
+func redactManifest(manifest map[string]any) map[string]any {
+	m := Clone(manifest)
 	kind, _ := m["kind"].(string)
-	switch kind {
-	case "Deployment", "StatefulSet", "ReplicaSet":
-		result["replicas"] = spec["replicas"]
-		delete(spec, "replicas")
-	case "DaemonSet", "Job":
-	default:
-		return result
+	if kind == "Secret" {
+		for _, key := range []string{"data", "stringData"} {
+			if _, ok := m[key]; ok {
+				m[key] = "[redacted]"
+			}
+		}
 	}
-	pod := obj(obj(spec["template"])["spec"])
-	containers, _ := pod["containers"].([]any)
-	for _, c := range containers {
-		container := obj(c)
-		name, _ := container["name"].(string)
-		resources := obj(container["resources"])
-		selected := map[string]any{}
-		for _, kind := range []string{"requests", "limits"} {
-			quantities := obj(resources[kind])
-			values := map[string]any{}
-			for _, key := range []string{"cpu", "memory"} {
-				if v, ok := quantities[key]; ok {
-					values[key] = v
-					delete(quantities, key)
+	if kind == "ConfigMap" {
+		for _, key := range []string{"data", "binaryData"} {
+			if _, ok := m[key]; ok {
+				m[key] = "[redacted]"
+			}
+		}
+	}
+	delete(m, "status")
+	meta := obj(m["metadata"])
+	for _, key := range []string{"managedFields", "resourceVersion", "uid", "creationTimestamp", "generation"} {
+		delete(meta, key)
+	}
+	var walk func(any)
+	walk = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			for key, child := range v {
+				lower := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+				if strings.Contains(lower, "password") || strings.Contains(lower, "token") || strings.Contains(lower, "credential") || strings.Contains(lower, "privatekey") || strings.Contains(lower, "authorization") || strings.Contains(lower, "secret") || strings.Contains(lower, "lastappliedconfiguration") {
+					v[key] = "[redacted]"
+					continue
 				}
+				// Literal env entries can contain credentials even under innocent names.
+				if key == "env" {
+					if entries, ok := child.([]any); ok {
+						for _, entry := range entries {
+							item := obj(entry)
+							if _, ok := item["value"]; ok {
+								item["value"] = "[redacted]"
+							}
+						}
+					}
+				}
+				walk(child)
 			}
-			if len(values) > 0 {
-				selected[kind] = values
+		case []any:
+			for _, child := range v {
+				walk(child)
 			}
-			if len(quantities) == 0 {
-				delete(resources, kind)
-			}
-		}
-		if len(selected) > 0 {
-			result[name] = selected
-		}
-		if len(resources) == 0 {
-			delete(container, "resources")
 		}
 	}
-	return result
+	walk(m)
+	return m
 }
 func desiredDiff(base, proposed []map[string]any) (string, error) {
-	old := map[string]map[string]any{}
-	for _, m := range base {
-		id := manifestID(m)
-		if old[id] != nil {
-			return "", fmt.Errorf("duplicate rendered resource")
+	old, next := map[string]map[string]any{}, map[string]map[string]any{}
+	ids := map[string]bool{}
+	for i, items := range [][]map[string]any{base, proposed} {
+		target := old
+		if i == 1 {
+			target = next
 		}
-		old[id] = m
+		for _, m := range items {
+			id := manifestID(m)
+			if target[id] != nil {
+				return "", fmt.Errorf("duplicate rendered resource")
+			}
+			target[id] = m
+			ids[id] = true
+		}
 	}
-	if len(old) != len(proposed) {
-		return "", fmt.Errorf("review changes resource membership; unsupported")
+	names := make([]string, 0, len(ids))
+	for id := range ids {
+		names = append(names, id)
 	}
+	sort.Strings(names)
 	var out strings.Builder
-	seen := map[string]bool{}
-	for _, m := range proposed {
-		id := manifestID(m)
-		before, ok := old[id]
-		if !ok || seen[id] {
-			return "", fmt.Errorf("review changes resource identity")
+	for _, id := range names {
+		b, bok := old[id]
+		p, pok := next[id]
+		if bok && pok && Digest(b) == Digest(p) {
+			continue
 		}
-		seen[id] = true
-		b, p := Clone(before), Clone(m)
-		bt, pt := tuning(b), tuning(p)
-		if Digest(b) != Digest(p) {
-			return "", fmt.Errorf("rendered change exceeds replicas/resources scope")
+		action := "Modified"
+		if !bok {
+			action = "Added"
 		}
-		if Digest(bt) != Digest(pt) {
-			bb, _ := json.MarshalIndent(bt, "", "  ")
-			pp, _ := json.MarshalIndent(pt, "", "  ")
-			fmt.Fprintf(&out, "%s\nBefore:\n%s\nProposed:\n%s\n\n", id, bb, pp)
+		if !pok {
+			action = "Removed"
 		}
+		var before, after any
+		if bok {
+			before = redactManifest(b)
+		}
+		if pok {
+			after = redactManifest(p)
+		}
+		bb, _ := json.MarshalIndent(before, "", "  ")
+		pp, _ := json.MarshalIndent(after, "", "  ")
+		fmt.Fprintf(&out, "%s %s\nBefore:\n%s\nProposed:\n%s\n\n", action, id, bb, pp)
 	}
 	if out.Len() == 0 {
-		return "", fmt.Errorf("proposal has no rendered deployment effect; verify chart tuning keys")
+		return "No rendered differences.", nil
 	}
 	return out.String(), nil
 }
@@ -355,6 +384,16 @@ func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
 		return "", "", fmt.Errorf("Argo live diff failed")
 	}
 	live := redactDiff(b)
+	if r.ValuesMode && code == 1 {
+		current, err := a.readManifests(ctx, []string{"app", "manifests", r.Scope.ArgoApplication, "--source", "live"})
+		if err != nil {
+			return "", "", err
+		}
+		live, err = desiredDiff(current, proposed)
+		if err != nil {
+			return "", "", err
+		}
+	}
 	if code == 0 {
 		live = "No live differences."
 	}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../lib/api";
-import { reviewBase, reviewPatch, type ReviewAvailability } from "../lib/changeReviews";
+import { reviewBase, reviewValues, type ReviewAvailability } from "../lib/changeReviews";
 import type { ComponentDraftEntry } from "./ComponentDraftWorkspace";
 
 export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, onRequested }: {
@@ -19,10 +19,10 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, onReq
   const component = draft?.appLevel ? "" : draft?.component ?? "";
   const base = reviewBase(project, app, environment);
   const link = `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}?tab=reviews&environment=${encodeURIComponent(environment)}`;
-  let patch: Record<string, unknown> = {};
+  let values: Record<string, unknown> = {};
   let unsupported = !draft || !change ? "Peer review supports one component and one environment at a time. Keep editing to narrow this draft, or save all changes directly." : "";
   if (!unsupported && change) {
-    try { if (change.error) throw new Error("Fix invalid values before requesting review."); patch = reviewPatch(change.before, change.after); }
+    try { if (change.error) throw new Error("Fix invalid values before requesting review."); values = reviewValues(change.before, change.after); }
     catch (e) { unsupported = (e as Error).message; }
   }
   useEffect(() => {
@@ -48,7 +48,7 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, onReq
     if (!change || unsupported || reason || !availability) return;
     setBusy(true); setError("");
     try {
-      await api.post(base, { title: title.trim(), patch, valuesBefore: change.before, component });
+      await api.post(base, { title: title.trim(), values, valuesBefore: change.before, component });
       onRequested(environment);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not create review. Your draft is retained."); }
     finally { setBusy(false); }

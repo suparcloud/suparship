@@ -46,7 +46,7 @@ func (h *changeRequestHandler) scope(w http.ResponseWriter, r *http.Request) (ch
 	return s, ok
 }
 func reviewDecode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if dec.Decode(v) != nil {
@@ -126,10 +126,11 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title        string              `json:"title"`
-		Patch        changerequest.Patch `json:"patch"`
-		ValuesBefore *map[string]any     `json:"valuesBefore"`
-		Component    *string             `json:"component"`
+		Title        string               `json:"title"`
+		Patch        changerequest.Patch  `json:"patch"`
+		Values       *changerequest.Patch `json:"values"`
+		ValuesBefore *map[string]any      `json:"valuesBefore"`
+		Component    *string              `json:"component"`
 	}
 	if !reviewDecode(w, r, &body) {
 		return
@@ -137,11 +138,18 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 	h.locked(w, r, func(ctx context.Context) error {
 		var cr *changerequest.Request
 		var e error
-		if body.ValuesBefore != nil || body.Component != nil {
+		if body.ValuesBefore != nil || body.Component != nil || body.Values != nil {
 			if body.ValuesBefore == nil || body.Component == nil || *body.Component != scope.Component {
 				return fmt.Errorf("draft component does not match the configured review scope")
 			}
-			cr, e = h.service.CreateFromValues(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch, *body.ValuesBefore)
+			if body.Values != nil {
+				if body.Patch != nil {
+					return fmt.Errorf("supply values or patch, not both")
+				}
+				cr, e = h.service.CreateValues(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, *body.Values, *body.ValuesBefore)
+			} else {
+				cr, e = h.service.CreateFromValues(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch, *body.ValuesBefore)
+			}
 		} else {
 			cr, e = h.service.Create(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch)
 		}
@@ -310,9 +318,10 @@ func (h *changeRequestHandler) edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Head  string              `json:"head"`
-		Title string              `json:"title"`
-		Patch changerequest.Patch `json:"patch"`
+		Head   string               `json:"head"`
+		Title  string               `json:"title"`
+		Patch  changerequest.Patch  `json:"patch"`
+		Values *changerequest.Patch `json:"values"`
 	}
 	if !reviewDecode(w, r, &body) {
 		return
@@ -322,7 +331,16 @@ func (h *changeRequestHandler) edit(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return nil
 		}
-		if err := h.service.Edit(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Title, body.Patch); err != nil {
+		var err error
+		if body.Values != nil {
+			if body.Patch != nil {
+				return fmt.Errorf("supply values or patch, not both")
+			}
+			err = h.service.EditValues(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Title, *body.Values)
+		} else {
+			err = h.service.Edit(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Title, body.Patch)
+		}
+		if err != nil {
 			return err
 		}
 		writeJSON(w, 202, cr)
