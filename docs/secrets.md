@@ -766,7 +766,11 @@ success-notification setting; a delivered failure always gets a recovery notice.
 If reconciliation cannot be confirmed within the app's alert-delay override (or
 org default), the alert includes the app link, workload diagnostics, and checks
 for ArgoCD sync, ExternalSecret refresh, and workload reload/restart configuration.
-Tracking and delivery retries survive server restarts. No configuration keys or
+Suspended or disabled environments are excluded; suspending a tracked environment
+cancels its queued follow-up alerts. Rollout observations continue during the
+30-second notification coalescing window. GitHub preview status and independent
+code-deployment monitoring remain active. Tracking and delivery retries survive
+server restarts. No configuration keys or
 values are included in the saved tracking records or request notices.
 
 This tracks app-scoped API writes; shared org/project configuration changes and

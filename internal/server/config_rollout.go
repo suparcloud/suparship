@@ -17,9 +17,10 @@ import (
 
 // Configuration rollouts have their own identity: a secret refresh or ConfigMap
 // change can replace pods without creating a new Kargo freight or image tag.
-// No configuration names or values are persisted in the notification outbox.
+// Tracking metadata contains no configuration keys or values.
 type configRollout struct {
 	ID, Project, App, Environment, URL string
+	Release                            string
 	RequestedAt, ChangedAt             time.Time
 	ProgressObserved                   bool
 	Alerted                            bool
@@ -29,12 +30,40 @@ func configRolloutKey(project, app, env string) string {
 	return project + "/" + app + "/configuration/" + env
 }
 
+func isConfigurationKey(key string) bool {
+	parts := strings.SplitN(key, "/", 4)
+	return len(parts) == 4 && parts[2] == "configuration"
+}
+
+func configurationRolloutEnabled(app *domain.App, env string) bool {
+	override := app.Spec.EnvironmentDefaults[env]
+	return (override.Deploy == nil || *override.Deploy) && (override.Suspend == nil || !*override.Suspend)
+}
+
+// Keep an in-flight send leased, but discard queued successors when its rollout
+// is removed or suspended so they cannot be delivered after cancellation.
+func clearConfigurationRollout(state *cdOutbox, key string, now time.Time) {
+	delete(state.Configuration, key)
+	delete(state.Observed, key)
+	pending, exists := state.Pending[key]
+	if !exists {
+		return
+	}
+	if !pending.LeaseUntil.After(now) {
+		delete(state.Pending, key)
+	} else {
+		pending.Successor = nil
+		state.Pending[key] = pending
+	}
+}
+
 // configurationChanged is called only after a successful app-scoped write.
 // A request means reconciliation is expected, not that pods have already rolled.
 func (ah *appHandler) configurationChanged(r *http.Request, matches func(*domain.AppEnvironment) bool) {
 	if ah.kubeClient == nil || ah.orgProvider == nil {
 		return
 	}
+	now := time.Now()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	org, err := ah.orgProvider.GetOrg(ctx)
@@ -58,14 +87,13 @@ func (ah *appHandler) configurationChanged(r *http.Request, matches func(*domain
 		scheme = "https"
 	}
 	link := scheme + "://" + r.Host + "/projects/" + url.PathEscape(project) + "/apps/" + url.PathEscape(name)
-	now := time.Now()
 	err = mutateCDOutbox(ctx, ah.kubeClient, func(state *cdOutbox) bool {
 		changed := false
 		for _, env := range envs {
 			if !matches(env) {
 				continue
 			}
-			if override, ok := app.Spec.EnvironmentDefaults[env.EnvName]; ok && override.Deploy != nil && !*override.Deploy {
+			if !configurationRolloutEnabled(app, env.EnvName) {
 				continue
 			}
 			key := configRolloutKey(project, name, env.EnvName)
@@ -83,7 +111,18 @@ func (ah *appHandler) configurationChanged(r *http.Request, matches func(*domain
 			if !exists && len(state.Configuration) >= cdOutboxLimit {
 				continue
 			}
-			rollout := configRollout{ID: string(uuid.NewUUID()), Project: project, App: name, Environment: env.EnvName, URL: link, RequestedAt: now, ChangedAt: now}
+			release := ""
+			if env.Release != nil {
+				release = env.Release.Tag
+			}
+			if release == "" {
+				event := cdNotification{Environment: env.EnvName, PullRequest: env.PullRequest}
+				if env.EnvType == domain.AppEnvPreview {
+					event.Kind = "preview-status"
+				}
+				release = state.Observed[notificationKey(app, event)].Release
+			}
+			rollout := configRollout{Release: release, ID: string(uuid.NewUUID()), Project: project, App: name, Environment: env.EnvName, URL: link, RequestedAt: now, ChangedAt: now}
 			event := cdNotification{Kind: "configuration-requested", Environment: env.EnvName, URLs: []string{link}, Message: "Variables/secrets updated; waiting for configuration reconciliation and workload rollout. ArgoCD or External Secrets may still be syncing."}
 			if !queueCD(state, key, app, event) {
 				continue
@@ -141,14 +180,14 @@ func (ah *appHandler) appSecretsChanged(r *http.Request, scope secrets.Scope) {
 
 // observeConfigurationRollouts also covers stable Kargo environments, which the
 // normal runtime notifier skips. Healthy old pods alone never complete a save.
-func (ah *appHandler) observeConfigurationRollouts(ctx context.Context, org *rbac.Org) map[string]bool {
-	active := map[string]bool{}
+func (ah *appHandler) observeConfigurationRollouts(ctx context.Context, org *rbac.Org) map[string]configRollout {
+	active := map[string]configRollout{}
 	state, err := loadCDOutbox(ctx, ah.kubeClient)
 	if err != nil {
 		return active
 	}
 	for key, rollout := range state.Configuration {
-		active[notificationKey(&domain.App{ProjectName: rollout.Project, Name: rollout.App}, cdNotification{Environment: rollout.Environment})] = true
+		active[key] = rollout
 		app, err := ah.appStore.GetApp(ctx, rollout.Project, rollout.App)
 		if err != nil {
 			continue
@@ -165,17 +204,12 @@ func (ah *appHandler) observeConfigurationRollouts(ctx context.Context, org *rba
 				break
 			}
 		}
-		override := app.Spec.EnvironmentDefaults[rollout.Environment]
-		if env == nil || (override.Deploy != nil && !*override.Deploy) {
+		if env == nil || !configurationRolloutEnabled(app, rollout.Environment) {
 			_ = mutateCDOutbox(ctx, ah.kubeClient, func(latest *cdOutbox) bool {
 				if latest.Configuration[key].ID != rollout.ID {
 					return false
 				}
-				delete(latest.Configuration, key)
-				delete(latest.Observed, key)
-				if !latest.Pending[key].LeaseUntil.After(time.Now()) {
-					delete(latest.Pending, key)
-				}
+				clearConfigurationRollout(latest, key, time.Now())
 				return true
 			})
 			continue
@@ -198,12 +232,14 @@ func (ah *appHandler) observeConfigurationRollouts(ctx context.Context, org *rba
 
 func applyConfigurationObservation(state *cdOutbox, key string, rollout configRollout, app *domain.App, env *domain.AppEnvironment, success bool, delay time.Duration, now time.Time) bool {
 	previous := rollout
-	// Allow the separate writes in a mixed batch to settle before observing it.
-	if now.Sub(rollout.ChangedAt) < 30*time.Second {
-		return false
-	}
 	if env.Status.Phase == domain.StatusProgressing {
 		rollout.ProgressObserved = true
+	}
+	// Coalesce notifications, not observations: a fast rollout may finish
+	// within this window and never provide another progress sample.
+	if now.Sub(rollout.ChangedAt) < 30*time.Second {
+		state.Configuration[key] = rollout
+		return previous != rollout
 	}
 	deployed, _ := time.Parse(time.RFC3339, env.Status.LastDeployed)
 	healthy := env.Status.Phase == domain.StatusHealthy && (rollout.ProgressObserved || deployed.After(rollout.ChangedAt))
@@ -215,7 +251,7 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 	event.URLs = []string{rollout.URL}
 	if healthy {
 		pending := state.Pending[key]
-		if pending.Event.Kind == "failure" && pending.LeaseUntil.After(now) {
+		if pendingFailure(pending) && pending.LeaseUntil.After(now) {
 			return false
 		}
 		notified := state.Observed[key].FailureNotified

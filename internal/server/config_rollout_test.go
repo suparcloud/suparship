@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
 	"github.com/suparcloud/suparship/internal/runtime"
 	"github.com/suparcloud/suparship/internal/secrets"
@@ -127,7 +129,7 @@ func TestConfigurationSaveHookIgnoresNoopAndRejectedWrite(t *testing.T) {
 	store.addApp(&domain.App{ProjectName: "demo", Name: "api"})
 	calls := 0
 	handler := &envConfigHandler{appStore: store, onAppConfigurationChanged: func(*http.Request) { calls++ }}
-	for _, body := range []string{`{"vars":{"LOG_LEVEL":"debug"}}`, `{"vars":{"LOG_LEVEL":"debug"}}`, `{"vars":{"bad-key":"x"}}`} {
+	for _, body := range []string{`{}`, `{"vars":{}}`, `{"vars":{"LOG_LEVEL":"debug"}}`, `{"vars":{"LOG_LEVEL":"debug"}}`, `{"vars":{"bad-key":"x"}}`} {
 		req := httptest.NewRequest("PUT", "/envconfig", strings.NewReader(body))
 		req.SetPathValue("project", "demo")
 		req.SetPathValue("app", "api")
@@ -180,5 +182,170 @@ func TestConfigurationObserverReadsStableKargoWorkloads(t *testing.T) {
 	}
 	if len(result.Configuration) != 0 || result.Pending[key].Event.Kind != "success" {
 		t.Fatalf("stable config rollout was not observed: %+v", result)
+	}
+}
+
+func TestConfigurationRetainsProgressDuringCoalescing(t *testing.T) {
+	state, key, rollout, app, env, now := configFixture()
+	env.Status.Phase = domain.StatusProgressing
+	applyConfigurationObservation(state, key, rollout, app, env, true, time.Minute, now.Add(5*time.Second))
+	if !state.Configuration[key].ProgressObserved {
+		t.Fatal("early progress was discarded")
+	}
+	if len(state.Pending) != 0 {
+		t.Fatal("notices should still coalesce")
+	}
+	env.Status.Phase = domain.StatusHealthy
+	applyConfigurationObservation(state, key, state.Configuration[key], app, env, true, time.Minute, now.Add(31*time.Second))
+	if len(state.Configuration) != 0 || state.Pending[key].Event.Kind != "success" {
+		t.Fatal("fast rollout was not completed")
+	}
+}
+
+func TestConfigurationRecoveryDoesNotLeaveFailureSuccessor(t *testing.T) {
+	state, key, rollout, app, env, now := configFixture()
+	env.Status.LastDeployed = now.Add(time.Minute).Format(time.RFC3339)
+	state.Pending[key] = cdOutboxEntry{
+		Event: cdNotification{Kind: "configuration-requested"}, LeaseUntil: now.Add(3 * time.Minute),
+		Successor: &cdOutboxEntry{Event: cdNotification{Kind: "failure"}},
+	}
+	applyConfigurationObservation(state, key, rollout, app, env, false, time.Minute, now.Add(2*time.Minute))
+	if len(state.Configuration) == 0 {
+		t.Fatal("lost tracking before queued failure could be cancelled")
+	}
+	// Once the lease ends, an undelivered failure must be removed, not sent late.
+	applyConfigurationObservation(state, key, state.Configuration[key], app, env, false, time.Minute, now.Add(4*time.Minute))
+	if len(state.Pending) != 0 || len(state.Configuration) != 0 {
+		t.Fatal("stale failure remained after recovery")
+	}
+}
+
+func TestConfigurationTrackingPreservesPreviewComments(t *testing.T) {
+	state, key, rollout, app, env, now := configFixture()
+	env.EnvType = domain.AppEnvPreview
+	env.PullRequest = 42
+	env.EnvName = "pr-42"
+	env.ProjectName = app.ProjectName
+	env.AppName = app.Name
+	env.Namespace = "demo-preview"
+	env.Release = &domain.AppReleaseRef{Tag: "v1"}
+	delete(state.Configuration, key)
+	rollout.Environment = env.EnvName
+	rollout.Release = "v1"
+	state.Configuration[configRolloutKey(app.ProjectName, app.Name, env.EnvName)] = rollout
+	store := newMemAppStore()
+	store.addApp(app)
+	store.addEnv(env)
+	projects := newMemProjectStore()
+	_ = projects.Save(context.Background(), &project.Project{Metadata: project.ProjectMeta{Name: app.ProjectName}})
+	client := kubefake.NewSimpleClientset()
+	if err := mutateCDOutbox(context.Background(), client, func(dst *cdOutbox) bool { *dst = *state; return true }); err != nil {
+		t.Fatal(err)
+	}
+	org := &rbac.Org{Integrations: rbac.OrgIntegrations{Slack: rbac.SlackIntegration{Enabled: true}, GitHub: rbac.GitHubIntegration{Enabled: true}}}
+	provider := &configurationRuntime{info: runtime.RuntimeInfo{Status: runtime.StatusHealthy, Replicas: 1, Available: 1, LastDeployed: now.Add(-time.Hour).Format(time.RFC3339)}}
+	ah := &appHandler{appStore: store, projectStore: projects, kubeClient: client, runtimeProvider: provider, orgProvider: &staticOrgProvider{org: org}}
+	ah.runCDNotificationsOnce(context.Background())
+	result, err := loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewKey := notificationKey(app, cdNotification{Environment: env.EnvName, PullRequest: 42})
+	if result.Pending[previewKey].Event.Kind != "preview-status" {
+		t.Fatal("configuration tracking blocked the GitHub preview update")
+	}
+}
+
+func TestConfigurationSuppressionKeepsNewReleaseAndRecovery(t *testing.T) {
+	for _, scenario := range []string{"same release", "new release", "recovery"} {
+		t.Run(scenario, func(t *testing.T) {
+			state, obs := observationFixture()
+			now := time.Now()
+			obs.configurationRollout = true
+			obs.terminal = false
+			obs.release = "v1"
+			obs.alertDelay = time.Minute
+			state.Observed[obs.key] = cdObservation{State: "old", Release: "v1", UnhealthySince: now.Add(-2 * time.Minute)}
+			switch scenario {
+			case "new release":
+				obs.release = "v2"
+				obs.terminal = true
+			case "recovery":
+				prev := state.Observed[obs.key]
+				prev.FailureNotified = true
+				state.Observed[obs.key] = prev
+				obs.failed = false
+				obs.healthy = true
+			}
+			applyCDObservationAt(state, obs, now)
+			event, queued := state.Pending[obs.key]
+			if scenario == "same release" && queued {
+				t.Fatal("duplicated configuration health alert")
+			}
+			if scenario == "new release" && event.Event.Kind != "failure" {
+				t.Fatal("lost code deployment failure")
+			}
+			if scenario == "recovery" && event.Event.Kind != "recovery" {
+				t.Fatal("lost recovery for delivered alert")
+			}
+		})
+	}
+}
+
+func TestConfigurationIgnoresSuspendedEnvironments(t *testing.T) {
+	state, key, rollout, app, env, _ := configFixture()
+	paused := true
+	app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{env.EnvName: {Suspend: &paused}}
+	env.ProjectName = app.ProjectName
+	env.AppName = app.Name
+	store := newMemAppStore()
+	store.addApp(app)
+	store.addEnv(env)
+	client := kubefake.NewSimpleClientset()
+	org := &rbac.Org{Integrations: rbac.OrgIntegrations{Slack: rbac.SlackIntegration{Enabled: true}}}
+	ah := &appHandler{appStore: store, kubeClient: client, orgProvider: &staticOrgProvider{org: org}}
+	req := httptest.NewRequest("PUT", "https://ship.example/envconfig", nil)
+	req.SetPathValue("project", app.ProjectName)
+	req.SetPathValue("app", app.Name)
+	ah.appVariablesChanged(req)
+	result, err := loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Configuration) != 0 || len(result.Pending) != 0 {
+		t.Fatal("suspended environment started tracking")
+	}
+	// A suspension during an existing rollout also cancels queued successors.
+	state.Pending[key] = cdOutboxEntry{ID: "request", Key: key, Lease: "worker", LeaseUntil: time.Now().Add(time.Minute), Successor: &cdOutboxEntry{Event: cdNotification{Kind: "failure"}}}
+	if err := mutateCDOutbox(context.Background(), client, func(dst *cdOutbox) bool { *dst = *state; return true }); err != nil {
+		t.Fatal(err)
+	}
+	ah.observeConfigurationRollouts(context.Background(), org)
+	result, err = loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Configuration) != 0 || result.Pending[key].Successor != nil {
+		t.Fatal("suspension left a queued failure")
+	}
+	// Delivery finishing after cancellation must not recreate orphan observations.
+	entry := result.Pending[key]
+	entry.Event.Kind = "failure"
+	entry.SlackAlertSent = true
+	ah.checkpointCDEntry(context.Background(), entry)
+	result, err = loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.Observed[key]; ok {
+		t.Fatalf("cancelled rollout %s regained delivery state", rollout.ID)
+	}
+	ah.finishCDEntry(context.Background(), entry, errors.New("delivery failed"))
+	result, err = loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.Pending[key]; ok {
+		t.Fatal("cancelled in-flight alert was scheduled for retry")
 	}
 }

@@ -38,8 +38,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
-	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/suparcloud/suparship/internal/domain"
@@ -148,6 +149,11 @@ func fromEnvConfigDTO(dto EnvConfigDTO) envconfig.EnvConfig {
 		cfg.SecretRefs = refs
 	}
 	return cfg
+}
+
+// Nil and empty collections serialize identically and must not start a rollout.
+func sameEnvConfig(a, b envconfig.EnvConfig) bool {
+	return maps.Equal(a.Vars, b.Vars) && slices.Equal(a.SecretRefs, b.SecretRefs)
 }
 
 func decodeEnvConfigDTO(r *http.Request) (EnvConfigDTO, bool) {
@@ -559,7 +565,7 @@ func (h *envConfigHandler) handlePutAppEnvConfig(w http.ResponseWriter, r *http.
 		return
 	}
 
-	changed := !reflect.DeepEqual(app.Spec.EnvConfig, cfg)
+	changed := !sameEnvConfig(app.Spec.EnvConfig, cfg)
 	app.Spec.EnvConfig = cfg
 	if err := h.appStore.SaveApp(r.Context(), projectName, app); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to save app"})
@@ -567,10 +573,10 @@ func (h *envConfigHandler) handlePutAppEnvConfig(w http.ResponseWriter, r *http.
 	}
 
 	if changed {
-		h.scheduleRepublish(projectName, appName)
 		if h.onAppConfigurationChanged != nil {
 			h.onAppConfigurationChanged(r)
 		}
+		h.scheduleRepublish(projectName, appName)
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
@@ -627,7 +633,7 @@ func (h *envConfigHandler) handlePutAppEnvEnvConfig(w http.ResponseWriter, r *ht
 		return
 	}
 
-	changed := !reflect.DeepEqual(appEnvConfig(app, envName), cfg)
+	changed := !sameEnvConfig(appEnvConfig(app, envName), cfg)
 	setAppEnvConfig(app, envName, cfg)
 
 	if err := h.appStore.SaveApp(r.Context(), projectName, app); err != nil {
@@ -636,10 +642,10 @@ func (h *envConfigHandler) handlePutAppEnvEnvConfig(w http.ResponseWriter, r *ht
 	}
 
 	if changed {
-		h.scheduleRepublish(projectName, appName)
 		if h.onAppConfigurationChanged != nil {
 			h.onAppConfigurationChanged(r)
 		}
+		h.scheduleRepublish(projectName, appName)
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
@@ -691,7 +697,7 @@ func (h *envConfigHandler) handlePutAppPreviewEnvConfig(w http.ResponseWriter, r
 		app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
 	}
 	ov := app.Spec.EnvironmentDefaults[envName]
-	changed := !reflect.DeepEqual(ov.PreviewEnvConfig, cfg)
+	changed := !sameEnvConfig(ov.PreviewEnvConfig, cfg)
 	ov.PreviewEnvConfig = cfg
 	app.Spec.EnvironmentDefaults[envName] = ov
 
@@ -701,10 +707,10 @@ func (h *envConfigHandler) handlePutAppPreviewEnvConfig(w http.ResponseWriter, r
 	}
 
 	if changed {
-		h.scheduleRepublish(projectName, appName)
 		if h.onAppConfigurationChanged != nil {
 			h.onAppConfigurationChanged(r)
 		}
+		h.scheduleRepublish(projectName, appName)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }

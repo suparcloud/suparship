@@ -182,6 +182,7 @@ type cdLiveObservation struct {
 	event                     cdNotification
 	failed, healthy, terminal bool
 	successEnabled            bool
+	configurationRollout      bool
 	alertDelay                time.Duration
 }
 
@@ -229,7 +230,10 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	}
 	event := observation.event
 	shouldQueue := false
-	if observation.failed && (observation.terminal || (!next.UnhealthySince.IsZero() && now.Sub(next.UnhealthySince) >= alertDelay)) {
+	// Configuration tracking owns Slack health messages for the same runtime
+	// release, but must not block preview comments or recovery of earlier alerts.
+	suppressSlack := observation.configurationRollout && !newRelease && !observation.terminal && !previous.FailureNotified
+	if !suppressSlack && observation.failed && (observation.terminal || (!next.UnhealthySince.IsZero() && now.Sub(next.UnhealthySince) >= alertDelay)) {
 		// A stable failure alerts once. Retry is owned by its persisted outbox entry.
 		if !next.FailureQueued && !previous.FailureNotified && !pendingFailure(state.Pending[observation.key]) {
 			event.Kind = "failure"
@@ -245,7 +249,7 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true
 		next.FailureNotified = false
-	} else if exists && previous.State != observation.state && observation.healthy && observation.successEnabled {
+	} else if exists && previous.State != observation.state && observation.healthy && observation.successEnabled && !suppressSlack {
 		event.Kind = "success"
 		shouldQueue = true
 	} else if (!exists || previous.State != observation.state) && event.PullRequest > 0 && !pendingFailure(state.Pending[observation.key]) {
@@ -316,10 +320,6 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 					complete[appPrefix+"stage/"] = true
 					for _, stage := range stages {
 						observation := stageCDObservation(app, stage)
-						if configurationActive[observation.key] && !observation.terminal {
-							seen[observation.key] = true
-							continue
-						}
 						seen[observation.key] = true
 						observations = append(observations, observation)
 					}
@@ -343,10 +343,8 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				env := *stored
 				ah.enrichEnvBounded(ctx, app.Name, &env)
 				observation := runtimeCDObservation(app, &env)
-				if configurationActive[notificationKey(app, cdNotification{Environment: env.EnvName})] {
-					seen[observation.key] = true
-					continue
-				}
+				rollout, active := configurationActive[configRolloutKey(app.ProjectName, app.Name, env.EnvName)]
+				observation.configurationRollout = active && rollout.Release == observation.release
 				seen[observation.key] = true
 				observations = append(observations, observation)
 			}
@@ -375,11 +373,7 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 		for key, rollout := range state.Configuration {
 			prefix := rollout.Project + "/" + rollout.App + "/"
 			if !knownProjects[rollout.Project] || (completeProjects[rollout.Project] && !presentApps[prefix]) {
-				delete(state.Configuration, key)
-				delete(state.Observed, key)
-				if !state.Pending[key].LeaseUntil.After(time.Now()) {
-					delete(state.Pending, key)
-				}
+				clearConfigurationRollout(state, key, time.Now())
 				changed = true
 			}
 		}
@@ -542,7 +536,8 @@ func (ah *appHandler) checkpointCDEntry(ctx context.Context, entry cdOutboxEntry
 		current.SlackDelivered = entry.SlackDelivered
 		current.GitHubDelivered = entry.GitHubDelivered
 		state.Pending[entry.Key] = current
-		if entry.Event.Kind == "failure" && entry.SlackAlertSent {
+		_, configTracked := state.Configuration[entry.Key]
+		if entry.Event.Kind == "failure" && entry.SlackAlertSent && (configTracked || !isConfigurationKey(entry.Key)) {
 			observation := state.Observed[entry.Key]
 			observation.FailureNotified = true
 			state.Observed[entry.Key] = observation
@@ -561,7 +556,11 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 			state.Pending[entry.Key] = *current.Successor
 			return true
 		}
-		if entry.SlackDelivered && entry.GitHubDelivered {
+		// Cancellation cannot unsend a leased request, but it must stop its retries.
+		// Completion/recovery entries deliberately outlive the tracking record.
+		_, tracked := state.Configuration[entry.Key]
+		cancelled := isConfigurationKey(entry.Key) && !tracked && (entry.Event.Kind == "failure" || entry.Event.Kind == "configuration-requested")
+		if cancelled || (entry.SlackDelivered && entry.GitHubDelivered) {
 			delete(state.Pending, entry.Key)
 			return true
 		}
