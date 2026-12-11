@@ -678,8 +678,9 @@ function EnvPipelineBar({
             <span className="font-medium">GitOps repo differs from suparship's state</span>
             <span className="text-amber-800">
               — {drift.files.length} file{drift.files.length === 1 ? "" : "s"} would change on the next
-              publish. The repo was edited or reverted directly; re-publish to
-              restore suparship's state, or change the app here to match the repo.
+              publish. Recent changes may still be syncing, or the repo may have
+              changed separately. If this persists, use Sync to Git to publish
+              suparship's saved configuration.
             </span>
             <button
               type="button"
@@ -954,8 +955,7 @@ export function AppDetail() {
   type SyncState = "idle" | "syncing" | "success" | "error";
   const [syncState, setSyncState] = useState<SyncState>("idle");
   // GitOps drift: what a publish from the store would change in the repo.
-  // Someone editing or reverting the repo directly shows up here; the fix is
-  // a re-publish (or a suparship-side change that matches the repo).
+  // This can also catch saved config while its asynchronous publish is pending.
   const [drift, setDrift] = useState<AppGitopsDrift | null>(null);
   const [driftChecking, setDriftChecking] = useState(false);
   const checkDrift = useCallback(
@@ -976,6 +976,13 @@ export function AppDetail() {
   useEffect(() => {
     void checkDrift(false);
   }, [checkDrift]);
+  useEffect(() => {
+    if (!drift?.drifted || driftChecking) return;
+    // Re-check a visible mismatch after the server cache window. Async variable
+    // publishes can finish after the initial check without another page load.
+    const timer = window.setTimeout(() => void checkDrift(true), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [drift, driftChecking, checkDrift]);
   const [syncError, setSyncError] = useState<string | null>(null);
 
   // Delete app
