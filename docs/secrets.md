@@ -728,3 +728,31 @@ generated CRs in Git); the runtime is plain ESO + sealed-secrets + ArgoCD.
 - Vault-side cleanup on registration removal — items remain in 1Password for the
   admin to clean up.
 - Automated Connect token issuance (blocked by 1Password SA token limitations).
+
+### Add multiple app variables or secrets
+
+In an app's **Variables & secrets** tab, select the environment scope and choose
+**Bulk add**. Paste a `.env` block, choose **Variables** or **Secrets** for the
+batch, and select **Review batch**. The review lists each key as an addition or
+replacement. Secret values are masked in review and existing secrets are never
+revealed. Select **Save** to submit all entries of the chosen type together.
+
+```dotenv
+API_URL=https://example.com
+LOG_LEVEL=info
+EMPTY_VALUE=
+```
+
+Comments, `export KEY=value`, quoted values, and quoted multiline values are
+supported. Double quotes support escaped newlines, carriage returns, tabs, quotes,
+and backslashes. Values are literal: shell commands and `${NAME}` references are
+not evaluated. Inline comments on unquoted values must follow whitespace; URL
+fragments remain part of the value. Duplicate or invalid keys block the batch.
+Each batch accepts up to 500 keys and 1 million characters.
+
+Keys omitted from the batch remain unchanged. A key already stored as the other
+type must be resolved separately before import. Variables and secrets are saved
+in separate batches. Closing the bulk drawer or switching away discards its
+draft. If configuration changes during editing, refresh and review it again
+before saving. Existing secret values are not read for comparison; replacing a
+secret intentionally writes the supplied value through the existing secret API.

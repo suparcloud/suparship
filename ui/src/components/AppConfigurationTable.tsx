@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { EditorVisibility } from "./EditorVisibility";
 import { ComponentDrawer } from "./ComponentDrawer";
+import { BulkConfigurationEditor } from "./BulkConfigurationEditor";
 import { SecretValue } from "./SecretValue";
 import type { EnvConfig } from "../lib/envconfig";
 import type { SecretKeysResponse } from "../lib/secrets";
@@ -29,6 +30,7 @@ export function AppConfigurationTable(props: Props) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState(false);
+  const [bulk, setBulk] = useState(false);
   async function load() {
     setLoading(true); setError("");
     try {
@@ -40,6 +42,7 @@ export function AppConfigurationTable(props: Props) {
   useEffect(() => { void load(); }, []);
   // Do not leave secret replacement text mounted in an inactive page.
   useEffect(() => { if (!visible && editing?.type === "secret") {setValue(""); setEditing(null); setReview(false);} }, [visible, editing?.type]);
+  useEffect(() => { if (!visible) setBulk(false); }, [visible]);
   const rows = [
     ...Object.entries(config.vars ?? {}).map(([key, value]) => ({key, value, type:"variable"})),
     ...secrets.keys.map(({key}) => ({key, value:"", type:"secret"})),
@@ -72,8 +75,9 @@ export function AppConfigurationTable(props: Props) {
       <select aria-label="Configuration type" value={type} onChange={e=>setType(e.target.value)}>
         <option value="all">All types</option><option value="variable">Variables</option><option value="secret">Secrets</option>
       </select>
-      <button onClick={()=>void load()} disabled={loading || busy || !!editing}>Refresh</button>
-      <button className="configuration-primary" onClick={()=>edit("", "variable", false)}>+ Add variable or secret</button>
+      <button onClick={()=>void load()} disabled={loading || busy || !!editing || bulk}>Refresh</button>
+      <button className="configuration-primary" disabled={loading || busy || bulk} onClick={()=>edit("", "variable", false)}>+ Add variable or secret</button>
+      <button disabled={loading || busy || !!editing || bulk} onClick={()=>setBulk(true)}>Bulk add</button>
     </div>
     {error && <p role="alert" className="p-4 text-sm text-red-700">{error}</p>}
     <div className="overflow-x-auto">
@@ -84,12 +88,15 @@ export function AppConfigurationTable(props: Props) {
           <td><span className={row.type === "secret" ? "configuration-type secret" : "configuration-type"}>{row.type}</span></td>
           <td>{row.type === "secret" ? visible && secrets.canReveal ? <SecretValue name={row.key} reveal={()=>props.reveal(row.key)}/> : "••••••••" : <span className="font-mono break-all">{row.value}</span>}</td>
           <td>{props.scope}<span className="block text-xs text-gray-400">App override</span></td>
-          <td><button aria-label={`Edit ${row.key}`} onClick={()=>edit(row.key,row.type,true,row.value)}>Edit</button></td>
+          <td><button aria-label={`Edit ${row.key}`} disabled={busy || bulk} onClick={()=>edit(row.key,row.type,true,row.value)}>Edit</button></td>
         </tr>)}</tbody>
       </table>
       {!rows.length && <p className="p-10 text-center text-sm text-gray-500">{loading ? "Loading configuration…" : query ? "No matching keys." : "No configuration in this scope. Add a variable or secret to get started."}</p>}
     </div>
     <div className="configuration-caption">{rows.length} keys · {props.scope} · Secret values are revealed only to project maintainers and above.</div>
+    <ComponentDrawer context="Configuration" title="Bulk add variables or secrets" description="Paste multiple keys, review additions and replacements, then save the batch. Closing discards the draft." open={bulk} onClose={()=>{if (!busy) setBulk(false);}}>
+      {bulk && <BulkConfigurationEditor {...props} config={config} secrets={secrets} onBusy={setBusy} onSaved={()=>{setBulk(false); void load();}} />}
+    </ComponentDrawer>
     <ComponentDrawer context="Configuration" description="Review the key and scope before publishing. Closing discards this edit." open={!!editing} title={review ? "Review configuration change" : editing?.existing ? `Edit ${editing.key}` : "Add variable or secret"} onClose={()=>{setEditing(null);setValue("");setReview(false);}}>
       {editing && <div className="configuration-form">
         <p className="mb-5 text-sm text-gray-500">Applies to {props.scope}. Saving publishes this configuration.</p>
