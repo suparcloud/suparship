@@ -213,10 +213,22 @@ status and a retry action.
 A separate 30-second reconciler observes Kargo stages and runtime health for
 previews and direct-delivery apps. Disabling automatic promotion does not disable
 notifications. Healthy initial stage observations establish a baseline; an
-existing failure still alerts. Health degradation or a stage issue must appear
-in two observations before alerting; terminal failed/errored phases alert
-immediately. Unknown or progressing states neither resolve a failure nor trigger
-a repeated failure alert. A recovery requires confirmed healthy state and a
+existing failure still alerts after a 10-minute reconciliation grace period.
+Health degradation, a stage issue, or an active release waiting for health must
+persist for 10 minutes before Slack escalation. Progressing workloads and active
+releases with unknown health are included, so a deployment cannot remain stuck
+silently. Idle stages waiting for their first build or approval do not start a
+rollout timer. Explicit terminal failed/errored promotion phases alert immediately.
+
+The timer starts when Suparship first observes the unhealthy rollout, survives
+server restarts, and resets on confirmed health or a newly observed release.
+Changing phase or issue text within the same rollout does not restart it. Slack
+stays quiet during normal reconciliation; GitHub preview comments describe the
+pending deployment. Escalations include elapsed time, stage/workload status,
+available issue details, and troubleshooting steps. Runtime diagnostics include
+suggested fixes when available. Details are bounded; the full diagnostic remains
+in Suparship. An unchanged problem alerts once. Unknown or progressing states do
+not resolve an earlier alert. A recovery requires confirmed healthy state and a
 previously acknowledged Slack failure message. Successful deployment updates are
 opt-in; publishing manifests and accepting a build callback never claim that a
 release is healthy.

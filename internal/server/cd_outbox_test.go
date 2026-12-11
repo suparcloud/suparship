@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,9 +45,9 @@ func TestCDObservationStabilizesAndRecoveryRequiresDelivery(t *testing.T) {
 	if len(state.Pending) != 0 {
 		t.Fatal("one degradation sample should not alert")
 	}
-	applyCDObservation(state, obs)
+	applyCDObservationAt(state, obs, state.Observed[obs.key].UnhealthySince.Add(cdDeploymentGracePeriod))
 	if len(state.Pending) != 1 {
-		t.Fatal("second degradation should alert")
+		t.Fatal("sustained degradation should alert after the grace period")
 	}
 	obs.failed = false
 	obs.healthy = false
@@ -232,5 +233,110 @@ func TestCDQuietSuccessDoesNotConsumeOutboxCapacity(t *testing.T) {
 	applyCDObservation(state, obs)
 	if state.Pending[obs.key].Event.Kind != "success" {
 		t.Fatal("opted-in success missing")
+	}
+}
+
+func TestCDObservationGracePeriodSurvivesRestartAndStatusChanges(t *testing.T) {
+	state, obs := observationFixture()
+	obs.terminal = false
+	obs.release = "release-1"
+	start := time.Now().UTC().Truncate(time.Second)
+	applyCDObservationAt(state, obs, start)
+	for _, elapsed := range []time.Duration{30 * time.Second, 5 * time.Minute, 10*time.Minute - time.Second} {
+		obs.state = fmt.Sprintf("Reconciling/%s", elapsed)
+		applyCDObservationAt(state, obs, start.Add(elapsed))
+		if len(state.Pending) != 0 {
+			t.Fatalf("alert before grace period: %s", elapsed)
+		}
+	}
+	client := kubefake.NewSimpleClientset()
+	if err := mutateCDOutbox(context.Background(), client, func(dst *cdOutbox) bool { *dst = *state; return true }); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyCDObservationAt(restored, obs, start.Add(10*time.Minute))
+	event := restored.Pending[obs.key]
+	if event.Event.Kind != "failure" || !strings.Contains(event.Event.Message, "10 minutes") {
+		t.Fatalf("missing timed escalation: %+v", event)
+	}
+	applyCDObservationAt(restored, obs, start.Add(20*time.Minute))
+	if restored.Pending[obs.key].ID != event.ID {
+		t.Fatal("repeated failure was queued")
+	}
+}
+
+func TestCDObservationHealthyAndNewReleaseResetGrace(t *testing.T) {
+	for _, reset := range []string{"healthy", "new release"} {
+		t.Run(reset, func(t *testing.T) {
+			state, obs := observationFixture()
+			obs.terminal = false
+			obs.release = "release-1"
+			start := time.Now().UTC()
+			applyCDObservationAt(state, obs, start)
+			if reset == "healthy" {
+				obs.failed, obs.healthy = false, true
+				applyCDObservationAt(state, obs, start.Add(8*time.Minute))
+				obs.failed, obs.healthy = true, false
+			} else {
+				obs.release = "release-2"
+			}
+			applyCDObservationAt(state, obs, start.Add(9*time.Minute))
+			applyCDObservationAt(state, obs, start.Add(10*time.Minute))
+			if len(state.Pending) != 0 {
+				t.Fatal("new rollout inherited expired grace period")
+			}
+			applyCDObservationAt(state, obs, start.Add(19*time.Minute))
+			if state.Pending[obs.key].Event.Kind != "failure" {
+				t.Fatal("new rollout never escalated")
+			}
+		})
+	}
+}
+
+func TestCDObservationLegacySamplesStartGracePeriod(t *testing.T) {
+	state, obs := observationFixture()
+	obs.terminal = false
+	state.Observed[obs.key] = cdObservation{State: obs.state, Failed: true}
+	applyCDObservationAt(state, obs, time.Now())
+	if len(state.Pending) != 0 || state.Observed[obs.key].UnhealthySince.IsZero() {
+		t.Fatal("legacy observation must start a fresh grace period")
+	}
+}
+
+func TestCDObservationNewReleaseDropsUnsentOldFailure(t *testing.T) {
+	state, obs := observationFixture()
+	obs.terminal = false
+	obs.release = "release-1"
+	start := time.Now()
+	applyCDObservationAt(state, obs, start)
+	applyCDObservationAt(state, obs, start.Add(10*time.Minute))
+	if len(state.Pending) != 1 {
+		t.Fatal("old release should have a queued alert")
+	}
+	obs.release = "release-2"
+	applyCDObservationAt(state, obs, start.Add(11*time.Minute))
+	if len(state.Pending) != 0 {
+		t.Fatal("retry for previous release escaped the new rollout grace period")
+	}
+}
+
+func TestCDObservationConsumedFailureDoesNotRequeue(t *testing.T) {
+	state, obs := observationFixture()
+	applyCDObservation(state, obs)
+	// GitHub-only delivery (or disabled Slack) does not set FailureNotified.
+	delete(state.Pending, obs.key)
+	applyCDObservation(state, obs)
+	if len(state.Pending) != 0 {
+		t.Fatal("consumed failure requeued without a new incident")
+	}
+	obs.healthy, obs.failed, obs.terminal = true, false, false
+	applyCDObservation(state, obs)
+	obs.healthy, obs.failed, obs.terminal = false, true, true
+	applyCDObservation(state, obs)
+	if state.Pending[obs.key].Event.Kind != "failure" {
+		t.Fatal("new incident after recovery must alert")
 	}
 }
