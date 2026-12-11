@@ -274,3 +274,33 @@ a lifecycle enqueue failure is logged and does not roll back the deployment.
 Provider response bodies, raw diagnostic messages, and credentials are never
 included in delivery errors or messages. Notifications complement monitoring and
 are not guaranteed paging or a complete deployment event archive.
+
+## Threaded Slack messages
+
+Slack notifications use a branded Block Kit card with the Suparship logo,
+status emojis, app/environment fields, plain-text diagnostics, and links. The
+logo is a publicly accessible, pinned copy of the repository's logo asset;
+image rejection falls back to the same card without the image. This does not
+change the installed bot's avatar or require `chat:write.customize`.
+
+Each deployment incident/release context or configuration rollout gets its own
+thread per app, environment, and configured channel. Follow-up transitions reply
+under the original message and refresh its opening summary with the latest
+status. Failures broadcast their reply to the channel; ordinary completion and
+recovery stay in the thread. When success notifications are disabled, a completed
+configuration rollout updates an existing summary silently, without creating a
+new message. Existing notification thresholds and channel overrides still apply.
+
+Parent timestamps and reply checkpoints are persisted with the outbox. If a
+summary update fails after its reply was posted, retry updates only the summary.
+Deleted parents are discarded and a fresh thread is created on retry. A channel
+change starts a new thread in the new destination; a partially delivered event
+finishes updating its original parent. Thread history is bounded to 512 entries
+and retained for up to 30 days of inactivity. Older/evicted contexts start fresh.
+The at-least-once delivery caveat above still applies to a crash between posting
+and persisting Slack's response.
+
+Messages use `chat.postMessage` for parents/replies and `chat.update` for the
+opening summary, both with the existing `chat:write` scope. See Slack's
+[thread and broadcast behavior](https://docs.slack.dev/reference/methods/chat.postMessage/)
+and [message update API](https://docs.slack.dev/reference/methods/chat.update/).

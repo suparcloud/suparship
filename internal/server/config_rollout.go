@@ -123,7 +123,7 @@ func (ah *appHandler) configurationChanged(r *http.Request, matches func(*domain
 				release = state.Observed[notificationKey(app, event)].Release
 			}
 			rollout := configRollout{Release: release, ID: string(uuid.NewUUID()), Project: project, App: name, Environment: env.EnvName, URL: link, RequestedAt: now, ChangedAt: now}
-			event := cdNotification{Kind: "configuration-requested", Environment: env.EnvName, URLs: []string{link}, Message: "Variables/secrets updated; waiting for configuration reconciliation and workload rollout. ArgoCD or External Secrets may still be syncing."}
+			event := cdNotification{ContextID: "configuration/" + rollout.ID, Kind: "configuration-requested", Environment: env.EnvName, URLs: []string{link}, Message: "Variables/secrets updated; waiting for configuration reconciliation and workload rollout. ArgoCD or External Secrets may still be syncing."}
 			if !queueCD(state, key, app, event) {
 				continue
 			}
@@ -247,6 +247,7 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 		delay = cdDeploymentGracePeriod
 	}
 	event := runtimeCDObservation(app, env).event
+	event.ContextID = "configuration/" + rollout.ID
 	event.PullRequest = 0 // Configuration notifications belong in Slack, not PR comments.
 	event.URLs = []string{rollout.URL}
 	if healthy {
@@ -255,7 +256,9 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 			return false
 		}
 		notified := state.Observed[key].FailureNotified
-		if success || notified {
+		quietSummary := !success && !notified && hasSlackThread(state, key, event.ContextID, now)
+		if success || notified || quietSummary {
+			event.SummaryOnly = quietSummary
 			event.Kind = "success"
 			if notified {
 				event.Kind = "recovery"
@@ -265,7 +268,7 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 				return false
 			}
 		}
-		if !success && !notified && !pending.LeaseUntil.After(now) {
+		if !success && !notified && !quietSummary && !pending.LeaseUntil.After(now) {
 			delete(state.Pending, key)
 		}
 		delete(state.Observed, key)
