@@ -17,12 +17,13 @@ import (
 )
 
 type GitHub struct {
-	Config  Config
-	Client  *http.Client
-	API     string
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	Config            Config
+	Client            *http.Client
+	API               string
+	mu                sync.Mutex
+	token             string
+	expires           time.Time
+	publisherVerified bool
 }
 
 func (g *GitHub) api() string {
@@ -60,6 +61,36 @@ func (g *GitHub) call(ctx context.Context, method, path, token string, in, out a
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if g.Config.UseExistingConnections {
+			if res.StatusCode == 401 {
+				return fmt.Errorf("existing GitOps GitHub credential is expired or invalid; update it in GitOps settings")
+			}
+			if res.StatusCode == 403 {
+				permission := "repository access"
+				if strings.Contains(path, "/statuses/") {
+					permission = "Commit statuses write"
+				} else if strings.Contains(path, "/issues/") {
+					permission = "Pull requests write for diff comments"
+				} else if strings.Contains(path, "/check-runs") {
+					permission = "Checks write (GitHub App token)"
+				} else if strings.Contains(path, "/protection") {
+					permission = "Administration read"
+				} else if strings.Contains(path, "/pulls") {
+					permission = "Pull requests read"
+					if method != "GET" {
+						permission = "Pull requests write"
+					}
+				} else if strings.Contains(path, "/git/") {
+					permission = "Contents read"
+					if method != "GET" {
+						permission = "Contents write"
+					}
+				} else if strings.Contains(path, "/collaborators/") {
+					permission = "repository collaborator permission read"
+				}
+				return fmt.Errorf("existing GitOps connection is denied %s; update only this permission in GitOps settings", permission)
+			}
+		}
 		return fmt.Errorf("GitHub %s returned %d", method, res.StatusCode)
 	}
 	if out == nil {
@@ -68,6 +99,27 @@ func (g *GitHub) call(ctx context.Context, method, path, token string, in, out a
 	return json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(out)
 }
 func (g *GitHub) Token(ctx context.Context) (string, error) {
+	if g.Config.UseExistingConnections {
+		if g.Config.GitHubToken == "" {
+			return "", fmt.Errorf("GitOps connection has no GitHub API token; update its credential in GitOps settings")
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.Config.StatusPublisher > 0 && !g.publisherVerified {
+			var actor struct {
+				ID int64 `json:"id"`
+			}
+			if e := g.call(ctx, "GET", "/user", g.Config.GitHubToken, nil, &actor); e != nil {
+				return "", e
+			}
+			if actor.ID != g.Config.StatusPublisher {
+				return "", fmt.Errorf("GitOps PAT owner changed; verify review connections again in organization settings")
+			}
+			g.publisherVerified = true
+		}
+		return g.Config.GitHubToken, nil
+	}
+
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if time.Now().Add(time.Minute).Before(g.expires) {
@@ -236,6 +288,9 @@ func (g *GitHub) Publish(ctx context.Context, r *Request, files map[string][]byt
 		} else {
 			var pr Pull
 			body := fmt.Sprintf("Review configuration for **%s/%s · %s**.\n\nRequested by %s.\n\n[Review in Suparship](%s/projects/%s/apps/%s?tab=reviews&environment=%s)\n\nRequest: `%s`. Peer approval and deployment diff checks are required. Merge follows the existing ArgoCD sync policy.", r.Scope.Project, r.Scope.App, r.Scope.Environment, r.Author.User, strings.TrimSuffix(g.Config.PublicURL, "/"), r.Scope.Project, r.Scope.App, r.Scope.Environment, r.ID)
+			if g.Config.PublicURL == "" {
+				body = fmt.Sprintf("Review configuration for **%s/%s · %s**.\n\nRequested by %s.\n\nRequest: `%s`. Peer approval and deployment diff checks are required. Merge follows the existing ArgoCD sync policy.", r.Scope.Project, r.Scope.App, r.Scope.Environment, r.Author.User, r.ID)
+			}
 			if e := g.Do(ctx, "POST", g.repo()+"/pulls", map[string]any{"title": r.Title, "body": body, "head": r.Branch, "base": g.Config.Branch, "draft": false}, &pr); e != nil {
 				return e
 			}
@@ -254,6 +309,9 @@ func (g *GitHub) Tree(ctx context.Context, sha string) (string, error) {
 	return c.Tree.SHA, e
 }
 func (g *GitHub) Check(ctx context.Context, r *Request, name, conclusion, summary string) error {
+	if g.Config.UseExistingConnections {
+		return g.status(ctx, r, name, conclusion, summary)
+	}
 	body := map[string]any{"name": "suparship/" + name, "status": "completed", "conclusion": conclusion, "output": map[string]string{"title": "Suparship " + name, "summary": summary}}
 	if previous := r.CheckRuns[name]; previous.ID != 0 && previous.Head == r.Head {
 		return g.Do(ctx, "PATCH", fmt.Sprintf("%s/check-runs/%d", g.repo(), previous.ID), body, nil)
@@ -330,7 +388,7 @@ func (g *GitHub) Protection(ctx context.Context) error {
 		} `json:"required_status_checks"`
 	}
 	if e := g.Do(ctx, "GET", g.repo()+"/branches/"+url.PathEscape(g.Config.Branch)+"/protection", nil, &p); e != nil {
-		return fmt.Errorf("cannot verify branch protection (GitHub App needs administration read): %w", e)
+		return fmt.Errorf("cannot verify branch protection (connection needs Administration read): %w", e)
 	}
 	if !p.Required.Strict {
 		return fmt.Errorf("review branch protection must require up-to-date branches")
@@ -338,11 +396,14 @@ func (g *GitHub) Protection(ctx context.Context) error {
 	for _, name := range []string{"validation", "deployment-diff", "approval"} {
 		found := false
 		for _, c := range p.Required.Checks {
-			if c.Context == "suparship/"+name && c.AppID == g.Config.AppID {
+			if c.Context == "suparship/"+name && ((!g.Config.UseExistingConnections && c.AppID == g.Config.AppID) || (g.Config.UseExistingConnections && c.AppID <= 0)) {
 				found = true
 			}
 		}
 		if !found {
+			if g.Config.UseExistingConnections {
+				return fmt.Errorf("GitOps branch must require suparship/%s with any source for PAT statuses; configure branch protection without changing GitOps credentials", name)
+			}
 			return fmt.Errorf("branch must require suparship/%s from the configured GitHub App", name)
 		}
 	}

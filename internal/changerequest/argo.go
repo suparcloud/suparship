@@ -37,18 +37,38 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	if a.Run != nil {
 		return a.Run(ctx, args)
 	}
-	token, e := Credential(a.Config.ArgoToken, a.Config.ArgoTokenFile)
-	if e != nil {
-		return nil, -1, fmt.Errorf("read Argo credential")
+	var cmd *exec.Cmd
+	if a.Config.UseExistingConnections {
+		dir, err := os.MkdirTemp("", "suparship-review-argo-")
+		if err != nil {
+			return nil, -1, fmt.Errorf("cannot prepare ArgoCD connection")
+		}
+		defer os.RemoveAll(dir)
+		filename, err := coreKubeconfig(a.Config.Kubernetes, dir)
+		if err != nil {
+			return nil, -1, fmt.Errorf("cannot reuse Kubernetes connection for ArgoCD")
+		}
+		cmd = exec.CommandContext(ctx, "argocd", append(args, "--core", "--config", path.Join(dir, "argocd-config"), "--prompts-enabled=false")...)
+		for _, env := range os.Environ() {
+			if !strings.HasPrefix(env, "ARGOCD_") && !strings.HasPrefix(env, "KUBECONFIG=") && !strings.HasPrefix(env, "KUBECTL_EXTERNAL_DIFF=") {
+				cmd.Env = append(cmd.Env, env)
+			}
+		}
+		cmd.Env = append(cmd.Env, "KUBECONFIG="+filename, "KUBECTL_EXTERNAL_DIFF="+argoExternalDiff)
+	} else {
+		token, err := Credential(a.Config.ArgoToken, a.Config.ArgoTokenFile)
+		if err != nil {
+			return nil, -1, fmt.Errorf("read Argo credential")
+		}
+		cmd = exec.CommandContext(ctx, "argocd", append(args, "--server", a.Config.ArgoServer, "--grpc-web", "--prompts-enabled=false")...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "ARGOCD_AUTH_TOKEN=" + strings.TrimSpace(string(token)), "KUBECONFIG=/dev/null", "KUBECTL_EXTERNAL_DIFF=" + argoExternalDiff}
 	}
-	// Use env for the credential, never a command-line argument or shell command.
-	cmd := exec.CommandContext(ctx, "argocd", append(args, "--server", a.Config.ArgoServer, "--grpc-web", "--prompts-enabled=false")...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "ARGOCD_AUTH_TOKEN=" + strings.TrimSpace(string(token)), "KUBECONFIG=/dev/null", "KUBECTL_EXTERNAL_DIFF=" + argoExternalDiff}
+
 	var out limitedBuffer
 	out.limit = 4 << 20
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
-	e = cmd.Run()
+	e := cmd.Run()
 	if e != nil {
 		if x, ok := e.(*exec.ExitError); ok {
 			return out.Bytes(), x.ExitCode(), nil

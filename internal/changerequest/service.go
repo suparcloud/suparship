@@ -262,7 +262,19 @@ func (s *Service) approval(ctx context.Context, r *Request) (bool, error) {
 
 // Refresh always derives PR state from GitHub, making duplicate, delayed and
 // missing webhooks harmless. The caller holds Store.Lock with a bounded context.
-func (s *Service) Refresh(ctx context.Context, r *Request) error {
+func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
+	// PAT statuses are append-only and limited per context/SHA. Preserve an
+	// unchanged successful status during polling; fail it on any validation error.
+	if s.Config.UseExistingConnections {
+		defer func() {
+			if refreshErr != nil && (r.State == "open" || r.State == "preparing") {
+				failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				_ = s.invalidate(failureCtx, r, "Review validation failed; refresh required.")
+			}
+		}()
+	}
+
 	if r.State == "closed" {
 		return nil
 	}
@@ -326,8 +338,10 @@ func (s *Service) Refresh(ctx context.Context, r *Request) error {
 		_ = s.invalidate(ctx, &actual, "PR head changed outside Suparship. Close this request and create a new proposal.")
 		return fmt.Errorf("PR head changed outside Suparship")
 	}
-	if e = s.invalidate(ctx, r, "Review checks are being refreshed."); e != nil {
-		return e
+	if !s.Config.UseExistingConnections {
+		if e = s.invalidate(ctx, r, "Review checks are being refreshed."); e != nil {
+			return e
+		}
 	}
 	app, e := s.Apps.GetApp(ctx, r.Scope.Project, r.Scope.App)
 	if e != nil {

@@ -58,6 +58,12 @@ func versionedClient() *fake.Clientset {
 }
 
 type ghFixture struct {
+	pat           bool
+	statuses      []map[string]any
+	statusPosts   int
+	comment       string
+	commentWrites int
+
 	base, head, tree string
 	pr               bool
 	merged           bool
@@ -79,10 +85,37 @@ func (f *ghFixture) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	switch {
+	case p == "/user":
+		reply(map[string]any{"id": 99, "login": "publisher", "type": "User"})
+	case strings.Contains(p, "/commits/") && strings.HasSuffix(p, "/statuses"):
+		out := []map[string]any{}
+		parts := strings.Split(p, "/")
+		head := parts[len(parts)-2]
+		for i := len(f.statuses) - 1; i >= 0; i-- {
+			if f.statuses[i]["sha"] == head {
+				out = append(out, f.statuses[i])
+			}
+		}
+		reply(out)
+	case strings.Contains(p, "/statuses/"):
+		f.statusPosts++
+		body["creator"] = map[string]any{"id": 99}
+		body["sha"] = p[strings.LastIndex(p, "/")+1:]
+		f.statuses = append(f.statuses, body)
+		f.checks[body["context"].(string)] = body["state"].(string)
+		reply(map[string]any{"id": f.statusPosts})
+	case strings.Contains(p, "/issues/"):
+		f.comment = body["body"].(string)
+		f.commentWrites++
+		reply(map[string]any{"id": 7})
 	case strings.HasSuffix(p, "/protection"):
 		checks := []any{}
 		for _, n := range []string{"validation", "deployment-diff", "approval"} {
-			checks = append(checks, map[string]any{"context": "suparship/" + n, "app_id": 1})
+			appID := 1
+			if f.pat {
+				appID = -1
+			}
+			checks = append(checks, map[string]any{"context": "suparship/" + n, "app_id": appID})
 		}
 		reply(map[string]any{"required_status_checks": map[string]any{"strict": true, "checks": checks}})
 	case strings.HasPrefix(p, "/user/"):

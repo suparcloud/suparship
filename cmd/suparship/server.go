@@ -460,6 +460,22 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			authProvider = orgProvider
 		}
 		reviews = &changerequest.Manager{Store: &changerequest.Store{Client: kubeClient}, Apps: appStore, Authz: rbac.NewOrgAuthorizer(authProvider), Fallback: reviewConfig}
+		reviewKubeConfig, err := k8s.NewRestConfig(kubeconfig, kubecontext)
+		if err != nil {
+			return fmt.Errorf("load existing ArgoCD Kubernetes connection: %w", err)
+		}
+		reviews.Connections = func(ctx context.Context) (changerequest.Config, error) {
+			repo, e := gitopsConfigStore.Get(ctx)
+			if e != nil || repo.Provider != "github" {
+				return changerequest.Config{}, fmt.Errorf("configure the GitHub repository in GitOps settings first")
+			}
+			_, token, e := gitopsConfigStore.GetCredentials(ctx, repo)
+			if e != nil || token == "" {
+				return changerequest.Config{}, fmt.Errorf("the existing GitOps connection needs a GitHub API token; update its credential in GitOps settings")
+			}
+			name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo.RepoURL, "https://github.com/"), "git@github.com:"), ".git")
+			return changerequest.Config{UseExistingConnections: true, Repository: name, EligibilityRepository: name, Branch: repo.ToPublisherConfig().Branch, GitHubToken: token, Kubernetes: reviewKubeConfig}, nil
+		}
 		reviews.ValidateTarget = func(ctx context.Context, c changerequest.Config) error {
 			repo, e := gitopsConfigStore.Get(ctx)
 			if e != nil || repo.Provider != "github" {

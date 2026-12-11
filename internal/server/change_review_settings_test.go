@@ -80,3 +80,36 @@ func TestReviewSettingsRoutesAuthorizationAndActivation(t *testing.T) {
 		t.Fatal("viewer capability incorrect")
 	}
 }
+
+func TestInheritedReviewSettingsRejectDuplicateConnectionInputs(t *testing.T) {
+	_, auth, h := reviewHandler(t)
+	h.manager = &changerequest.Manager{Store: h.service.Store, Apps: h.service.Apps, Authz: h.service.Authz,
+		Connections: func(context.Context) (changerequest.Config, error) {
+			return changerequest.Config{UseExistingConnections: true, Repository: "org/gitops", EligibilityRepository: "org/gitops", Branch: "main", GitHubToken: "private-existing-pat", StatusPublisher: 99}, nil
+		},
+		Probe: func(context.Context, *changerequest.Service, *changerequest.Scope) error { return nil },
+	}
+	mux := http.NewServeMux()
+	h.registerSettings(mux)
+	for _, tc := range []struct {
+		user, method, body string
+		want               int
+	}{
+		{"alice", "GET", "", 200}, {"bob", "PUT", `{}`, 403},
+		{"alice", "PUT", `{"repository":"attacker/repo"}`, 400},
+		{"alice", "PUT", `{"privateKey":"duplicate"}`, 400},
+		{"alice", "PUT", `{"argoToken":"duplicate"}`, 400},
+		{"alice", "PUT", `{}`, 200},
+	} {
+		r := httptest.NewRequest(tc.method, "/api/v1/org/change-reviews", strings.NewReader(tc.body))
+		r.AddCookie(sessionCookieFor(auth, tc.user, ""))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("%s %s: %d %s", tc.user, tc.method, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "private-existing-pat") {
+			t.Fatal("credential leaked")
+		}
+	}
+}
