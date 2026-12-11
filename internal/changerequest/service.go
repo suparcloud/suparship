@@ -60,6 +60,14 @@ func (s *Service) eligible(ctx context.Context, r *Request, id Identity) (bool, 
 	return s.GitHub.CanReview(ctx, id)
 }
 func (s *Service) Create(ctx context.Context, scope Scope, user, title string, patch Patch) (*Request, error) {
+	return s.create(ctx, scope, user, title, patch, nil)
+}
+
+// CreateFromValues rejects drafts based on outdated saved overrides.
+func (s *Service) CreateFromValues(ctx context.Context, scope Scope, user, title string, patch Patch, before map[string]any) (*Request, error) {
+	return s.create(ctx, scope, user, title, patch, &before)
+}
+func (s *Service) create(ctx context.Context, scope Scope, user, title string, patch Patch, before *map[string]any) (*Request, error) {
 	if e := ValidatePatch(patch); e != nil {
 		return nil, e
 	}
@@ -83,6 +91,15 @@ func (s *Service) Create(ctx context.Context, scope Scope, user, title string, p
 	app, e := s.Apps.GetApp(ctx, scope.Project, scope.App)
 	if e != nil {
 		return nil, e
+	}
+	if before != nil {
+		current := Values(app, scope)
+		if current == nil {
+			current = map[string]any{}
+		}
+		if Digest(current) != Digest(*before) {
+			return nil, fmt.Errorf("saved values changed since editing began; reload and reconcile your draft")
+		}
 	}
 	if scope.Component != "" {
 		found := false

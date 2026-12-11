@@ -126,14 +126,25 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title string              `json:"title"`
-		Patch changerequest.Patch `json:"patch"`
+		Title        string              `json:"title"`
+		Patch        changerequest.Patch `json:"patch"`
+		ValuesBefore *map[string]any     `json:"valuesBefore"`
+		Component    *string             `json:"component"`
 	}
 	if !reviewDecode(w, r, &body) {
 		return
 	}
 	h.locked(w, r, func(ctx context.Context) error {
-		cr, e := h.service.Create(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch)
+		var cr *changerequest.Request
+		var e error
+		if body.ValuesBefore != nil || body.Component != nil {
+			if body.ValuesBefore == nil || body.Component == nil || *body.Component != scope.Component {
+				return fmt.Errorf("draft component does not match the configured review scope")
+			}
+			cr, e = h.service.CreateFromValues(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch, *body.ValuesBefore)
+		} else {
+			cr, e = h.service.Create(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch)
+		}
 		if e != nil {
 			return e
 		}

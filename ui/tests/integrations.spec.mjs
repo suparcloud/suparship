@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test('integration edits preserve credentials and keep successful-deployment alerts opt-in', async ({ page }) => {
   const settings = {
-    slack: { enabled: true, defaultChannel: 'C123456', tokenConfigured: true, notifyOnSuccess: false },
+    slack: { enabled: true, defaultChannel: 'C123456', tokenConfigured: true, notifyOnSuccess: false, deploymentAlertDelayMinutes: 10 },
     github: { enabled: true, defaultRepository: 'example/app', tokenConfigured: true },
   };
   const writes = [];
@@ -20,7 +20,7 @@ test('integration edits preserve credentials and keep successful-deployment aler
   await page.getByLabel('Default channel ID').fill('C654321');
   await page.getByRole('button', { name: 'Save integrations' }).click();
   await expect.poll(() => writes.length).toBe(1);
-  expect(writes[0].slack).toEqual({ enabled: true, defaultChannel: 'C654321', notifyOnSuccess: false });
+  expect(writes[0].slack).toEqual({ enabled: true, defaultChannel: 'C654321', notifyOnSuccess: false, deploymentAlertDelayMinutes: 10 });
   expect(writes[0].github).toEqual({ enabled: true, defaultRepository: 'example/app' });
   await page.getByLabel('Bot token', { exact: true }).fill('replacement-token');
   await page.getByRole('button', { name: 'Save integrations' }).click();
