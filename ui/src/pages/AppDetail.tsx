@@ -1,3 +1,4 @@
+import { AppChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { ChangeReviews } from "../components/ChangeReviews";
 import { AppIntegrationSettings } from "../components/IntegrationSettings";
 import { ComponentDraftContext, ComponentDraftWorkspace } from "../components/ComponentDraftWorkspace";
@@ -4330,6 +4331,7 @@ function SettingsTab({
             composed={true}
           />
           <AppIntegrationSettings data={data} project={project} onSaved={onSaved} />
+          <AppChangeReviewSettings data={data} project={project} currentEnvironment={currentEnv?.envName} />
           {/* Legacy structured config (from the old form) — frozen, read-only. */}
           <LegacyConfigNotice data={data} />
           {/* Per-cluster overrides — only for fan-out environments. Advanced. */}

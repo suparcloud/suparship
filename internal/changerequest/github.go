@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -74,7 +73,7 @@ func (g *GitHub) Token(ctx context.Context) (string, error) {
 	if time.Now().Add(time.Minute).Before(g.expires) {
 		return g.token, nil
 	}
-	b, e := os.ReadFile(g.Config.PrivateKeyFile)
+	b, e := Credential(g.Config.PrivateKey, g.Config.PrivateKeyFile)
 	if e != nil {
 		return "", fmt.Errorf("read GitHub signing key: %w", e)
 	}

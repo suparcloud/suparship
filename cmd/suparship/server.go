@@ -449,29 +449,32 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if reviewErr != nil {
 		return fmt.Errorf("change reviews: %w", reviewErr)
 	}
-	var reviews *changerequest.Service
+	var reviews *changerequest.Manager
 	var reviewGuard func(context.Context, string, bool) error
-	if reviewConfig != nil {
-		if kubeClient == nil || appStore == nil || orgProvider == nil {
-			return fmt.Errorf("change reviews require Kubernetes app storage and authorization")
-		}
-		if gitopsConfigStore == nil {
-			return fmt.Errorf("change reviews require configured GitOps repository")
-		}
-		activeRepo, err := gitopsConfigStore.Get(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("change reviews require configured GitOps repository: %w", err)
-		}
-		if activeRepo.Provider != "github" {
-			return fmt.Errorf("change reviews require GitHub provider")
-		}
+	if reviewConfig != nil && (kubeClient == nil || appStore == nil || orgProvider == nil || gitopsConfigStore == nil) {
+		return fmt.Errorf("change reviews require Kubernetes, authorization and GitOps storage")
+	}
+	if kubeClient != nil && appStore != nil && orgProvider != nil && gitopsConfigStore != nil {
 		authProvider := authorizationProvider
 		if authProvider == nil {
 			authProvider = orgProvider
 		}
-		reviews = changerequest.New(*reviewConfig, &changerequest.Store{Client: kubeClient}, appStore, rbac.NewOrgAuthorizer(authProvider))
-		if err := reviews.ValidateRepository(activeRepo.RepoURL, activeRepo.ToPublisherConfig().Branch); err != nil {
+		reviews = &changerequest.Manager{Store: &changerequest.Store{Client: kubeClient}, Apps: appStore, Authz: rbac.NewOrgAuthorizer(authProvider), Fallback: reviewConfig}
+		reviews.ValidateTarget = func(ctx context.Context, c changerequest.Config) error {
+			repo, e := gitopsConfigStore.Get(ctx)
+			if e != nil || repo.Provider != "github" {
+				return fmt.Errorf("configure a GitHub GitOps repository first")
+			}
+			return (&changerequest.Service{Config: c}).ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
+		}
+		effective, err := reviews.Service(cmd.Context())
+		if err != nil {
 			return err
+		}
+		if effective != nil && len(effective.Config.Scopes) > 0 {
+			if e := reviews.ValidateTarget(cmd.Context(), effective.Config); e != nil {
+				return e
+			}
 		}
 		reviewGuard = reviews.Guard
 	}
@@ -751,7 +754,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		authorizationProvider = orgProvider
 	}
 	srv := server.New(server.Config{
-		ChangeReviews:         reviews,
+		ChangeReviewManager:   reviews,
 		Addr:                  addr,
 		UIDir:                 uiDir,
 		CORSOrigins:           origins,

@@ -38,7 +38,7 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, onReq
       else if (next.requests.some(r => ["open", "preparing"].includes(r.state))) setReason("This environment already has an open request. Close it before creating another.");
     }).catch(e => {
       if (!cancelled) setReason(e instanceof ApiError && e.status === 404
-        ? "Peer reviews are not enabled for this app and environment. Ask an administrator to configure the GitHub and ArgoCD integration. Direct save is still available."
+        ? "Peer reviews are not enabled for this app and environment. Enable reviews in app settings after an administrator configures the organization integration. Direct save is still available."
         : e instanceof Error ? e.message : "Could not check review availability.");
     });
     return () => { cancelled = true; };
@@ -65,6 +65,7 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, onReq
       <button type="button" disabled={busy || !!blocked || !availability || !title.trim()} onClick={() => void submit()} className="rounded border border-teal-700 px-3 py-2 text-sm text-teal-900 disabled:opacity-50">Request peer review</button>
       {!unsupported && reason && <button type="button" disabled={busy} onClick={() => setRetry(n => n + 1)} className="text-sm underline">Check availability again</button>}
       {!unsupported && <a href={link} target="_blank" rel="noreferrer" className="text-sm underline">Open change reviews</a>}
+      {!unsupported && <a href={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}?tab=settings#change-review-settings`} target="_blank" rel="noreferrer" className="text-sm underline">Configure change reviews</a>}
     </div>
   </section>;
 }

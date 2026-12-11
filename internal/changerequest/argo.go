@@ -37,7 +37,7 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	if a.Run != nil {
 		return a.Run(ctx, args)
 	}
-	token, e := os.ReadFile(a.Config.ArgoTokenFile)
+	token, e := Credential(a.Config.ArgoToken, a.Config.ArgoTokenFile)
 	if e != nil {
 		return nil, -1, fmt.Errorf("read Argo credential")
 	}
@@ -426,4 +426,16 @@ func (a *Argo) Deployment(ctx context.Context, r *Request) string {
 		return "healthy"
 	}
 	return "syncing"
+}
+
+// Authenticate rejects anonymous sessions even when the server permits them.
+func (a *Argo) Authenticate(ctx context.Context) error {
+	b, code, err := a.run(ctx, "account", "get-user-info", "-o", "json")
+	var result struct {
+		LoggedIn bool `json:"loggedIn"`
+	}
+	if err != nil || code != 0 || json.Unmarshal(b, &result) != nil || !result.LoggedIn {
+		return fmt.Errorf("cannot authenticate with ArgoCD")
+	}
+	return nil
 }

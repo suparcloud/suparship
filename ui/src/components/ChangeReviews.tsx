@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useCallback, useEffect, useState } from "react";
 import { parseYamlOverlay, stringifyOverlay } from "../lib/yamlDoc";
 import { api, ApiError } from "../lib/api";
@@ -59,7 +60,7 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
   const current = items.find(r => r.id === selected) ?? items[0];
   const open = items.some(r => r.state === "open" || r.state === "preparing");
   if (!environment) return <p className="p-4 text-gray-400">Select a stable environment to review changes.</p>;
-  if (disabled) return <p className="p-4 text-gray-400">Optional reviews are not enabled for this app and environment. Ask an administrator to configure its GitHub and ArgoCD review integration. Existing configuration editing remains available.</p>;
+  if (disabled) return <p className="p-4 text-gray-400">Optional reviews are not enabled for this app and environment. <Link className="underline" to={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}?tab=settings#change-review-settings`}>Configure reviews in app settings</Link> after an organization administrator completes the <Link className="underline" to="/settings/org?tab=change-reviews">GitHub and ArgoCD setup</Link>. Direct save remains available.</p>;
   return <section className="space-y-5 p-4">
     <div><h2 className="text-lg font-semibold">Change reviews · {environment}</h2><p className="text-sm text-gray-400">Review app values changes{data?.scope.component ? ` for ${data.scope.component}` : ""}. Pending proposals do not change active settings. Merging follows this environment’s deployment policy.</p></div>
     {error && <p role="alert" className="rounded bg-red-950 p-3 text-red-200">{error}</p>}

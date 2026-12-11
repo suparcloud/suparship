@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 
 type changeRequestHandler struct {
 	service *changerequest.Service
+	manager *changerequest.Manager
 	rbac    *rbacHandler
 }
 
@@ -27,16 +27,16 @@ func (h *changeRequestHandler) register(mux *http.ServeMux) {
 	base := "/api/v1/projects/{project}/apps/{app}/environments/{environment}/change-requests"
 	view := h.rbac.requireRole(rbac.RoleViewer, ProjectFromPathValue("project"))
 	edit := h.rbac.requireRole(rbac.RoleProjectAdmin, ProjectFromPathValue("project"))
-	mux.HandleFunc("GET "+base, view(h.list))
-	mux.HandleFunc("POST "+base, edit(h.create))
-	mux.HandleFunc("GET "+base+"/{id}", view(h.get))
-	mux.HandleFunc("PATCH "+base+"/{id}", edit(h.edit))
-	mux.HandleFunc("POST "+base+"/apply", edit(h.apply))
+	mux.HandleFunc("GET "+base, view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.list })))
+	mux.HandleFunc("POST "+base, edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.create })))
+	mux.HandleFunc("GET "+base+"/{id}", view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.get })))
+	mux.HandleFunc("PATCH "+base+"/{id}", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.edit })))
+	mux.HandleFunc("POST "+base+"/apply", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.apply })))
 	for _, action := range []string{"reviews", "refresh", "merge", "close"} {
-		mux.HandleFunc("POST "+base+"/{id}/"+action, edit(h.action(action)))
+		mux.HandleFunc("POST "+base+"/{id}/"+action, edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.action(action) })))
 	}
-	mux.HandleFunc("POST /api/v1/change-reviews/identity", h.rbac.auth.requireAuth(h.link))
-	mux.HandleFunc("POST /api/v1/change-reviews/github-webhook", h.webhook)
+	mux.HandleFunc("POST /api/v1/change-reviews/identity", h.rbac.auth.requireAuth(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.link })))
+	mux.HandleFunc("POST /api/v1/change-reviews/github-webhook", h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.webhook }))
 }
 func (h *changeRequestHandler) scope(w http.ResponseWriter, r *http.Request) (changerequest.Scope, bool) {
 	s, ok := h.service.Config.Scope(r.PathValue("project"), r.PathValue("app"), r.PathValue("environment"))
@@ -75,6 +75,12 @@ func (h *changeRequestHandler) locked(w http.ResponseWriter, r *http.Request, fn
 		return
 	}
 	defer unlock()
+	if h.service.CheckCurrent != nil {
+		if e = h.service.CheckCurrent(ctx); e != nil {
+			writeJSON(w, 409, errorResponse{Error: e.Error()})
+			return
+		}
+	}
 	if e = fn(ctx); e != nil {
 		writeJSON(w, 409, errorResponse{Error: e.Error()})
 	}
@@ -257,7 +263,7 @@ func (h *changeRequestHandler) apply(w http.ResponseWriter, r *http.Request) {
 	h.rbac.appHandler.handleUpdateApp(w, r)
 }
 func (h *changeRequestHandler) webhook(w http.ResponseWriter, r *http.Request) {
-	secret, e := os.ReadFile(h.service.Config.WebhookSecretFile)
+	secret, e := changerequest.Credential(h.service.Config.WebhookSecret, h.service.Config.WebhookSecretFile)
 	if e != nil {
 		writeJSON(w, 503, errorResponse{Error: "webhook unavailable"})
 		return
@@ -295,14 +301,18 @@ func (h *changeRequestHandler) webhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(202)
 }
 func (s *Server) StartChangeReviewLoop(ctx context.Context) {
-	if s.reviews == nil {
+	if s.reviews == nil && s.reviewManager == nil {
 		return
 	}
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
-			s.reviews.RunOnce(ctx)
+			if s.reviewManager != nil {
+				s.reviewManager.RunOnce(ctx)
+			} else {
+				s.reviews.RunOnce(ctx)
+			}
 			select {
 			case <-ctx.Done():
 				return

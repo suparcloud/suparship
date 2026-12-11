@@ -1,3 +1,4 @@
+import { OrgChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { OrgIntegrationSettings } from "../components/IntegrationSettings";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -2640,11 +2641,13 @@ type OrgTab =
   | "routing"
   | "naming"
   | "bindings"
-  | "integrations";
+  | "integrations"
+  | "change-reviews";
 
 const ORG_TABS: Array<{ id: OrgTab; label: string }> = [
   { id: "general", label: "General" },
   { id: "integrations", label: "Integrations" },
+  { id: "change-reviews", label: "Change reviews" },
   { id: "environments", label: "Environments" },
   { id: "secrets", label: "Secrets backend" },
   { id: "variables", label: "Variables & secrets" },
@@ -2841,6 +2844,7 @@ export function OrgSettings() {
       <div className="space-y-6">
         {tab === "general" && <GeneralTab />}
         {tab === "integrations" && <OrgIntegrationSettings />}
+      {tab === "change-reviews" && <OrgChangeReviewSettings />}
 
         {tab === "environments" && <OrgEnvironmentsSection />}
 
