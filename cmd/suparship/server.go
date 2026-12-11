@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/spf13/cobra"
 
 	"k8s.io/client-go/dynamic"
@@ -630,6 +632,23 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// Wrap the initial publisher in a holder so it can be swapped at runtime
 	// when the user saves new GitOps config through the settings UI.
 	publisherHolder := server.NewPublisherHolder(gitOpsPublisher)
+	if reviews != nil {
+		reviews.RenderValues = func(ctx context.Context, app *domain.App, scope changerequest.Scope, current []byte) (map[string]any, error) {
+			env, err := appStore.GetAppEnvironment(ctx, scope.Project, scope.App, scope.Environment)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := publisherHolder.RenderReviewValues(ctx, app, env, scope.ValuesPath, current)
+			if err != nil {
+				return nil, err
+			}
+			var values map[string]any
+			if err = yaml.Unmarshal(raw, &values); err != nil {
+				return nil, fmt.Errorf("invalid rendered review values")
+			}
+			return changerequest.ValuesObject(values), nil
+		}
+	}
 
 	// Build the activator closure: called by gitopsHandler after config is saved.
 	// It registers the repo with ArgoCD, hot-reloads the publisher, and
@@ -3330,4 +3349,12 @@ func registryInsecureResolver(ctx context.Context, store *registry.Store) func(s
 // NotifyImageBuild implements server.KargoImageBuildNotifier.
 func (a *kargoPromoterAdapter) NotifyImageBuild(ctx context.Context, project, app, repository, tag string) (bool, error) {
 	return a.store.NotifyImageBuild(ctx, project, app, repository, tag)
+}
+
+func (a *gitOpsPublisherAdapter) RenderReviewValues(ctx context.Context, app *domain.App, env *domain.AppEnvironment, path string, current []byte) ([]byte, error) {
+	pub, err := a.buildAppEnvPub(ctx, app, env)
+	if err != nil {
+		return nil, err
+	}
+	return a.inner.RenderReviewValues(ctx, app, pub, path, current)
 }

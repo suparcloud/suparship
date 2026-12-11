@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 type Config struct {
@@ -110,49 +109,18 @@ func (c Config) Validate() error {
 
 type Patch map[string]any
 
-// ValidatePatch deliberately supports only conventional Helm tuning keys. The
-// installation must opt in only charts using these keys; no freeform YAML.
+// ValidatePatch accepts the same JSON-compatible object as app values.
+// Empty objects are valid: replacing overrides with {} removes every override.
 func ValidatePatch(p Patch) error {
-	if len(p) == 0 {
-		return fmt.Errorf("supply replicaCount or resources")
+	if p == nil {
+		return fmt.Errorf("values must be an object")
 	}
-	for k, v := range p {
-		switch k {
-		case "replicaCount":
-			n, ok := v.(float64)
-			if !ok || n < 0 || n > 10000 || n != float64(int(n)) {
-				return fmt.Errorf("replicaCount must be an integer between 0 and 10000")
-			}
-		case "resources":
-			m, ok := v.(map[string]any)
-			if !ok || len(m) == 0 {
-				return fmt.Errorf("resources must contain requests or limits")
-			}
-			for kind, raw := range m {
-				if kind != "requests" && kind != "limits" {
-					return fmt.Errorf("unsupported resource field")
-				}
-				values, ok := raw.(map[string]any)
-				if !ok || len(values) == 0 {
-					return fmt.Errorf("empty resource specification")
-				}
-				for key, value := range values {
-					if key != "cpu" && key != "memory" {
-						return fmt.Errorf("only cpu and memory are supported")
-					}
-					str, ok := value.(string)
-					if !ok {
-						return fmt.Errorf("resource quantities must be strings")
-					}
-					q, e := resource.ParseQuantity(str)
-					if e != nil || q.Sign() < 0 {
-						return fmt.Errorf("invalid resource quantity")
-					}
-				}
-			}
-		default:
-			return fmt.Errorf("unsupported field %q", k)
-		}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Errorf("values must be JSON-compatible")
+	}
+	if len(b) > 200000 {
+		return fmt.Errorf("values exceed review size limit")
 	}
 	return nil
 }
@@ -239,6 +207,9 @@ type CheckRun struct {
 }
 
 type Request struct {
+	ValuesMode  bool                `json:"valuesMode,omitempty"`
+	GitChanges  []ValueChange       `json:"gitChanges,omitempty"`
+	GitDigest   string              `json:"gitDigest,omitempty"`
 	CheckRuns   map[string]CheckRun `json:"checkRuns,omitempty"`
 	ID          string              `json:"id"`
 	Version     string              `json:"version"`
@@ -266,10 +237,14 @@ type Request struct {
 	Deployment  string              `json:"deployment,omitempty"`
 }
 type Marker struct {
-	ID     string `json:"id"`
-	Scope  Scope  `json:"scope"`
-	Patch  Patch  `json:"patch"`
-	Before Patch  `json:"before"`
+	ValuesMode bool          `json:"valuesMode,omitempty"`
+	GitChanges []ValueChange `json:"gitChanges,omitempty"`
+	ID         string        `json:"id"`
+	Scope      Scope         `json:"scope"`
+	Patch      Patch         `json:"patch"`
+	Before     Patch         `json:"before"`
 }
 
-func (r *Request) Marker() Marker { return Marker{r.ID, r.Scope, r.Patch, r.Before} }
+func (r *Request) Marker() Marker {
+	return Marker{ID: r.ID, Scope: r.Scope, Patch: r.Patch, Before: r.Before, ValuesMode: r.ValuesMode, GitChanges: r.GitChanges}
+}

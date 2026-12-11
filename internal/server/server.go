@@ -1371,3 +1371,20 @@ func (s *Server) StartReadModel(ctx context.Context) { s.reads.start(ctx) }
 
 func (rr *responseRecorder) Unwrap() http.ResponseWriter { return rr.ResponseWriter }
 func (rr *responseRecorder) Flush()                      { _ = http.NewResponseController(rr.ResponseWriter).Flush() }
+
+// ReviewValuesRenderer is the optional, read-only publisher capability used to
+// preview the same layering/interpolation as direct app-values publication.
+type ReviewValuesRenderer interface {
+	RenderReviewValues(context.Context, *domain.App, *domain.AppEnvironment, string, []byte) ([]byte, error)
+}
+
+func (h *PublisherHolder) RenderReviewValues(ctx context.Context, app *domain.App, env *domain.AppEnvironment, path string, current []byte) ([]byte, error) {
+	h.mu.RLock()
+	p := h.p
+	h.mu.RUnlock()
+	renderer, ok := p.(ReviewValuesRenderer)
+	if !ok {
+		return nil, fmt.Errorf("publisher does not support values review rendering")
+	}
+	return renderer.RenderReviewValues(ctx, app, env, path, current)
+}

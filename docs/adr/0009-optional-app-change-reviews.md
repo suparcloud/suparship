@@ -28,3 +28,7 @@ Include a durable marker in each merged PR. The publisher reconciles that marker
 ## Migration
 
 Existing deployments are unchanged while the feature is disabled. Enable one scope using [the setup guide](../change-reviews.md). Keep reconciliation enabled until outstanding merges converge when disabling. The original [implementation plan](../optional-change-reviews-plan.md) records the broader progression toward required policies and additional operation types.
+
+## Follow-up: full app values
+
+The initial replica/resource allowlist is superseded. Values-editor reviews submit complete before/after override objects, including arrays, nulls and deletions. Isolated normal publication rendering computes the Git delta so removed overrides restore inherited values. Structured Argo manifests allow arbitrary resource changes while redacting sensitive fields. Legacy patch requests remain compatible; the one-app/environment scope and optional direct-save path remain.

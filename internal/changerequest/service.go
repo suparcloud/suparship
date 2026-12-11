@@ -19,16 +19,19 @@ import (
 )
 
 type Service struct {
-	Config Config
-	Store  *Store
-	Apps   domain.AppStore
-	Authz  rbac.Authorizer
-	GitHub *GitHub
-	Argo   *Argo
+	// RenderValues uses the normal publisher in an isolated directory, without
+	// committing, pushing, or mutating active app state.
+	RenderValues func(context.Context, *domain.App, Scope, []byte) (map[string]any, error)
+	Config       Config
+	Store        *Store
+	Apps         domain.AppStore
+	Authz        rbac.Authorizer
+	GitHub       *GitHub
+	Argo         *Argo
 }
 
 func New(c Config, store *Store, apps domain.AppStore, authz rbac.Authorizer) *Service {
-	return &Service{c, store, apps, authz, &GitHub{Config: c}, &Argo{Config: c}}
+	return &Service{Config: c, Store: store, Apps: apps, Authz: authz, GitHub: &GitHub{Config: c}, Argo: &Argo{Config: c}}
 }
 func newID() string {
 	b := make([]byte, 16)
@@ -60,14 +63,17 @@ func (s *Service) eligible(ctx context.Context, r *Request, id Identity) (bool, 
 	return s.GitHub.CanReview(ctx, id)
 }
 func (s *Service) Create(ctx context.Context, scope Scope, user, title string, patch Patch) (*Request, error) {
-	return s.create(ctx, scope, user, title, patch, nil)
+	return s.create(ctx, scope, user, title, patch, nil, false)
 }
 
 // CreateFromValues rejects drafts based on outdated saved overrides.
 func (s *Service) CreateFromValues(ctx context.Context, scope Scope, user, title string, patch Patch, before map[string]any) (*Request, error) {
-	return s.create(ctx, scope, user, title, patch, &before)
+	return s.create(ctx, scope, user, title, patch, &before, false)
 }
-func (s *Service) create(ctx context.Context, scope Scope, user, title string, patch Patch, before *map[string]any) (*Request, error) {
+func (s *Service) CreateValues(ctx context.Context, scope Scope, user, title string, values Patch, before map[string]any) (*Request, error) {
+	return s.create(ctx, scope, user, title, values, &before, true)
+}
+func (s *Service) create(ctx context.Context, scope Scope, user, title string, patch Patch, before *map[string]any, valuesMode bool) (*Request, error) {
 	if e := ValidatePatch(patch); e != nil {
 		return nil, e
 	}
@@ -115,6 +121,13 @@ func (s *Service) create(ctx context.Context, scope Scope, user, title string, p
 		return nil, fmt.Errorf("composed apps require an explicit component")
 	}
 	r := &Request{ID: newID(), Scope: scope, Author: id, Title: title, Patch: patch, Before: Selected(Values(app, scope), patch), AppDigest: Digest(app.Spec), State: "preparing", CreatedAt: time.Now().UTC(), Reviews: []Review{}}
+	if valuesMode {
+		r.ValuesMode = true
+		r.Before = Patch(ValuesObject(Values(app, scope)))
+		if Digest(r.Before) == Digest(r.Patch) {
+			return nil, fmt.Errorf("values are unchanged")
+		}
+	}
 	r.Branch = "suparship/change-" + r.ID
 	if e = s.Store.Save(ctx, r); e != nil {
 		return nil, e
@@ -144,7 +157,26 @@ func (s *Service) prepare(ctx context.Context, r *Request) error {
 	if values == nil {
 		return fmt.Errorf("empty GitOps values")
 	}
-	Merge(values, r.Patch)
+	if r.ValuesMode {
+		if s.RenderValues == nil {
+			return fmt.Errorf("review values renderer is unavailable")
+		}
+		before, err := s.RenderValues(ctx, app, r.Scope, raw)
+		if err != nil {
+			return err
+		}
+		proposed := Clone(app)
+		SetValues(proposed, r.Scope, r.Patch)
+		after, err := s.RenderValues(ctx, proposed, r.Scope, raw)
+		if err != nil {
+			return err
+		}
+		r.GitChanges = ValueChanges(before, after)
+		ApplyValueChanges(values, r.GitChanges)
+		r.GitDigest = Digest(values)
+	} else {
+		Merge(values, r.Patch)
+	}
 	next, e := yaml.Marshal(values)
 	if e != nil {
 		return e
@@ -152,6 +184,13 @@ func (s *Service) prepare(ctx context.Context, r *Request) error {
 	marker, _ := json.MarshalIndent(r.Marker(), "", "  ")
 	r.Base = base
 	if e = s.Argo.Validate(ctx, r.Scope); e != nil {
+		return e
+	}
+	// Persist the marker before publishing so a crash can recover its exact
+	// replacement/deletion semantics from the merged Git marker. Keep the job
+	// preparing until publication succeeds, including when rebasing an open PR.
+	r.State = "preparing"
+	if e = s.Store.Save(ctx, r); e != nil {
 		return e
 	}
 	if e = s.GitHub.Publish(ctx, r, map[string][]byte{r.Scope.ValuesPath: next, r.Scope.Marker(): marker}); e != nil {
@@ -265,7 +304,7 @@ func (s *Service) Refresh(ctx context.Context, r *Request) error {
 			return e
 		}
 		var values map[string]any
-		if yaml.Unmarshal(raw, &values) != nil || Digest(Selected(values, r.Patch)) != Digest(r.Patch) {
+		if yaml.Unmarshal(raw, &values) != nil || (r.ValuesMode && Digest(values) != r.GitDigest) || (!r.ValuesMode && Digest(Selected(values, r.Patch)) != Digest(r.Patch)) {
 			return fmt.Errorf("merged values differ from reviewed proposal")
 		}
 		if e = s.reconcile(ctx, marker); e != nil {
@@ -395,6 +434,12 @@ func (s *Service) Review(ctx context.Context, r *Request, user, head, verdict st
 
 // Edit replaces the author's proposal and keeps the original audit history.
 func (s *Service) Edit(ctx context.Context, r *Request, user, head, title string, patch Patch) error {
+	return s.edit(ctx, r, user, head, title, patch, false)
+}
+func (s *Service) EditValues(ctx context.Context, r *Request, user, head, title string, values Patch) error {
+	return s.edit(ctx, r, user, head, title, values, true)
+}
+func (s *Service) edit(ctx context.Context, r *Request, user, head, title string, patch Patch, valuesMode bool) error {
 	if user != r.Author.User || r.State != "open" || head != r.Head {
 		return fmt.Errorf("only the requester can edit an open proposal at its current head")
 	}
@@ -418,9 +463,18 @@ func (s *Service) Edit(ctx context.Context, r *Request, user, head, title string
 	if err != nil {
 		return err
 	}
+	if valuesMode && Digest(app.Spec) != r.AppDigest {
+		return fmt.Errorf("active settings changed; close this request and create a new proposal")
+	}
 	r.Title = title
 	r.Patch = patch
+	r.ValuesMode = valuesMode
+	r.GitChanges = nil
+	r.GitDigest = ""
 	r.Before = Selected(Values(app, r.Scope), patch)
+	if valuesMode {
+		r.Before = Patch(ValuesObject(Values(app, r.Scope)))
+	}
 	r.AppDigest = Digest(app.Spec)
 	r.State = "preparing"
 	r.Error = ""
@@ -501,10 +555,17 @@ func (s *Service) reconcile(ctx context.Context, m Marker) error {
 		return fmt.Errorf("current marker differs from reviewed proposal")
 	}
 	current := Selected(Values(a, m.Scope), m.Patch)
+	if m.ValuesMode {
+		current = Patch(ValuesObject(Values(a, m.Scope)))
+	}
 	if Digest(current) != Digest(m.Before) && Digest(current) != Digest(m.Patch) {
 		return fmt.Errorf("merged proposal conflicts with active settings; scoped publication is blocked")
 	}
-	Apply(a, m.Scope, m.Patch)
+	if m.ValuesMode {
+		SetValues(a, m.Scope, m.Patch)
+	} else {
+		Apply(a, m.Scope, m.Patch)
+	}
 	if a.AppliedReviews == nil {
 		a.AppliedReviews = map[string]string{}
 	}
@@ -560,7 +621,18 @@ func (s *Service) Guard(ctx context.Context, repo string, beforePush bool) error
 			if yaml.Unmarshal(raw, &values) != nil {
 				return fmt.Errorf("invalid review-managed values")
 			}
-			if Digest(Selected(values, m.Patch)) != Digest(Selected(Values(a, scope), m.Patch)) {
+			if m.ValuesMode {
+				if s.RenderValues == nil {
+					return fmt.Errorf("review values renderer is unavailable")
+				}
+				expected, err := s.RenderValues(ctx, a, scope, raw)
+				if err != nil {
+					return err
+				}
+				if !sameChangedPaths(values, expected, m.GitChanges) {
+					return fmt.Errorf("renderer used stale reviewed settings; reload the app and retry publication")
+				}
+			} else if Digest(Selected(values, m.Patch)) != Digest(Selected(Values(a, scope), m.Patch)) {
 				return fmt.Errorf("renderer used stale reviewed settings; reload the app and retry publication")
 			}
 			marker, e := os.ReadFile(filepath.Join(repo, scope.Marker()))

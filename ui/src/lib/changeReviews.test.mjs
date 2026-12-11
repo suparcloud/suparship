@@ -1,21 +1,18 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {reviewPatch} from "./changeReviews.ts";
+import {reviewValues} from "./changeReviews.ts";
 
-test("review proposal sends only changed tuning leaves and preserves unrelated values",()=>{
- const before={replicaCount:1,image:{tag:"v1"},resources:{requests:{cpu:"100m",memory:"64Mi"},limits:{cpu:"1"}}};
- const after={...before,replicaCount:3,resources:{requests:{cpu:"200m",memory:"64Mi"},limits:{cpu:"1"}}};
- assert.deepEqual(reviewPatch(before,after),{replicaCount:3,resources:{requests:{cpu:"200m"}}});
- assert.equal(before.replicaCount,1);
- assert.deepEqual(reviewPatch({}, {resources:{limits:{cpu:"1",memory:"128Mi"}}}),{resources:{limits:{cpu:"1",memory:"128Mi"}}});
+test("values reviews preserve arbitrary nested fields, arrays and literal dotted keys",()=>{
+ const before={image:{tag:"v1"},obsolete:"remove",args:["old"],nullable:"old"};
+ const after={image:{tag:"v2"},args:["a","b"],nullable:null,annotations:{"example.com/key":"value"},empty:{},enabled:false};
+ const values=reviewValues(before,after);
+ assert.deepEqual(values,after);
+ assert.equal("obsolete" in values,false);
+ values.args.push("c");
+ assert.deepEqual(after.args,["a","b"]);
 });
-test("unsupported edits and override deletions reject the whole draft",()=>{
- for(const [before,after] of [
-  [{replicaCount:1},{replicaCount:3,image:{tag:"new"}}],
-  [{replicaCount:1},{}],
-  [{resources:{requests:{cpu:"100m",memory:"64Mi"}}},{resources:{requests:{cpu:"200m"}}}],
-  [{},{replicaCount:1.5}],
-  [{},{resources:{limits:{cpu:1}}}],
-  [{},{"resources.requests.cpu":"100m"}],
- ]) assert.throws(()=>reviewPatch(before,after));
+test("removing every override and replacing map/scalar types are supported",()=>{
+ assert.deepEqual(reviewValues({a:1},{}),{});
+ assert.deepEqual(reviewValues({a:{b:1}},{a:[],x:null}),{a:[],x:null});
+ assert.throws(()=>reviewValues({a:null},{a:null}),/no changed values/);
 });

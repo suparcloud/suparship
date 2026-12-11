@@ -1,8 +1,10 @@
 import { test, expect } from "@playwright/test";
 import assert from "node:assert/strict";
-for (const scenario of ["enabled", "single-app", "disabled", "html", "unlinked", "unsupported", "stale", "wrong-component"]) {
+for (const scenario of ["enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
 test(`values editor peer review: ${scenario}`, async ({page}) => {
  const proposals = [];
+ const complex = {image:{tag:"v2"},args:["--verbose","--listen=8080"],nested:{list:[1,{enabled:true}],nullable:null},"literal.key":{},empty:[]};
+
  const errors = [];
  page.on("pageerror", error => errors.push(error.message));
   const envs = ["staging", "production", "release-validation"].map(
@@ -124,19 +126,28 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  await expect(page.locator(".component-table-row")).toHaveCount(scenario === "single-app" ? 1 : 8);
  await page.getByRole("button",{name:/^Values/}).first().click();
  const editor = page.getByRole("dialog").locator(".cm-content");
- await editor.fill(scenario === "unsupported" ? "replicaCount: 3\nimage:\n  tag: new" : "replicaCount: 3");
- await expect(editor).toContainText("replicaCount: 3");
+ await editor.fill(["arbitrary","direct-arbitrary"].includes(scenario) ? JSON.stringify(complex) : scenario === "delete-all" ? "{}" : "replicaCount: 3");
+ await expect(editor).toContainText(["arbitrary","direct-arbitrary"].includes(scenario) ? "v2" : scenario === "delete-all" ? "{}" : "replicaCount: 3");
  await page.getByRole("button",{name:"Close component drawer"}).click();
  await page.getByRole("button",{name:"Review & save (1)"}).click();
  const dialog = page.getByRole("dialog",{name:"Review component changes"});
  const submit = dialog.getByRole("button",{name:"Request peer review",exact:true});
- if (scenario === "enabled" || scenario === "single-app" || scenario === "stale") {
+ if (scenario === "direct-arbitrary") {
+  await dialog.getByRole("button",{name:"Save all component changes"}).click();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(writes,[{envComponentValues:{staging:{web:complex}}}]);
+  assert.equal(proposals.length,0);
+  assert.deepEqual(errors,[]);
+  return;
+ }
+
+ if (scenario === "enabled" || scenario === "single-app" || scenario === "arbitrary" || scenario === "delete-all" || scenario === "stale") {
   await dialog.getByLabel("Review title").fill("Scale web staging");
   await expect(submit).toBeEnabled();
   if (scenario === "enabled") await page.screenshot({path:test.info().outputPath("request-review-from-values.png")});
   await submit.click();
-  assert.deepEqual(proposals,[{title:"Scale web staging",patch:{replicaCount:3},valuesBefore:{replicaCount:1},component:scenario === "single-app" ? "" : "web"}]);
-  if (scenario === "enabled" || scenario === "single-app") {
+  assert.deepEqual(proposals,[{title:"Scale web staging",values:scenario === "arbitrary" ? complex : scenario === "delete-all" ? {} : {replicaCount:3},valuesBefore:{replicaCount:1},component:scenario === "single-app" ? "" : "web"}]);
+  if (["enabled","single-app","arbitrary","delete-all"].includes(scenario)) {
    await expect(page.getByRole("status")).toContainText("Active values are unchanged");
    await expect(dialog).toHaveCount(0);
    await page.getByRole("button",{name:/^Values/}).first().click();
@@ -148,7 +159,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
    await expect(page.getByRole("dialog").locator(".cm-content")).toContainText("replicaCount: 3");
   }
  } else {
-  const messages = {disabled:"Peer reviews are not enabled",html:"unexpected response",unlinked:"Link your GitHub account",unsupported:"contains other edits","wrong-component":"different component"};
+  const messages = {disabled:"Peer reviews are not enabled",html:"unexpected response",unlinked:"Link your GitHub account","wrong-component":"different component"};
   await expect(dialog).toContainText(messages[scenario]);
   await expect(submit).toBeDisabled();
   await expect(dialog.getByRole("button",{name:"Save all component changes"})).toBeEnabled();
