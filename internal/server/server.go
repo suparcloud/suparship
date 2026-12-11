@@ -1188,6 +1188,10 @@ func New(cfg Config) *Server {
 		cfg.Logger.Info("credential health endpoint enabled")
 	}
 
+	// Unknown or disabled API endpoints must never fall through to the SPA.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "API endpoint is not available"})
+	})
 	if cfg.UIDir != "" {
 		mux.Handle("/", spaHandler(cfg.UIDir))
 		cfg.Logger.Info("serving frontend", "dir", cfg.UIDir)

@@ -89,6 +89,9 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
     return undefined as T;
   }
 
+  if (!(res.headers.get("Content-Type") ?? "").toLowerCase().includes("application/json")) {
+    throw new ApiError(502, "The server returned an unexpected response. Check that this feature is enabled and the UI and API versions match.");
+  }
   const data = await res.json();
   if (DEBUG && !sensitive) console.debug(`[api] response`, data);
   return data as T;

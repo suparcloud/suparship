@@ -114,3 +114,37 @@ func TestReviewGitOpsGuardRejectsBeforeSavingCredentials(t *testing.T) {
 		t.Fatal("integration guard ran after writes")
 	}
 }
+
+func TestValuesReviewCreationValidatesScopeAndBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"wrong component", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{},"component":"worker"}`, 409},
+		{"missing component", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{}}`, 409},
+		{"stale baseline", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{"replicaCount":1},"component":""}`, 409},
+		{"valid", `{"title":"Scale","patch":{"replicaCount":3},"valuesBefore":{},"component":""}`, 202},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux, auth, h := reviewHandler(t)
+			if err := h.service.Store.Link(context.Background(), changerequest.Identity{User: "alice", GitHubID: 1, Login: "alice"}); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", "/api/v1/projects/demo/apps/api/environments/prod/change-requests", bytes.NewBufferString(tc.body))
+			req.AddCookie(sessionCookieFor(auth, "alice", ""))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			app, _ := h.service.Apps.GetApp(context.Background(), "demo", "api")
+			if len(changerequest.Values(app, h.service.Config.Scopes[0])) != 0 {
+				t.Fatal("proposal applied active values")
+			}
+			requests, _ := h.service.Store.List(context.Background())
+			if tc.want == 409 && len(requests) != 0 {
+				t.Fatal("invalid draft persisted")
+			}
+		})
+	}
+}

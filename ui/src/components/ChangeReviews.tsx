@@ -25,7 +25,7 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
   const [editing, setEditing] = useState<Change | null>(null);
   const load = useCallback(async () => {
     if (!environment) return;
-    try { const next = await api.get<Response>(base); setData(next); setDisabled(false); }
+    try { const next = await api.get<Response>(base); setData(next); setDisabled(false); setError(""); }
     catch (e) { if (e instanceof ApiError && e.status === 404) { setDisabled(true); setData(null); } else { setError(e instanceof Error ? e.message : "Could not load requests"); } }
   }, [base, environment]);
   useEffect(() => { setData(null); setSelected(""); setEditing(null); setError(""); setMessage(""); setDisabled(false); void load(); const timer = setInterval(() => void load(), 10000); return () => clearInterval(timer); }, [load]);
@@ -56,8 +56,9 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
   return <section className="space-y-5 p-4">
     <div><h2 className="text-lg font-semibold">Change reviews · {environment}</h2><p className="text-sm text-gray-400">Propose replica and resource changes{data?.scope.component ? ` for ${data.scope.component}` : ""}. Pending proposals do not change active settings. Merging follows this environment’s deployment policy.</p></div>
     {error && <p role="alert" className="rounded bg-red-950 p-3 text-red-200">{error}</p>}
+    {error && <button className={buttonClass} onClick={() => void load()}>Retry loading reviews</button>}
     {message && <p role="status" className="rounded bg-green-950 p-3 text-green-200">{message}</p>}
-    {!data && <p className="text-gray-400">Loading review configuration…</p>}
+    {!data && !error && <p className="text-gray-400">Loading review configuration…</p>}
     {data?.canEdit && !data.identity.login && <div className="space-y-2 rounded border border-gray-700 p-4">
       <h3 className="font-medium">Link your GitHub account</h3><p className="text-sm text-gray-400">Use a GitHub user access token to verify your identity. The token is used once and is not stored. Repository actions use the installed GitHub App.</p>
       <label className="block text-sm">GitHub user token <input aria-label="GitHub user token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} className={`${inputClass} ml-2`} /></label>

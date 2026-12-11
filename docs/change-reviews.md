@@ -73,6 +73,14 @@ changeReviews:
 
 For non-chart deployments, set `SUPARSHIP_CHANGE_REVIEWS_CONFIG` to the mounted JSON file and install the matching `argocd` CLI plus `diff`. Invalid configuration fails startup. Repository and branch must match Suparship's active GitOps configuration, including after a settings-driven publisher reload. Credential files are reread; GitHub installation tokens are cached only until expiry. Restart after changing scope/configuration mappings.
 
+## Requesting review from app values
+
+In **Overview → Values**, edit the supported values for one component and stable environment. Open **Review & save**, enter a review title under **Request peer review instead**, then select **Request peer review**. The proposal contains only changed replica/CPU/memory fields and the saved baseline; the API rejects stale drafts or a component outside the configured scope. Queuing a proposal does not apply the values. Follow **View change request** to its GitOps PR, comparisons and approval state.
+
+**Save all component changes** retains the existing direct-save workflow. A failed review submission keeps your draft. Multiple components/environments, override removals and other Helm values cannot yet be submitted as one review; the dialog explains the restriction without silently dropping edits. Disabled integrations and unlinked identities are explained inline. Open account linking in the separate Change reviews tab, then use **Check availability again** without leaving your draft.
+
+Disabled API routes return JSON 404 responses even when the frontend is served by the same process. If an older server or reverse proxy returns HTML, the UI displays an actionable API/version error instead of a JSON parser error or an endless loading message.
+
 ## Identity and permissions
 
 Use **Link your GitHub account** in the review tab to verify a GitHub user token through GitHub's authenticated `/user` endpoint. It is used once and never stored. The stable GitHub account ID is linked to the logged-in Suparship account, and cannot be claimed by another user or silently relinked. A profile-readable user token suffices; it does not need repository write permissions. Users may revoke this verification token afterward.
