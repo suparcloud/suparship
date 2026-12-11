@@ -59,6 +59,9 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   let revealCalls = 0;
   const writes = [];
   const configWrites = [];
+  let storedConfig = null;
+  const secretWrites = [];
+  let failSecretSave = false;
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -66,6 +69,10 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
       reviewReads++;
       await route.fulfill({status:404,contentType:"application/json",body:JSON.stringify({error:"not found"})});
       return;
+    }
+    if (path.includes("/secrets/") && route.request().method() === "POST" && !path.endsWith("/reveal")) {
+      if (failSecretSave) { await route.fulfill({status:500,contentType:"application/json",body:JSON.stringify({error:"Secret backend unavailable"})}); return; }
+      secretWrites.push(route.request().postDataJSON());
     }
     let data = {
       available: false,
@@ -98,8 +105,8 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
           };
     else if (path.includes("/resolved")) data = { vars: [], secrets: [] };
     else if (path.includes("/envconfig") || path.includes("/env-config")) {
-      if (route.request().method() === "PUT") configWrites.push(route.request().postDataJSON());
-      data = { vars: { MODEL: "test-model", URL: "test-url" }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
+      if (route.request().method() === "PUT") { storedConfig = route.request().postDataJSON(); configWrites.push(storedConfig); }
+      data = storedConfig ?? { vars: { MODEL: "test-model", URL: "test-url" }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
     }
     else if (path.includes("/config-variables"))
       data = { platform: [], vars: [] };
@@ -181,6 +188,25 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   assert.equal(configWrites[0].vars.MODEL,"updated-model");
   assert.equal(configWrites[0].vars.URL,"test-url");
   assert.equal(configWrites[0].secretRefs[0].envKey,"TOKEN");
+  await page.getByRole("button", {name:"+ Add variables or secrets",exact:true}).click();
+  const bulk = page.getByRole("dialog", {name:"Add variables or secrets",exact:true});
+  await bulk.getByLabel("Key 1",{exact:true}).fill("NEW_KEY");
+  await bulk.getByLabel("Value 1",{exact:true}).fill("new-value");
+  await bulk.getByRole("button",{name:"+ Add",exact:true}).click();
+  await bulk.getByLabel("Key 2",{exact:true}).fill("NEW_TOKEN");
+  await bulk.getByLabel("Value 2",{exact:true}).fill("private-value");
+  await bulk.getByLabel("Secret 2",{exact:true}).check();
+  failSecretSave = true;
+  await bulk.getByRole("button",{name:"Save 2 changes to staging",exact:true}).click();
+  await expect(bulk.getByRole("alert")).toContainText("1 keys saved");
+  await expect(bulk.getByLabel("Key 1",{exact:true})).toHaveValue("NEW_TOKEN");
+  assert.equal(configWrites.length,2);
+  failSecretSave = false;
+  await bulk.getByRole("button",{name:"Save 1 changes to staging",exact:true}).click();
+  await expect(bulk.getByRole("status")).toContainText("saved to staging");
+  assert.equal(configWrites.length,2,"retry must not resubmit saved variables");
+  assert.deepEqual(secretWrites,[{entries:{NEW_TOKEN:"private-value"}}]);
+  await bulk.getByRole("button",{name:"Close component drawer"}).click();
   await page
     .getByRole("button", { name: "Reveal LIVEKIT_API_KEY", exact: true })
     .click();

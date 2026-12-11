@@ -728,3 +728,23 @@ generated CRs in Git); the runtime is plain ESO + sealed-secrets + ArgoCD.
 - Vault-side cleanup on registration removal — items remain in 1Password for the
   admin to clean up.
 - Automated Connect token issuance (blocked by 1Password SA token limitations).
+
+### Add multiple app variables or secrets
+
+Choose **+ Add variables or secrets** in the app Variables & secrets tab. Enter editable key/value
+rows, paste a .env block, or paste two spreadsheet columns into a key field.
+Each row has a Secret toggle; **Mark all as secrets** marks the entire batch.
+Secret values are masked in the row editor after marking them.
+
+New keys save directly. Replacements and production scopes require confirmation.
+The save button names the target scope. Unlisted keys remain unchanged, and
+invalid names, duplicates, and conflicts between variable and secret types block
+saving. Existing secret values are never fetched for comparison.
+
+Variables and secrets use separate requests. If variables save but secrets fail,
+only the unsaved secret rows remain for retry. Successful saves leave the editor
+open for more entries. Closing or switching away discards drafts.
+
+The .env parser supports comments, export prefixes, quoted multiline values,
+empty values and literal equals signs. It does not execute commands or expand
+variable references. Paste imports accept up to 500 keys and 1 million characters.
