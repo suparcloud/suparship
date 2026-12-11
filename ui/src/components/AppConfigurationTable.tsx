@@ -26,7 +26,7 @@ export function AppConfigurationTable(props: Props) {
   const [type, setType] = useState("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [editing, setEditing] = useState<{key: string; type: string; existing: boolean} | null>(null);
+  const [editing, setEditing] = useState<{key: string; type: string} | null>(null);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState(false);
@@ -47,8 +47,8 @@ export function AppConfigurationTable(props: Props) {
     ...Object.entries(config.vars ?? {}).map(([key, value]) => ({key, value, type:"variable"})),
     ...secrets.keys.map(({key}) => ({key, value:"", type:"secret"})),
   ].filter(row => row.key.toLowerCase().includes(query.toLowerCase()) && (type === "all" || type === row.type)).sort((a,b)=>a.key.localeCompare(b.key));
-  function edit(key: string, kind: string, existing: boolean, val = "") {
-    setEditing({key, type:kind, existing}); setValue(val); setReview(false); setError("");
+  function edit(key: string, kind: string, val: string) {
+    setEditing({key, type:kind}); setValue(val); setReview(false); setError("");
   }
   async function save(remove = false) {
     if (!editing || busy) return;
@@ -87,7 +87,7 @@ export function AppConfigurationTable(props: Props) {
           <td><span className={row.type === "secret" ? "configuration-type secret" : "configuration-type"}>{row.type}</span></td>
           <td>{row.type === "secret" ? visible && secrets.canReveal ? <SecretValue name={row.key} reveal={()=>props.reveal(row.key)}/> : "••••••••" : <span className="font-mono break-all">{row.value}</span>}</td>
           <td>{props.scope}<span className="block text-xs text-gray-400">App override</span></td>
-          <td><button aria-label={`Edit ${row.key}`} disabled={busy || bulk} onClick={()=>edit(row.key,row.type,true,row.value)}>Edit</button></td>
+          <td><button aria-label={`Edit ${row.key}`} disabled={busy || bulk} onClick={()=>edit(row.key,row.type,row.value)}>Edit</button></td>
         </tr>)}</tbody>
       </table>
       {!rows.length && <p className="p-10 text-center text-sm text-gray-500">{loading ? "Loading configuration…" : query ? "No matching keys." : "No configuration in this scope. Add a variable or secret to get started."}</p>}
@@ -96,17 +96,17 @@ export function AppConfigurationTable(props: Props) {
     <ComponentDrawer context="Configuration" title="Add variables or secrets" description="Enter keys and values or paste multiple entries, then save your changes. Closing discards the draft." open={bulk} onClose={()=>{if (!busy) setBulk(false);}}>
       {bulk && <BulkConfigurationEditor {...props} config={config} secrets={secrets} onBusy={setBusy} onSaved={()=>{void load();}} />}
     </ComponentDrawer>
-    <ComponentDrawer context="Configuration" description="Review the key and scope before publishing. Closing discards this edit." open={!!editing} title={review ? "Review configuration change" : editing?.existing ? `Edit ${editing.key}` : "Add variable or secret"} onClose={()=>{setEditing(null);setValue("");setReview(false);}}>
+    <ComponentDrawer context="Configuration" description="Review the key and scope before publishing. Closing discards this edit." open={!!editing} title={review ? "Review configuration change" : editing ? `Edit ${editing.key}` : "Edit configuration"} onClose={()=>{setEditing(null);setValue("");setReview(false);}}>
       {editing && <div className="configuration-form">
         <p className="mb-5 text-sm text-gray-500">Applies to {props.scope}. Saving publishes this configuration.</p>
-        <label>Type<select disabled={editing.existing || review || busy} value={editing.type} onChange={e=>setEditing({...editing,type:e.target.value})}><option value="variable">Variable</option><option value="secret">Secret</option></select></label>
-        <label>Key<input disabled={editing.existing || review || busy} value={editing.key} onChange={e=>setEditing({...editing,key:e.target.value})}/></label>
+        <label>Type<select disabled value={editing.type}><option value="variable">Variable</option><option value="secret">Secret</option></select></label>
+        <label>Key<input disabled value={editing.key}/></label>
         <label>{editing.type === "secret" ? "Replacement secret value" : "Value"}<input type={editing.type === "secret" ? "password" : "text"} disabled={review || busy} value={value} onChange={e=>setValue(e.target.value)} autoComplete="off"/></label>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="mt-6 flex flex-wrap gap-3">
           {review && <button onClick={()=>setReview(false)} disabled={busy}>Keep editing</button>}
-          <button className="configuration-primary" disabled={busy || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(editing.key) || (!editing.existing && (editing.type === "secret" ? secrets.keys.some(k=>k.key===editing.key) : Object.prototype.hasOwnProperty.call(config.vars ?? {}, editing.key)))} onClick={()=>review ? void save() : setReview(true)}>{busy ? "Saving…" : review ? "Save change" : "Review change"}</button>
-          {editing.existing && <button disabled={busy} onClick={()=>{if(window.confirm(`Delete ${editing.key} from ${props.scope}?`)) void save(true);}}>Delete key</button>}
+          <button className="configuration-primary" disabled={busy || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(editing.key)} onClick={()=>review ? void save() : setReview(true)}>{busy ? "Saving…" : review ? "Save change" : "Review change"}</button>
+          <button disabled={busy} onClick={()=>{if(window.confirm(`Delete ${editing.key} from ${props.scope}?`)) void save(true);}}>Delete key</button>
         </div>
       </div>}
     </ComponentDrawer>

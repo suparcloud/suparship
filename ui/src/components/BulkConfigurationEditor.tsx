@@ -44,7 +44,7 @@ export function BulkConfigurationEditor(props:Props) {
    if(!deepEqual(latest.vars,baseline.vars)||!deepEqual(latest.secretRefs,baseline.secretRefs)||!deepEqual(keys.keys.map(k=>k.key).sort(),[...knownSecrets].sort()))throw Error("Configuration changed. Close this editor and refresh before saving.");
    const variables=active.filter(r=>!r.secret), secrets=active.filter(r=>r.secret);
    if(variables.length){const next={...latest,vars:{...latest.vars,...Object.fromEntries(variables.map(r=>[r.key,r.value]))}};await props.saveConfig(next);setBaseline(next);remaining=remaining.filter(r=>r.secret);saved+=variables.length;setRows(remaining);}
-   if(secrets.length){await props.saveSecrets(Object.fromEntries(secrets.map(r=>[r.key,r.value])));setKnownSecrets([...new Set([...knownSecrets,...secrets.map(r=>r.key)])]);saved+=secrets.length;remaining=[];}
+   if(secrets.length){await props.saveSecrets(Object.fromEntries(secrets.map(r=>[r.key,r.value])));setKnownSecrets([...new Set([...knownSecrets,...secrets.map(r=>r.key)])]);saved+=secrets.length;}
    setRows([{key:"",value:"",secret:false}]);setReview(false);setNotice(`${saved} keys saved to ${props.scope}. Deployment may still be syncing.`);props.onSaved();
   }catch(e){if(saved)props.onSaved();setRows(remaining);setError(`${saved?`${saved} keys saved. Only unsaved entries remain. `:""}${e instanceof Error?e.message:"Save failed. Retry the remaining entries."}`);}
   finally{setBusy(false);props.onBusy(false);}

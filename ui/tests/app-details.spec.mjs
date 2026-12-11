@@ -61,7 +61,6 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   const configWrites = [];
   let storedConfig = null;
   const secretWrites = [];
-  let configChanged = false;
   let failSecretSave = false;
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
@@ -107,7 +106,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
     else if (path.includes("/resolved")) data = { vars: [], secrets: [] };
     else if (path.includes("/envconfig") || path.includes("/env-config")) {
       if (route.request().method() === "PUT") { storedConfig = route.request().postDataJSON(); configWrites.push(storedConfig); }
-      data = storedConfig ?? { vars: { MODEL: "test-model", URL: "test-url", ...(configChanged ? {CONCURRENT:"change"} : {}) }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
+      data = storedConfig ?? { vars: { MODEL: "test-model", URL: "test-url" }, secretRefs: [{envKey:"TOKEN",provider:"k8s",secretName:"existing",secretKey:"token"}] };
     }
     else if (path.includes("/config-variables"))
       data = { platform: [], vars: [] };
