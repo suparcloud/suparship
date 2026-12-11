@@ -423,6 +423,11 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
 		return
 	}
+	if err := validateDeploymentAlertDelay(req.DeploymentAlertDelayMinutes); err != nil {
+		writeJSON(w, 422, errorResponse{Error: err.Error()})
+		return
+	}
+	result.App.Spec.DeploymentAlertDelayMinutes = req.DeploymentAlertDelayMinutes
 	result.App.Spec.SlackChannel = req.SlackChannel
 	result.App.Spec.GitHubRepository = req.GitHubRepository
 
@@ -622,6 +627,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	prevAlertDelay := app.Spec.DeploymentAlertDelayMinutes
 	prevSlackChannel, prevGitHubRepository := app.Spec.SlackChannel, app.Spec.GitHubRepository
 	if ah.updateAppIntegrations(w, r, app, req) {
 		return
@@ -1098,6 +1104,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				publishErr = ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs)
 			}
 			if err := publishErr; err != nil {
+				app.Spec.DeploymentAlertDelayMinutes = prevAlertDelay
 				app.Spec.SlackChannel, app.Spec.GitHubRepository = prevSlackChannel, prevGitHubRepository
 				app.Spec.Values, app.Spec.DisplayName, app.Spec.Description = prevValues, prevDisplay, prevDesc
 				app.Spec.EnvironmentDefaults = prevEnvDefaults
@@ -5341,12 +5348,13 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 	envDTOs := buildEnvSummaryDTOs(app, envs)
 
 	return AppDetailDTO{
-		SlackChannel:     app.Spec.SlackChannel,
-		GitHubRepository: app.Spec.GitHubRepository,
-		Name:             app.Name,
-		Project:          app.ProjectName,
-		DisplayName:      app.Spec.DisplayName,
-		Description:      app.Spec.Description,
+		DeploymentAlertDelayMinutes: app.Spec.DeploymentAlertDelayMinutes,
+		SlackChannel:                app.Spec.SlackChannel,
+		GitHubRepository:            app.Spec.GitHubRepository,
+		Name:                        app.Name,
+		Project:                     app.ProjectName,
+		DisplayName:                 app.Spec.DisplayName,
+		Description:                 app.Spec.Description,
 		Template: AppTemplateRefDTO{
 			Name:    app.Spec.Template.Name,
 			Version: app.Spec.Template.Version,

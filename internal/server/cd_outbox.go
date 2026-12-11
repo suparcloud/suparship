@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/rbac"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,11 +23,16 @@ import (
 const cdOutboxConfigMap = "suparship-cd-notifications"
 const cdOutboxLimit = 128
 
+// Allow ArgoCD to reconcile manifests and workloads before escalating.
+const cdDeploymentGracePeriod = 10 * time.Minute
+
 type cdObservation struct {
 	State           string
 	Failed          bool
-	FailureSamples  int
+	UnhealthySince  time.Time
+	Release         string
 	FailureNotified bool
+	FailureQueued   bool
 }
 
 type cdOutboxEntry struct {
@@ -168,35 +174,66 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 
 type cdLiveObservation struct {
 	app                       *domain.App
-	key, state                string
+	key, state, release       string
 	event                     cdNotification
 	failed, healthy, terminal bool
 	successEnabled            bool
+	alertDelay                time.Duration
 }
 
 func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
+	return applyCDObservationAt(state, observation, time.Now())
+}
+
+func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now time.Time) bool {
+	alertDelay := observation.alertDelay
+	if alertDelay <= 0 {
+		alertDelay = cdDeploymentGracePeriod
+	}
 	previous, exists := state.Observed[observation.key]
 	next := previous
 	next.State = observation.state
 	next.Failed = observation.failed
-	next.FailureSamples = 0
-	if observation.failed {
-		next.FailureSamples = min(previous.FailureSamples+1, 2)
-		if observation.terminal {
-			next.FailureSamples = 2
-		}
+	// A newly observed release gets its own grace period. Changes to health or
+	// issue text within one rollout must not keep restarting the clock.
+	newRelease := observation.release != "" && previous.Release != "" && observation.release != previous.Release
+	if observation.release != "" {
+		next.Release = observation.release
+	}
+	if newRelease {
+		next.FailureQueued = false
+		next.UnhealthySince = time.Time{}
+	}
+	if observation.healthy {
+		next.FailureQueued = false
+		next.UnhealthySince = time.Time{}
+	} else if observation.failed && next.UnhealthySince.IsZero() {
+		next.UnhealthySince = now
 	}
 	if !exists && len(state.Observed) >= 2048 {
 		return false
 	}
 	changed := !exists || previous != next
+	// A retry for an older release must not break the new rollout's grace
+	// period. In-flight sends retain their lease; already delivered alerts
+	// retain their recovery latch.
+	if newRelease {
+		if pending, ok := state.Pending[observation.key]; ok && pending.Event.Kind == "failure" && !pending.SlackAlertSent && !pending.LeaseUntil.After(now) {
+			delete(state.Pending, observation.key)
+			changed = true
+		}
+	}
 	event := observation.event
 	shouldQueue := false
-	if observation.failed && (observation.terminal || next.FailureSamples >= 2) {
+	if observation.failed && (observation.terminal || (!next.UnhealthySince.IsZero() && now.Sub(next.UnhealthySince) >= alertDelay)) {
 		// A stable failure alerts once. Retry is owned by its persisted outbox entry.
-		if !previous.FailureNotified && (!previous.Failed || previous.FailureSamples < 2 || (!exists && observation.terminal)) && !pendingFailure(state.Pending[observation.key]) {
+		if !next.FailureQueued && !previous.FailureNotified && !pendingFailure(state.Pending[observation.key]) {
 			event.Kind = "failure"
-			event.Message = "Deployment needs attention. " + event.Message
+			if observation.terminal {
+				event.Message = "Deployment failed. " + event.Message
+			} else {
+				event.Message = fmt.Sprintf("Deployment has not become healthy for %d minutes. %s", int(now.Sub(next.UnhealthySince)/time.Minute), event.Message)
+			}
 			shouldQueue = true
 		}
 	} else if observation.healthy && previous.FailureNotified {
@@ -221,6 +258,9 @@ func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
 		if !queueCD(state, observation.key, observation.app, event) {
 			return false
 		} // don't advance observation: retry next scan
+		if event.Kind == "failure" {
+			next.FailureQueued = true
+		}
 		changed = true
 	}
 	state.Observed[observation.key] = next
@@ -270,13 +310,9 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				if err == nil {
 					complete[appPrefix+"stage/"] = true
 					for _, stage := range stages {
-						terminal := strings.EqualFold(stage.Phase, "Failed") || strings.EqualFold(stage.Phase, "Errored")
-						failed := strings.EqualFold(stage.Health, "Unhealthy") || terminal || stage.Issue != ""
-						healthy := strings.EqualFold(stage.Health, "Healthy") && strings.EqualFold(stage.Phase, "Steady") && stage.Issue == ""
-						event := cdNotification{Environment: stage.EnvName, Message: fmt.Sprintf("CD stage: %s; health: %s; release: %s. Check the app's CD pipeline for details.", stage.Phase, stage.Health, stage.CurrentFreight)}
-						key := notificationKey(app, event)
-						seen[key] = true
-						observations = append(observations, cdLiveObservation{app: app, key: key, state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), event: event, failed: failed, healthy: healthy, terminal: terminal})
+						observation := stageCDObservation(app, stage)
+						seen[observation.key] = true
+						observations = append(observations, observation)
 					}
 				}
 			}
@@ -297,17 +333,9 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				}
 				env := *stored
 				ah.enrichEnvBounded(ctx, app.Name, &env)
-				tag := ""
-				if env.Release != nil {
-					tag = env.Release.Tag
-				}
-				event := cdNotification{Environment: env.EnvName, Tag: tag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Deployment status: " + env.Status.Phase}
-				if env.EnvType == domain.AppEnvPreview {
-					event.Kind = "preview-status"
-				}
-				key := notificationKey(app, event)
-				seen[key] = true
-				observations = append(observations, cdLiveObservation{app: app, key: key, state: env.Status.Phase + "/" + tag + "/" + env.Status.LastDeployed, event: event, failed: env.Status.Phase == domain.StatusDegraded, healthy: env.Status.Phase == domain.StatusHealthy})
+				observation := runtimeCDObservation(app, &env)
+				seen[observation.key] = true
+				observations = append(observations, observation)
 			}
 		}
 	}
@@ -339,6 +367,7 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 		}
 		for _, observation := range observations {
 			observation.successEnabled = org.Integrations.Slack.NotifyOnSuccess
+			observation.alertDelay = deploymentAlertDelay(observation.app, org.Integrations.Slack)
 			if applyCDObservation(state, observation) {
 				changed = true
 			}
@@ -531,4 +560,16 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 	}); err != nil {
 		slog.Warn("CD notification delivery checkpoint failed")
 	}
+}
+
+// Resolve app override > organization default > built-in fallback.
+func deploymentAlertDelay(app *domain.App, cfg rbac.SlackIntegration) time.Duration {
+	minutes := cfg.DeploymentAlertDelayMinutes
+	if app != nil && app.Spec.DeploymentAlertDelayMinutes > 0 {
+		minutes = app.Spec.DeploymentAlertDelayMinutes
+	}
+	if minutes <= 0 {
+		return cdDeploymentGracePeriod
+	}
+	return time.Duration(minutes) * time.Minute
 }

@@ -213,10 +213,36 @@ status and a retry action.
 A separate 30-second reconciler observes Kargo stages and runtime health for
 previews and direct-delivery apps. Disabling automatic promotion does not disable
 notifications. Healthy initial stage observations establish a baseline; an
-existing failure still alerts. Health degradation or a stage issue must appear
-in two observations before alerting; terminal failed/errored phases alert
-immediately. Unknown or progressing states neither resolve a failure nor trigger
-a repeated failure alert. A recovery requires confirmed healthy state and a
+existing failure still alerts after the configured reconciliation grace period (10 minutes by default).
+Health degradation, a stage issue, or an active release waiting for health must
+persist for the configured delay before Slack escalation. Progressing workloads and active
+releases with unknown health are included, so a deployment cannot remain stuck
+silently. Idle stages waiting for their first build or approval do not start a
+rollout timer. Explicit terminal failed/errored promotion phases alert immediately.
+
+Set the organization default in **Organization settings → Deployment notifications →
+Default deployment alert delay (minutes)**. In an app's **Deployment notifications**
+settings, set **Deployment alert delay override (minutes)** for apps that need a
+shorter or longer rollout window. Clear the app field to inherit the organization
+setting. Values are whole minutes from 1 to 1440. These settings do not trigger a
+deployment. Explicit terminal promotion failures still alert immediately.
+
+The API field is `slack.deploymentAlertDelayMinutes` on `/org/integrations` and
+`deploymentAlertDelayMinutes` on app create/update/detail requests and responses.
+Omitting it on update preserves the saved setting. Sending `0` resets the app to
+organization inheritance, or resets the organization to the built-in 10-minute
+default. Existing installations require no migration. Changes to the delay apply
+to subsequent observations using the existing rollout start time.
+
+The timer starts when Suparship first observes the unhealthy rollout, survives
+server restarts, and resets on confirmed health or a newly observed release.
+Changing phase or issue text within the same rollout does not restart it. Slack
+stays quiet during normal reconciliation; GitHub preview comments describe the
+pending deployment. Escalations include elapsed time, stage/workload status,
+available issue details, and troubleshooting steps. Runtime diagnostics include
+suggested fixes when available. Details are bounded; the full diagnostic remains
+in Suparship. An unchanged problem alerts once. Unknown or progressing states do
+not resolve an earlier alert. A recovery requires confirmed healthy state and a
 previously acknowledged Slack failure message. Successful deployment updates are
 opt-in; publishing manifests and accepting a build callback never claim that a
 release is healthy.
