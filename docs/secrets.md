@@ -731,7 +731,7 @@ generated CRs in Git); the runtime is plain ESO + sealed-secrets + ArgoCD.
 
 ### Add multiple app variables or secrets
 
-Choose **Bulk add** in the app Variables & secrets tab. Enter editable key/value
+Choose **+ Add variables or secrets** in the app Variables & secrets tab. Enter editable key/value
 rows, paste a .env block, or paste two spreadsheet columns into a key field.
 Each row has a Secret toggle; **Mark all as secrets** marks the entire batch.
 Secret values are masked in the row editor after marking them.

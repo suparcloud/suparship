@@ -189,8 +189,8 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   assert.equal(configWrites[0].vars.MODEL,"updated-model");
   assert.equal(configWrites[0].vars.URL,"test-url");
   assert.equal(configWrites[0].secretRefs[0].envKey,"TOKEN");
-  await page.getByRole("button", {name:"Bulk add",exact:true}).click();
-  const bulk = page.getByRole("dialog", {name:"Bulk add variables or secrets",exact:true});
+  await page.getByRole("button", {name:"+ Add variables or secrets",exact:true}).click();
+  const bulk = page.getByRole("dialog", {name:"Add variables or secrets",exact:true});
   await bulk.getByLabel("Key 1",{exact:true}).fill("NEW_KEY");
   await bulk.getByLabel("Value 1",{exact:true}).fill("new-value");
   await bulk.getByRole("button",{name:"+ Add",exact:true}).click();

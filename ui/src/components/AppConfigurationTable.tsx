@@ -76,8 +76,7 @@ export function AppConfigurationTable(props: Props) {
         <option value="all">All types</option><option value="variable">Variables</option><option value="secret">Secrets</option>
       </select>
       <button onClick={()=>void load()} disabled={loading || busy || !!editing || bulk}>Refresh</button>
-      <button className="configuration-primary" disabled={loading || busy || bulk} onClick={()=>edit("", "variable", false)}>+ Add variable or secret</button>
-      <button disabled={loading || busy || !!editing || bulk} onClick={()=>setBulk(true)}>Bulk add</button>
+      <button className="configuration-primary" disabled={loading || busy || !!editing || bulk} onClick={()=>setBulk(true)}>+ Add variables or secrets</button>
     </div>
     {error && <p role="alert" className="p-4 text-sm text-red-700">{error}</p>}
     <div className="overflow-x-auto">
@@ -94,7 +93,7 @@ export function AppConfigurationTable(props: Props) {
       {!rows.length && <p className="p-10 text-center text-sm text-gray-500">{loading ? "Loading configuration…" : query ? "No matching keys." : "No configuration in this scope. Add a variable or secret to get started."}</p>}
     </div>
     <div className="configuration-caption">{rows.length} keys · {props.scope} · Secret values are revealed only to project maintainers and above.</div>
-    <ComponentDrawer context="Configuration" title="Bulk add variables or secrets" description="Paste multiple keys, review additions and replacements, then save the batch. Closing discards the draft." open={bulk} onClose={()=>{if (!busy) setBulk(false);}}>
+    <ComponentDrawer context="Configuration" title="Add variables or secrets" description="Enter keys and values or paste multiple entries, then save your changes. Closing discards the draft." open={bulk} onClose={()=>{if (!busy) setBulk(false);}}>
       {bulk && <BulkConfigurationEditor {...props} config={config} secrets={secrets} onBusy={setBusy} onSaved={()=>{void load();}} />}
     </ComponentDrawer>
     <ComponentDrawer context="Configuration" description="Review the key and scope before publishing. Closing discards this edit." open={!!editing} title={review ? "Review configuration change" : editing?.existing ? `Edit ${editing.key}` : "Add variable or secret"} onClose={()=>{setEditing(null);setValue("");setReview(false);}}>
