@@ -152,6 +152,8 @@ type KargoPipelineReader interface {
 
 // KargoStageStatusResult is the DTO returned by KargoPipelineReader.
 type KargoStageStatusResult struct {
+	// PromotionName identifies the active or last completed promotion.
+	PromotionName string
 	// StageName is the full Kargo Stage name, e.g. "color-app-staging".
 	StageName string
 	// EnvName is the suparship environment name derived from the stage name.

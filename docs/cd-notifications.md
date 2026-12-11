@@ -304,3 +304,18 @@ Messages use `chat.postMessage` for parents/replies and `chat.update` for the
 opening summary, both with the existing `chat:write` scope. See Slack's
 [thread and broadcast behavior](https://docs.slack.dev/reference/methods/chat.postMessage/)
 and [message update API](https://docs.slack.dev/reference/methods/chat.update/).
+
+### Initiating user
+
+Slack summaries and replies include **Initiated by**, using the authenticated
+Suparship username (including email-based usernames). Background actions without
+an authenticated session display **System**. Attribution is persisted with the
+rollout and retained on failure, completion, recovery, and summary updates.
+Configuration saves by different users are not coalesced into one rollout.
+Metadata-only app edits do not start configuration rollout notifications.
+
+Manual promotions and redeploys are correlated with the Kargo promotion identity,
+including failures before the target freight becomes current. Store-only
+promotions use the target release. Attribution records are bounded to 512 entries
+and retained for 30 days; older notifications created before attribution was
+available fall back to System.

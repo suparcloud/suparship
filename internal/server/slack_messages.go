@@ -57,10 +57,15 @@ func slackStatus(event cdNotification) string {
 
 func slackPayload(app *domain.App, event cdNotification, channel string, summary bool) map[string]any {
 	title := slackStatus(event)
+	actor := event.Actor
+	if actor == "" {
+		actor = "System"
+	}
 	text := fmt.Sprintf("%s\nSuparship: %s/%s · %s\n%s", title, app.ProjectName, app.Name, event.Environment, event.Message)
+	text += "\nInitiated by: " + actor
 	blocks := []any{map[string]any{"type": "header", "text": slackText(title, 150)}}
 	if summary {
-		fields := []any{slackText("App\n"+app.ProjectName+"/"+app.Name, 2000), slackText("Environment\n"+event.Environment, 2000)}
+		fields := []any{slackText("Initiated by\n"+actor, 2000), slackText("App\n"+app.ProjectName+"/"+app.Name, 2000), slackText("Environment\n"+event.Environment, 2000)}
 		if event.Tag != "" {
 			fields = append(fields, slackText("Image tag\n"+event.Tag, 2000))
 			text += "\nImage tag: " + event.Tag
@@ -92,7 +97,7 @@ func slackPayload(app *domain.App, event cdNotification, channel string, summary
 	if len(actions) > 0 {
 		blocks = append(blocks, map[string]any{"type": "actions", "elements": actions})
 	}
-	blocks = append(blocks, map[string]any{"type": "context", "elements": []any{slackText("Suparship · Updates for this rollout stay in this thread", 300)}})
+	blocks = append(blocks, map[string]any{"type": "context", "elements": []any{slackText("Suparship · Initiated by "+actor+" · Updates stay in this thread", 2000)}})
 	return map[string]any{"channel": channel, "text": slackText(text, 12000)["text"], "blocks": blocks, "mrkdwn": false, "parse": "none", "unfurl_links": false, "unfurl_media": false}
 }
 

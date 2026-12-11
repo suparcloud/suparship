@@ -27,7 +27,9 @@ const cdOutboxLimit = 128
 const cdDeploymentGracePeriod = 10 * time.Minute
 
 type cdObservation struct {
+	Promotion       string
 	ContextID       string
+	Actor           string
 	State           string
 	Failed          bool
 	UnhealthySince  time.Time
@@ -52,6 +54,7 @@ type cdOutboxEntry struct {
 }
 
 type cdOutbox struct {
+	Actors        map[string]deploymentActor
 	SlackThreads  map[string]slackThread
 	Configuration map[string]configRollout
 	Observed      map[string]cdObservation
@@ -60,7 +63,7 @@ type cdOutbox struct {
 }
 
 func newCDOutbox() *cdOutbox {
-	return &cdOutbox{SlackThreads: map[string]slackThread{}, Configuration: map[string]configRollout{}, Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
+	return &cdOutbox{Actors: map[string]deploymentActor{}, SlackThreads: map[string]slackThread{}, Configuration: map[string]configRollout{}, Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
 }
 
 func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
@@ -69,6 +72,9 @@ func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
 		if err := json.Unmarshal([]byte(cm.Data["state.json"]), state); err != nil {
 			return nil, fmt.Errorf("invalid notification state")
 		}
+	}
+	if state.Actors == nil {
+		state.Actors = map[string]deploymentActor{}
 	}
 	if state.SlackThreads == nil {
 		state.SlackThreads = map[string]slackThread{}
@@ -192,6 +198,7 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 type cdLiveObservation struct {
 	app                       *domain.App
 	key, state, release       string
+	promotion                 string
 	event                     cdNotification
 	failed, healthy, terminal bool
 	successEnabled            bool
@@ -215,8 +222,11 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	// A newly observed release gets its own grace period. Changes to health or
 	// issue text within one rollout must not keep restarting the clock.
 	newRelease := observation.release != "" && previous.Release != "" && observation.release != previous.Release
-	if next.ContextID == "" || newRelease || (observation.failed && !previous.Failed && !previous.FailureNotified && exists) {
+	newPromotion := observation.promotion != "" && observation.promotion != previous.Promotion
+	next.Promotion = observation.promotion
+	if next.ContextID == "" || newRelease || newPromotion || (observation.failed && !previous.Failed && !previous.FailureNotified && exists) {
 		next.ContextID = "deployment/" + string(uuid.NewUUID())
+		next.Actor = ""
 	}
 	if observation.release != "" {
 		next.Release = observation.release
@@ -234,6 +244,13 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	if !exists && len(state.Observed) >= 2048 {
 		return false
 	}
+	identity := "release/" + observation.release
+	if observation.promotion != "" {
+		identity = "promotion/" + observation.promotion
+	}
+	if actor, ok := state.Actors[observation.key+"/"+identity]; ok && now.Sub(actor.At) < 30*24*time.Hour {
+		next.Actor = actor.Name
+	}
 	changed := !exists || previous != next
 	// A retry for an older release must not break the new rollout's grace
 	// period. In-flight sends retain their lease; already delivered alerts
@@ -245,6 +262,7 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		}
 	}
 	event := observation.event
+	event.Actor = next.Actor
 	event.ContextID = next.ContextID
 	shouldQueue := false
 	// Configuration tracking owns Slack health messages for the same runtime
@@ -265,6 +283,7 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		event.Kind = "recovery"
 		if previous.ContextID != "" {
 			event.ContextID = previous.ContextID
+			event.Actor = previous.Actor
 		}
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true

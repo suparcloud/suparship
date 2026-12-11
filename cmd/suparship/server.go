@@ -1408,6 +1408,7 @@ func (a *kargoPromoterAdapter) ListAppStageStatuses(ctx context.Context, project
 	for stageName, s := range all {
 		envName := strings.TrimPrefix(stageName, prefix)
 		results = append(results, server.KargoStageStatusResult{
+			PromotionName:         s.PromotionName,
 			StageName:             stageName,
 			EnvName:               envName,
 			Phase:                 s.Phase,

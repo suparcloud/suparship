@@ -215,3 +215,12 @@ func TestCreatePromotion_FailsWhenTargetStageHasNoSteps(t *testing.T) {
 		t.Errorf("error = %q, want it to mention 'defines no promotion steps'", err.Error())
 	}
 }
+
+func TestStageStatusPromotionIdentity(t *testing.T) {
+	for _, tc := range []struct{ current, last, want string }{{"running", "previous", "running"}, {"", "finished", "finished"}, {"", "", ""}} {
+		obj := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"currentPromotion": map[string]any{"name": tc.current}, "lastPromotion": map[string]any{"name": tc.last}}}}
+		if got := parseKargoStageStatus(obj).PromotionName; got != tc.want {
+			t.Fatalf("promotion=%q want %q", got, tc.want)
+		}
+	}
+}

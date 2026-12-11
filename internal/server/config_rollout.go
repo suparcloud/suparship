@@ -21,6 +21,7 @@ import (
 type configRollout struct {
 	ID, Project, App, Environment, URL string
 	Release                            string
+	Actor                              string
 	RequestedAt, ChangedAt             time.Time
 	ProgressObserved                   bool
 	Alerted                            bool
@@ -101,7 +102,7 @@ func (ah *appHandler) configurationChanged(r *http.Request, matches func(*domain
 			// Consecutive variable and secret requests from one batch share a rollout.
 			// Keep the original deadline within the coalescing window. Later saves
 			// start a fresh rollout, even if the preceding rollout was stuck.
-			if exists && now.Sub(previous.RequestedAt) < 30*time.Second {
+			if exists && now.Sub(previous.RequestedAt) < 30*time.Second && previous.Actor == notificationActor(r.Context()) {
 				previous.ChangedAt = now
 				previous.ProgressObserved = false
 				state.Configuration[key] = previous
@@ -122,8 +123,8 @@ func (ah *appHandler) configurationChanged(r *http.Request, matches func(*domain
 				}
 				release = state.Observed[notificationKey(app, event)].Release
 			}
-			rollout := configRollout{Release: release, ID: string(uuid.NewUUID()), Project: project, App: name, Environment: env.EnvName, URL: link, RequestedAt: now, ChangedAt: now}
-			event := cdNotification{ContextID: "configuration/" + rollout.ID, Kind: "configuration-requested", Environment: env.EnvName, URLs: []string{link}, Message: "Variables/secrets updated; waiting for configuration reconciliation and workload rollout. ArgoCD or External Secrets may still be syncing."}
+			rollout := configRollout{Actor: notificationActor(r.Context()), Release: release, ID: string(uuid.NewUUID()), Project: project, App: name, Environment: env.EnvName, URL: link, RequestedAt: now, ChangedAt: now}
+			event := cdNotification{Actor: rollout.Actor, ContextID: "configuration/" + rollout.ID, Kind: "configuration-requested", Environment: env.EnvName, URLs: []string{link}, Message: "Configuration updated; waiting for configuration reconciliation and workload rollout. ArgoCD or External Secrets may still be syncing."}
 			if !queueCD(state, key, app, event) {
 				continue
 			}
@@ -248,6 +249,7 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 	}
 	event := runtimeCDObservation(app, env).event
 	event.ContextID = "configuration/" + rollout.ID
+	event.Actor = rollout.Actor
 	event.PullRequest = 0 // Configuration notifications belong in Slack, not PR comments.
 	event.URLs = []string{rollout.URL}
 	if healthy {
@@ -288,4 +290,24 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 	}
 	state.Configuration[key] = rollout
 	return previous != rollout
+}
+
+// Metadata-only edits do not request a workload rollout. Match the same scopes
+// as value publication, including preview-band overrides.
+func (ah *appHandler) appConfigurationChanged(r *http.Request, req updateAppRequest) {
+	all := req.Values != nil || req.RawValues != nil || req.Components != nil || req.ComponentValues != nil || req.ComponentEnvVars != nil || req.ClusterOverrides != nil || req.EnvRawValues != nil
+	if !all && len(req.EnvComponentValues) == 0 && len(req.EnvComponentEnvVars) == 0 {
+		return
+	}
+	ah.configurationChanged(r, func(env *domain.AppEnvironment) bool {
+		if previewValuesOnly(req) {
+			return env.EnvType == domain.AppEnvPreview
+		}
+		if all {
+			return env.EnvType != domain.AppEnvPreview
+		}
+		_, values := req.EnvComponentValues[env.EnvName]
+		_, vars := req.EnvComponentEnvVars[env.EnvName]
+		return values || vars
+	})
 }

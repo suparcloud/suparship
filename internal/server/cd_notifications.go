@@ -25,6 +25,7 @@ type previewPullRequestKey struct{}
 type cdNotification struct {
 	Kind, Environment, Tag, Message string
 	ContextID                       string
+	Actor                           string
 	SummaryOnly                     bool
 	PullRequest                     int
 	URLs                            []string
@@ -50,6 +51,9 @@ func (s *cdNotificationState) httpClient() *http.Client {
 func (ah *appHandler) notifyCD(ctx context.Context, app *domain.App, event cdNotification) {
 	if app == nil || ah.orgProvider == nil || ah.kubeClient == nil {
 		return
+	}
+	if event.Actor == "" {
+		event.Actor = notificationActor(ctx)
 	}
 	// Persist before acquiring a worker slot; bursts stay in the outbox.
 	enqueueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
