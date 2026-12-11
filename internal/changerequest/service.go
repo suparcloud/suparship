@@ -19,6 +19,7 @@ import (
 )
 
 type Service struct {
+	CheckCurrent func(context.Context) error
 	// RenderValues uses the normal publisher in an isolated directory, without
 	// committing, pushing, or mutating active app state.
 	RenderValues func(context.Context, *domain.App, Scope, []byte) (map[string]any, error)
@@ -602,8 +603,18 @@ func (s *Service) Guard(ctx context.Context, repo string, beforePush bool) error
 		}
 
 		var m Marker
-		if json.Unmarshal(b, &m) != nil || Digest(m.Scope) != Digest(scope) || ValidatePatch(m.Patch) != nil {
+		if json.Unmarshal(b, &m) != nil || m.Scope.Key() != scope.Key() || ValidatePatch(m.Patch) != nil {
 			return fmt.Errorf("invalid merged review marker")
+		}
+		if m.Scope != scope {
+			// A drained scope may be remapped in settings. Its old marker is
+			// harmless only when the exact request was already reconciled.
+			a, err := s.Apps.GetApp(ctx, scope.Project, scope.App)
+			old, recordErr := s.Store.Get(ctx, m.ID)
+			if err != nil || recordErr != nil || Digest(old.Marker()) != Digest(m) || !(a.ReviewReceipts[m.ID] || a.AppliedReviews[scope.Key()] == m.ID) {
+				return fmt.Errorf("previous review mapping has not been reconciled")
+			}
+			continue
 		}
 		if e = s.reconcile(ctx, m); e != nil {
 			return e
@@ -649,6 +660,10 @@ func (s *Service) RunOnce(ctx context.Context) {
 		return
 	}
 	for _, r := range list {
+		scope, enabled := s.Config.Scope(r.Scope.Project, r.Scope.App, r.Scope.Environment)
+		if !enabled || scope != r.Scope {
+			continue
+		}
 		if r.State == "closed" || r.State == "merged" && r.Deployment == "healthy" {
 			continue
 		}
@@ -660,6 +675,9 @@ func (s *Service) RunOnce(ctx context.Context) {
 				return
 			}
 			defer unlock()
+			if s.CheckCurrent != nil && s.CheckCurrent(job) != nil {
+				return
+			}
 			current, e := s.Store.Get(job, r.ID)
 			if e != nil {
 				return

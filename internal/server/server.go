@@ -623,13 +623,14 @@ func (h *SealPublisherHolder) Swap(p SealedTokenPublisher) {
 
 // Config holds server configuration.
 type Config struct {
-	ChangeReviews *changerequest.Service
-	Addr          string
-	UIDir         string             // optional: path to built frontend assets
-	CORSOrigins   []string           // optional: allowed CORS origins
-	Authenticator auth.Authenticator // optional: enables auth endpoints when set
-	OrgProvider   rbac.OrgStore      // optional: enables RBAC-protected routes when set (write ops also require OrgStore)
-	Templates     []*tpl.Template    // optional: pre-loaded templates for /api/v1/templates
+	ChangeReviews       *changerequest.Service
+	ChangeReviewManager *changerequest.Manager
+	Addr                string
+	UIDir               string             // optional: path to built frontend assets
+	CORSOrigins         []string           // optional: allowed CORS origins
+	Authenticator       auth.Authenticator // optional: enables auth endpoints when set
+	OrgProvider         rbac.OrgStore      // optional: enables RBAC-protected routes when set (write ops also require OrgStore)
+	Templates           []*tpl.Template    // optional: pre-loaded templates for /api/v1/templates
 	// ClusterTemplateLoader resolves cluster-stored templates on each
 	// request. When non-nil it is merged with Templates so newly imported
 	// charts surface in the gallery without restarting the server. Built-in
@@ -725,10 +726,11 @@ type Config struct {
 
 // Server is the suparship HTTP API server.
 type Server struct {
-	reviews    *changerequest.Service
-	reviewWake chan struct{}
-	httpServer *http.Server
-	logger     *slog.Logger
+	reviews       *changerequest.Service
+	reviewManager *changerequest.Manager
+	reviewWake    chan struct{}
+	httpServer    *http.Server
+	logger        *slog.Logger
 	// bg tracks detached background work (async pin/unpin tasks) so graceful
 	// shutdown waits for it instead of abandoning it mid git-push. bgCancel
 	// cancels the base context those tasks run under once the drain deadline
@@ -1036,9 +1038,13 @@ func New(cfg Config) *Server {
 			cfg.Logger.Info("secrets management endpoints enabled")
 		}
 		rh.registerRoutes(mux)
-		if cfg.ChangeReviews != nil && rh.appHandler != nil {
+		if (cfg.ChangeReviews != nil || cfg.ChangeReviewManager != nil) && rh.appHandler != nil {
 			rh.reviewWake = reviewWake
-			(&changeRequestHandler{service: cfg.ChangeReviews, rbac: rh}).register(mux)
+			handler := &changeRequestHandler{service: cfg.ChangeReviews, manager: cfg.ChangeReviewManager, rbac: rh}
+			handler.register(mux)
+			if cfg.ChangeReviewManager != nil {
+				handler.registerSettings(mux)
+			}
 		}
 		cfg.Logger.Info("RBAC-protected routes enabled")
 
@@ -1114,6 +1120,11 @@ func New(cfg Config) *Server {
 		if cfg.ChangeReviews != nil {
 			gh.validate = func(repo *gitops.RepoConfig) error {
 				return cfg.ChangeReviews.ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
+			}
+		}
+		if cfg.ChangeReviewManager != nil {
+			gh.validate = func(repo *gitops.RepoConfig) error {
+				return cfg.ChangeReviewManager.ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
 			}
 		}
 		gh.registerRoutes(mux)
@@ -1215,13 +1226,14 @@ func New(cfg Config) *Server {
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		},
-		logger:     cfg.Logger,
-		bg:         &bgWG,
-		bgCancel:   bgCancel,
-		appHandler: appH,
-		reviews:    cfg.ChangeReviews,
-		reviewWake: reviewWake,
-		reads:      reads,
+		logger:        cfg.Logger,
+		bg:            &bgWG,
+		bgCancel:      bgCancel,
+		appHandler:    appH,
+		reviews:       cfg.ChangeReviews,
+		reviewManager: cfg.ChangeReviewManager,
+		reviewWake:    reviewWake,
+		reads:         reads,
 	}
 }
 

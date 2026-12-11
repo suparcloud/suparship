@@ -16,6 +16,9 @@ import (
 )
 
 type Config struct {
+	PrivateKey            string  `json:"-"`
+	WebhookSecret         string  `json:"-"`
+	ArgoToken             string  `json:"-"`
 	Repository            string  `json:"repository"`
 	Branch                string  `json:"branch"`
 	EligibilityRepository string  `json:"eligibilityRepository"`
@@ -75,8 +78,8 @@ func (c Config) Validate() error {
 	if !repoRE.MatchString(c.Repository) || !repoRE.MatchString(c.EligibilityRepository) || c.AppID <= 0 || c.InstallationID <= 0 || c.Branch == "" || strings.HasPrefix(c.Branch, "-") {
 		return fmt.Errorf("change reviews require GitHub repositories, branch and App installation")
 	}
-	if c.PrivateKeyFile == "" || c.WebhookSecretFile == "" || c.ArgoTokenFile == "" || c.ArgoServer == "" || !strings.HasPrefix(c.PublicURL, "https://") {
-		return fmt.Errorf("change reviews require credential files, Argo server and HTTPS publicURL")
+	if (c.PrivateKeyFile == "" && c.PrivateKey == "") || (c.WebhookSecretFile == "" && c.WebhookSecret == "") || (c.ArgoTokenFile == "" && c.ArgoToken == "") || c.ArgoServer == "" || !strings.HasPrefix(c.PublicURL, "https://") {
+		return fmt.Errorf("change reviews require credentials, Argo server and HTTPS publicURL")
 	}
 	seen := map[string]bool{}
 	paths := map[string]bool{}
@@ -247,4 +250,11 @@ type Marker struct {
 
 func (r *Request) Marker() Marker {
 	return Marker{ID: r.ID, Scope: r.Scope, Patch: r.Patch, Before: r.Before, ValuesMode: r.ValuesMode, GitChanges: r.GitChanges}
+}
+
+func Credential(value, filename string) ([]byte, error) {
+	if value != "" {
+		return []byte(value), nil
+	}
+	return os.ReadFile(filename)
 }

@@ -11,7 +11,19 @@ Change reviews are an opt-in path for configuration changes to one existing app 
 - One open request per scope. The author can edit it in Suparship; editing regenerates the branch and invalidates its approval. GitHub supports review and merge, but arbitrary manual edits to generated files are rejected.
 - The existing direct configuration and Kargo promotion paths remain available. This feature does not impose required reviews on all deployments.
 
-## Install
+## Configure in the UI
+
+1. Open **Organization settings → Change reviews** (`/settings/org?tab=change-reviews`) as an organization administrator.
+2. Enter the existing GitOps repository and branch, the platform apps repository used for contributor eligibility, GitHub App/installation IDs, private key, webhook secret, ArgoCD server/token, and Suparship HTTPS public URL. **Verify and save review setup** checks both GitHub repositories and ArgoCD authentication before saving.
+3. Open an app's **Settings → Change reviews**, select a stable environment, enable peer reviews, and choose the component (for composed apps), exact GitOps values path, ArgoCD application, and source position. **Save review enablement** validates the values file and ArgoCD source mapping. Project administrators can manage their own project's scopes.
+4. Edit values and choose **Request peer review**. **Direct save** remains available. The values confirmation also links directly to review setup.
+
+Settings take effect without a server restart, including across replicas. Configuration and credentials are saved atomically in the Kubernetes Secret `suparship-system/suparship-change-review-settings`; credential contents and operator file paths are never returned by the API. Blank credential inputs preserve saved values. Enter a new value to rotate a credential. The org secrets-backend selector does not govern this Secret.
+
+Reload the form if another administrator changed the settings. Close pending requests and reconcile merged requests before disabling or remapping a scope. Disable all scopes before changing integration targets. Completed request records are retained. Once review history exists, its GitHub repository and installation cannot be reassigned through this form; credential rotation remains supported. Legacy file configuration below remains supported as the initial configuration; the first UI save adopts its credentials into the managed Secret, which then takes precedence.
+
+## Integration prerequisites
+
 
 Create a GitHub App and install it on the GitOps repository and the platform apps repository used for reviewer eligibility. They can be the same repository. This version uses one installation ID, so both repositories must be accessible to that installation.
 
@@ -27,7 +39,9 @@ The first pending request can register the check names; configure protection and
 
 Provision an ArgoCD API token with Application read/manifest-comparison access for the configured applications. Do not grant sync or override access. The CLI uses TLS verification and gRPC-web. Private CAs must be installed into the container trust store. No production Application is repointed or synchronized to generate a diff. The runtime image includes the ArgoCD 3.2.0 CLI and verifies its release checksum.
 
-Create a Kubernetes Secret in the Suparship installation namespace containing:
+## Optional operator-managed configuration
+
+Instead of configuring through the UI, create a Kubernetes Secret in the Suparship installation namespace containing:
 
 - `config.json`: configuration below, with file paths matching the mount.
 - `github.pem`: GitHub App RSA private key.

@@ -374,6 +374,12 @@ func TestGuardRecoversMissedMergeAndRejectsStalePublisher(t *testing.T) {
 	write(r.Scope.ValuesPath, []byte("replicaCount: 3\nimage:\n  tag: promoted\n"))
 	git("add", ".")
 	git("commit", "-m", "Merged review")
+	savedScope := s.Config.Scopes[0]
+	s.Config.Scopes[0].ArgoApplication = "unreconciled-replacement"
+	if e := s.Guard(ctx, dir, false); e == nil {
+		t.Fatal("unreconciled old mapping accepted")
+	}
+	s.Config.Scopes[0] = savedScope
 	stale, _ := s.Apps.GetApp(ctx, "demo", "api")
 	if e := s.Guard(ctx, dir, false); e != nil {
 		t.Fatal(e)
@@ -398,6 +404,14 @@ func TestGuardRecoversMissedMergeAndRejectsStalePublisher(t *testing.T) {
 	if e := s.Guard(ctx, dir, true); e != nil {
 		t.Fatal("later direct edit must survive", e)
 	}
+	// A settings remap must not let an already applied marker block publishing,
+	// but an unacknowledged marker must still fail closed.
+	originalScope := s.Config.Scopes[0]
+	s.Config.Scopes[0].ArgoApplication = "api-prod-replacement"
+	if e := s.Guard(ctx, dir, false); e != nil {
+		t.Fatal("drained remap blocked", e)
+	}
+	s.Config.Scopes[0] = originalScope
 	if e := os.Remove(filepath.Join(dir, r.Scope.Marker())); e != nil {
 		t.Fatal(e)
 	}
