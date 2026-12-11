@@ -8,10 +8,12 @@ type OrgIntegrations struct {
 	GitHub              GitHubIntegration `json:"github" yaml:"github,omitempty"`
 }
 type SlackIntegration struct {
-	CredentialRef   string `json:"-" yaml:"credentialRef,omitempty"`
-	NotifyOnSuccess bool   `json:"notifyOnSuccess" yaml:"notifyOnSuccess,omitempty"`
-	Enabled         bool   `json:"enabled" yaml:"enabled"`
-	DefaultChannel  string `json:"defaultChannel" yaml:"defaultChannel,omitempty"`
+	// DeploymentAlertDelayMinutes defaults to 10 when unset (zero).
+	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty" yaml:"deploymentAlertDelayMinutes,omitempty"`
+	CredentialRef               string `json:"-" yaml:"credentialRef,omitempty"`
+	NotifyOnSuccess             bool   `json:"notifyOnSuccess" yaml:"notifyOnSuccess,omitempty"`
+	Enabled                     bool   `json:"enabled" yaml:"enabled"`
+	DefaultChannel              string `json:"defaultChannel" yaml:"defaultChannel,omitempty"`
 }
 type GitHubIntegration struct {
 	CredentialRef     string `json:"-" yaml:"credentialRef,omitempty"`

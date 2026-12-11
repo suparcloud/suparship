@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/rbac"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -177,6 +178,7 @@ type cdLiveObservation struct {
 	event                     cdNotification
 	failed, healthy, terminal bool
 	successEnabled            bool
+	alertDelay                time.Duration
 }
 
 func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
@@ -184,6 +186,10 @@ func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
 }
 
 func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now time.Time) bool {
+	alertDelay := observation.alertDelay
+	if alertDelay <= 0 {
+		alertDelay = cdDeploymentGracePeriod
+	}
 	previous, exists := state.Observed[observation.key]
 	next := previous
 	next.State = observation.state
@@ -219,7 +225,7 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	}
 	event := observation.event
 	shouldQueue := false
-	if observation.failed && (observation.terminal || (!next.UnhealthySince.IsZero() && now.Sub(next.UnhealthySince) >= cdDeploymentGracePeriod)) {
+	if observation.failed && (observation.terminal || (!next.UnhealthySince.IsZero() && now.Sub(next.UnhealthySince) >= alertDelay)) {
 		// A stable failure alerts once. Retry is owned by its persisted outbox entry.
 		if !next.FailureQueued && !previous.FailureNotified && !pendingFailure(state.Pending[observation.key]) {
 			event.Kind = "failure"
@@ -361,6 +367,7 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 		}
 		for _, observation := range observations {
 			observation.successEnabled = org.Integrations.Slack.NotifyOnSuccess
+			observation.alertDelay = deploymentAlertDelay(observation.app, org.Integrations.Slack)
 			if applyCDObservation(state, observation) {
 				changed = true
 			}
@@ -553,4 +560,16 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 	}); err != nil {
 		slog.Warn("CD notification delivery checkpoint failed")
 	}
+}
+
+// Resolve app override > organization default > built-in fallback.
+func deploymentAlertDelay(app *domain.App, cfg rbac.SlackIntegration) time.Duration {
+	minutes := cfg.DeploymentAlertDelayMinutes
+	if app != nil && app.Spec.DeploymentAlertDelayMinutes > 0 {
+		minutes = app.Spec.DeploymentAlertDelayMinutes
+	}
+	if minutes <= 0 {
+		return cdDeploymentGracePeriod
+	}
+	return time.Duration(minutes) * time.Minute
 }

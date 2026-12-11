@@ -340,3 +340,23 @@ func TestCDObservationConsumedFailureDoesNotRequeue(t *testing.T) {
 		t.Fatal("new incident after recovery must alert")
 	}
 }
+
+func TestCDObservationConfiguredAlertDelay(t *testing.T) {
+	for _, minutes := range []int{5, 20} {
+		t.Run(fmt.Sprint(minutes), func(t *testing.T) {
+			state, obs := observationFixture()
+			obs.terminal = false
+			obs.alertDelay = time.Duration(minutes) * time.Minute
+			start := time.Now()
+			applyCDObservationAt(state, obs, start)
+			applyCDObservationAt(state, obs, start.Add(obs.alertDelay-time.Second))
+			if len(state.Pending) != 0 {
+				t.Fatal("alert before configured delay")
+			}
+			applyCDObservationAt(state, obs, start.Add(obs.alertDelay))
+			if state.Pending[obs.key].Event.Kind != "failure" {
+				t.Fatal("no alert at configured delay")
+			}
+		})
+	}
+}
