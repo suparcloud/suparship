@@ -982,6 +982,9 @@ func New(cfg Config) *Server {
 				publisher:        cfg.GitOpsPublisher,
 				logger:           cfg.Logger,
 			}
+			if rh.appHandler != nil {
+				ech.onAppConfigurationChanged = rh.appHandler.appVariablesChanged
+			}
 			rh.envConfigHandler = ech
 			cfg.Logger.Info("env config endpoints enabled")
 		}
@@ -993,6 +996,9 @@ func New(cfg Config) *Server {
 				auditor:          cfg.SecretsAuditor,
 				logger:           cfg.Logger,
 				onBackendChanged: cfg.OnSecretBackendChanged,
+			}
+			if rh.appHandler != nil {
+				rh.secretsHandler.onAppSecretsChanged = rh.appHandler.appSecretsChanged
 			}
 			if cfg.KubeClient != nil {
 				rh.secretsHandler.kubeClient = cfg.KubeClient

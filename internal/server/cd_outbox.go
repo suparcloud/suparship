@@ -49,13 +49,14 @@ type cdOutboxEntry struct {
 }
 
 type cdOutbox struct {
-	Observed  map[string]cdObservation
-	Pending   map[string]cdOutboxEntry
-	SlackNext map[string]time.Time
+	Configuration map[string]configRollout
+	Observed      map[string]cdObservation
+	Pending       map[string]cdOutboxEntry
+	SlackNext     map[string]time.Time
 }
 
 func newCDOutbox() *cdOutbox {
-	return &cdOutbox{Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
+	return &cdOutbox{Configuration: map[string]configRollout{}, Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
 }
 
 func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
@@ -64,6 +65,9 @@ func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
 		if err := json.Unmarshal([]byte(cm.Data["state.json"]), state); err != nil {
 			return nil, fmt.Errorf("invalid notification state")
 		}
+	}
+	if state.Configuration == nil {
+		state.Configuration = map[string]configRollout{}
 	}
 	if state.Observed == nil {
 		state.Observed = map[string]cdObservation{}
@@ -279,6 +283,7 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 	if err != nil || org == nil || (!org.Integrations.Slack.Enabled && !org.Integrations.GitHub.Enabled) {
 		return
 	}
+	configurationActive := ah.observeConfigurationRollouts(ctx, org)
 	projects, err := ah.projectStore.List(ctx)
 	if err != nil {
 		ah.flushCDOutbox(ctx)
@@ -311,6 +316,10 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 					complete[appPrefix+"stage/"] = true
 					for _, stage := range stages {
 						observation := stageCDObservation(app, stage)
+						if configurationActive[observation.key] && !observation.terminal {
+							seen[observation.key] = true
+							continue
+						}
 						seen[observation.key] = true
 						observations = append(observations, observation)
 					}
@@ -334,6 +343,10 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				env := *stored
 				ah.enrichEnvBounded(ctx, app.Name, &env)
 				observation := runtimeCDObservation(app, &env)
+				if configurationActive[notificationKey(app, cdNotification{Environment: env.EnvName})] {
+					seen[observation.key] = true
+					continue
+				}
 				seen[observation.key] = true
 				observations = append(observations, observation)
 			}
@@ -357,6 +370,17 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				if entry, ok := state.Pending[key]; ok && entry.Event.Kind != "preview-deleted" && !entry.LeaseUntil.After(time.Now()) {
 					delete(state.Pending, key)
 				}
+			}
+		}
+		for key, rollout := range state.Configuration {
+			prefix := rollout.Project + "/" + rollout.App + "/"
+			if !knownProjects[rollout.Project] || (completeProjects[rollout.Project] && !presentApps[prefix]) {
+				delete(state.Configuration, key)
+				delete(state.Observed, key)
+				if !state.Pending[key].LeaseUntil.After(time.Now()) {
+					delete(state.Pending, key)
+				}
+				changed = true
 			}
 		}
 		for channel, next := range state.SlackNext {
