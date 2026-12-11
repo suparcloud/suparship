@@ -1127,6 +1127,9 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		saved, _ := ah.appStore.GetApp(ctx, projectName, appName)
 		savedEnvs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		if ah.gitOpsPublisher != nil {
+			ah.appConfigurationChanged(r, req)
+		}
 		return http.StatusOK, updateAppResponse{App: appToDetailDTO(saved, savedEnvs)}, nil
 	}
 	if prevCD.EphemeralValidation() && !previewValuesOnly(req) {
@@ -4033,6 +4036,7 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
 			return
 		}
+		ah.recordPromotionActor(r.Context(), projectName, appName, resp)
 		recordAudit(r.Context(), ah.auditor, "app.redeploy", projectName, appName, audit.ResultSuccess,
 			map[string]string{"env": req.TargetEnvironment, "freight": resp.KargoPromotion.Freight})
 		writeJSON(w, http.StatusOK, resp)
@@ -4044,6 +4048,7 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
 		return
 	}
+	ah.recordPromotionActor(r.Context(), projectName, appName, resp)
 	recordAudit(r.Context(), ah.auditor, "app.promote", projectName, appName, audit.ResultSuccess,
 		map[string]string{"to": req.TargetEnvironment})
 	writeJSON(w, http.StatusOK, resp)

@@ -39,7 +39,7 @@ func stageCDObservation(app *domain.App, stage KargoStageStatusResult) cdLiveObs
 		message += "\nNext: open this app and environment in Suparship → CD pipeline. Inspect the Kargo promotion step and ArgoCD Application sync conditions. If sync succeeded, check pod events, image pulls, readiness probes, and ExternalSecret status."
 	}
 	event := cdNotification{Environment: stage.EnvName, Message: message}
-	return cdLiveObservation{app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
+	return cdLiveObservation{promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
 }
 
 func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObservation {

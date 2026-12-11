@@ -27,6 +27,9 @@ const cdOutboxLimit = 128
 const cdDeploymentGracePeriod = 10 * time.Minute
 
 type cdObservation struct {
+	Promotion       string
+	ContextID       string
+	Actor           string
 	State           string
 	Failed          bool
 	UnhealthySince  time.Time
@@ -36,6 +39,8 @@ type cdObservation struct {
 }
 
 type cdOutboxEntry struct {
+	SlackThreadKey, SlackReplyTS       string
+	SlackThread                        *slackThread
 	SlackAlertSent                     bool
 	Successor                          *cdOutboxEntry
 	ID, Project, App, Key              string
@@ -49,6 +54,8 @@ type cdOutboxEntry struct {
 }
 
 type cdOutbox struct {
+	Actors        map[string]deploymentActor
+	SlackThreads  map[string]slackThread
 	Configuration map[string]configRollout
 	Observed      map[string]cdObservation
 	Pending       map[string]cdOutboxEntry
@@ -56,7 +63,7 @@ type cdOutbox struct {
 }
 
 func newCDOutbox() *cdOutbox {
-	return &cdOutbox{Configuration: map[string]configRollout{}, Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
+	return &cdOutbox{Actors: map[string]deploymentActor{}, SlackThreads: map[string]slackThread{}, Configuration: map[string]configRollout{}, Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
 }
 
 func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
@@ -65,6 +72,12 @@ func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
 		if err := json.Unmarshal([]byte(cm.Data["state.json"]), state); err != nil {
 			return nil, fmt.Errorf("invalid notification state")
 		}
+	}
+	if state.Actors == nil {
+		state.Actors = map[string]deploymentActor{}
+	}
+	if state.SlackThreads == nil {
+		state.SlackThreads = map[string]slackThread{}
 	}
 	if state.Configuration == nil {
 		state.Configuration = map[string]configRollout{}
@@ -147,6 +160,12 @@ func queueCD(state *cdOutbox, key string, app *domain.App, event cdNotification)
 	if _, exists := state.Pending[key]; !exists && len(state.Pending) >= cdOutboxLimit {
 		return false
 	}
+	if event.ContextID == "" {
+		event.ContextID = state.Observed[key].ContextID
+		if event.ContextID == "" {
+			event.ContextID = "deployment/" + string(uuid.NewUUID())
+		}
+	}
 	entry := cdOutboxEntry{ID: string(uuid.NewUUID()), Project: app.ProjectName, App: app.Name, Key: key, Event: event, CreatedAt: time.Now()}
 	if current, ok := state.Pending[key]; ok && current.LeaseUntil.After(time.Now()) {
 		current.Successor = &entry
@@ -179,6 +198,7 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 type cdLiveObservation struct {
 	app                       *domain.App
 	key, state, release       string
+	promotion                 string
 	event                     cdNotification
 	failed, healthy, terminal bool
 	successEnabled            bool
@@ -202,6 +222,12 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	// A newly observed release gets its own grace period. Changes to health or
 	// issue text within one rollout must not keep restarting the clock.
 	newRelease := observation.release != "" && previous.Release != "" && observation.release != previous.Release
+	newPromotion := observation.promotion != "" && observation.promotion != previous.Promotion
+	next.Promotion = observation.promotion
+	if next.ContextID == "" || newRelease || newPromotion || (observation.failed && !previous.Failed && !previous.FailureNotified && exists) {
+		next.ContextID = "deployment/" + string(uuid.NewUUID())
+		next.Actor = ""
+	}
 	if observation.release != "" {
 		next.Release = observation.release
 	}
@@ -218,6 +244,13 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	if !exists && len(state.Observed) >= 2048 {
 		return false
 	}
+	identity := "release/" + observation.release
+	if observation.promotion != "" {
+		identity = "promotion/" + observation.promotion
+	}
+	if actor, ok := state.Actors[observation.key+"/"+identity]; ok && now.Sub(actor.At) < 30*24*time.Hour {
+		next.Actor = actor.Name
+	}
 	changed := !exists || previous != next
 	// A retry for an older release must not break the new rollout's grace
 	// period. In-flight sends retain their lease; already delivered alerts
@@ -229,6 +262,8 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		}
 	}
 	event := observation.event
+	event.Actor = next.Actor
+	event.ContextID = next.ContextID
 	shouldQueue := false
 	// Configuration tracking owns Slack health messages for the same runtime
 	// release, but must not block preview comments or recovery of earlier alerts.
@@ -246,6 +281,10 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		}
 	} else if observation.healthy && previous.FailureNotified {
 		event.Kind = "recovery"
+		if previous.ContextID != "" {
+			event.ContextID = previous.ContextID
+			event.Actor = previous.Actor
+		}
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true
 		next.FailureNotified = false
@@ -459,40 +498,14 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 	if !entry.SlackDelivered {
 		if shouldNotifySlack(cfg.Slack, entry.Event) {
 			token, credentialErr := loadIntegrationCredential(deliveryCtx, ah.kubeClient, ah.platformCredentials, cfg, "slackBotToken")
-			creds := map[string][]byte{"slackBotToken": token}
 			channel := app.Spec.SlackChannel
 			if channel == "" {
 				channel = cfg.Slack.DefaultChannel
 			}
 			if credentialErr != nil || channel == "" || len(token) == 0 {
 				deliveryErr = fmt.Errorf("Slack credentials or channel missing")
-			} else {
-				// Reserve channel spacing atomically across replicas.
-				var wait time.Duration
-				err = mutateCDOutbox(deliveryCtx, ah.kubeClient, func(state *cdOutbox) bool {
-					now := time.Now()
-					next := state.SlackNext[channel]
-					if next.Before(now) {
-						next = now
-					}
-					wait = time.Until(next)
-					state.SlackNext[channel] = next.Add(time.Second)
-					return true
-				})
-				if err == nil {
-					err = waitNotification(deliveryCtx, wait)
-				}
-				if err == nil {
-					slackCfg := cfg
-					slackCfg.GitHub.Enabled = false
-					err = deliverCDProviders(deliveryCtx, ah.cdNotifications.httpClient(), slackCfg, creds, app, entry.Event)
-				}
-				if err != nil {
-					deliveryErr = err
-				} else {
-					entry.SlackDelivered = true
-					entry.SlackAlertSent = true
-				}
+			} else if err := ah.deliverSlackEntry(deliveryCtx, app, string(token), channel, &entry); err != nil {
+				deliveryErr = err
 			}
 		} else {
 			entry.SlackDelivered = true
@@ -527,11 +540,19 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 }
 
 func (ah *appHandler) checkpointCDEntry(ctx context.Context, entry cdOutboxEntry) {
-	_ = mutateCDOutbox(ctx, ah.kubeClient, func(state *cdOutbox) bool {
+	_ = ah.checkpointCDEntryResult(ctx, entry)
+}
+
+func (ah *appHandler) checkpointCDEntryResult(ctx context.Context, entry cdOutboxEntry) error {
+	matched := false
+	err := mutateCDOutbox(ctx, ah.kubeClient, func(state *cdOutbox) bool {
+		matched = false
 		current, ok := state.Pending[entry.Key]
 		if !ok || current.ID != entry.ID || current.Lease != entry.Lease {
 			return false
 		}
+		matched = true
+		persistSlackProgress(state, &current, entry)
 		current.SlackAlertSent = entry.SlackAlertSent
 		current.SlackDelivered = entry.SlackDelivered
 		current.GitHubDelivered = entry.GitHubDelivered
@@ -544,6 +565,13 @@ func (ah *appHandler) checkpointCDEntry(ctx context.Context, entry cdOutboxEntry
 		}
 		return true
 	})
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return fmt.Errorf("notification delivery lease changed")
+	}
+	return nil
 }
 
 func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, deliveryErr error) {
@@ -552,6 +580,7 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 		if !ok || current.ID != entry.ID || current.Lease != entry.Lease {
 			return false
 		}
+		persistSlackProgress(state, &current, entry)
 		if current.Successor != nil {
 			state.Pending[entry.Key] = *current.Successor
 			return true
@@ -564,6 +593,7 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 			delete(state.Pending, entry.Key)
 			return true
 		}
+
 		current.SlackAlertSent = entry.SlackAlertSent
 		current.SlackDelivered = entry.SlackDelivered
 		current.GitHubDelivered = entry.GitHubDelivered

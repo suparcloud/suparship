@@ -24,6 +24,9 @@ type previewPullRequestKey struct{}
 
 type cdNotification struct {
 	Kind, Environment, Tag, Message string
+	ContextID                       string
+	Actor                           string
+	SummaryOnly                     bool
 	PullRequest                     int
 	URLs                            []string
 }
@@ -48,6 +51,9 @@ func (s *cdNotificationState) httpClient() *http.Client {
 func (ah *appHandler) notifyCD(ctx context.Context, app *domain.App, event cdNotification) {
 	if app == nil || ah.orgProvider == nil || ah.kubeClient == nil {
 		return
+	}
+	if event.Actor == "" {
+		event.Actor = notificationActor(ctx)
 	}
 	// Persist before acquiring a worker slot; bursts stay in the outbox.
 	enqueueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -96,17 +102,9 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 			channel = cfg.Slack.DefaultChannel
 		}
 		if channel != "" && len(creds["slackBotToken"]) > 0 {
-			payload := map[string]any{"channel": channel, "text": text, "mrkdwn": false, "parse": "none", "unfurl_links": false, "unfurl_media": false}
-			body, err := postNotification(ctx, client, "https://slack.com/api/chat.postMessage", string(creds["slackBotToken"]), payload)
-			var reply struct {
-				OK bool `json:"ok"`
-			}
-			if err != nil || json.Unmarshal(body, &reply) != nil || !reply.OK {
-				if err != nil {
-					failed = append(failed, err)
-				} else {
-					failed = append(failed, fmt.Errorf("Slack rejected notification"))
-				}
+			_, err := sendSlackMessage(ctx, client, string(creds["slackBotToken"]), "chat.postMessage", slackPayload(app, event, channel, true))
+			if err != nil {
+				failed = append(failed, err)
 			}
 		}
 	}
@@ -132,7 +130,7 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 }
 
 func shouldNotifySlack(cfg rbac.SlackIntegration, event cdNotification) bool {
-	return cfg.Enabled && (event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
+	return cfg.Enabled && ((event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
 }
 
 func postNotification(ctx context.Context, client *http.Client, endpoint, token string, payload any) ([]byte, error) {
