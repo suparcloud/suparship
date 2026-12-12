@@ -60,6 +60,9 @@ func (g *GitHub) diffComment(ctx context.Context, r *Request, state, summary str
 	} else {
 		body += "Diff is not currently validated. " + html.EscapeString(summary)
 	}
+	if len(body) > 55000 && state == "success" {
+		body = fmt.Sprintf("### Suparship ArgoCD comparison\n\nRequest `%s` · commit `%s`\n\n<details open><summary>Desired → proposed</summary><pre>%s</pre></details>\n\nOpen Suparship for the full live comparison.", r.ID, r.Head, html.EscapeString(r.DesiredDiff))
+	}
 	if len(body) > 55000 {
 		body = fmt.Sprintf("### Suparship ArgoCD comparison\n\nRequest `%s` · commit `%s`\n\nDiff exceeds GitHub's comment limit. Open this request in Suparship to inspect the full diff.", r.ID, r.Head)
 	}

@@ -287,6 +287,9 @@ func (g *GitHub) Publish(ctx context.Context, r *Request, files map[string][]byt
 		}
 	}
 	r.Head, r.Tree = commit.SHA, tree.SHA
+	if r.PreviewOnly {
+		return nil
+	}
 	if r.PR == 0 {
 		var prs []Pull
 		owner := strings.Split(g.Config.Repository, "/")[0]
@@ -297,9 +300,9 @@ func (g *GitHub) Publish(ctx context.Context, r *Request, files map[string][]byt
 			r.PR, r.URL = prs[0].Number, prs[0].URL
 		} else {
 			var pr Pull
-			body := fmt.Sprintf("Review configuration for **%s/%s · %s**.\n\nRequested by %s.\n\n[Review in Suparship](%s/projects/%s/apps/%s?tab=reviews&environment=%s)\n\nRequest: `%s`. Peer approval and deployment diff checks are required. Merge follows the existing ArgoCD sync policy.", r.Scope.Project, r.Scope.App, r.Scope.Environment, r.Author.User, strings.TrimSuffix(g.Config.PublicURL, "/"), r.Scope.Project, r.Scope.App, r.Scope.Environment, r.ID)
+			body := fmt.Sprintf("Review configuration for **%s/%s · %s**.\n\nRequested by %s.\n\n[Review in Suparship](%s/projects/%s/apps/%s?tab=reviews&environment=%s)\n\nRequest: `%s`. Review the deployment diff before applying. Merge follows the existing ArgoCD sync policy.", r.Scope.Project, r.Scope.App, r.Scope.Environment, r.Author.User, strings.TrimSuffix(g.Config.PublicURL, "/"), r.Scope.Project, r.Scope.App, r.Scope.Environment, r.ID)
 			if g.Config.PublicURL == "" {
-				body = fmt.Sprintf("Review configuration for **%s/%s · %s**.\n\nRequested by %s.\n\nRequest: `%s`. Peer approval and deployment diff checks are required. Merge follows the existing ArgoCD sync policy.", r.Scope.Project, r.Scope.App, r.Scope.Environment, r.Author.User, r.ID)
+				body = fmt.Sprintf("Review configuration for **%s/%s · %s**.\n\nRequested by %s.\n\nRequest: `%s`. Review the deployment diff before applying. Merge follows the existing ArgoCD sync policy.", r.Scope.Project, r.Scope.App, r.Scope.Environment, r.Author.User, r.ID)
 			}
 			if e := g.Do(ctx, "POST", g.repo()+"/pulls", map[string]any{"title": r.Title, "body": body, "head": r.Branch, "base": g.Config.Branch, "draft": false}, &pr); e != nil {
 				return e

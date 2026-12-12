@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import assert from "node:assert/strict";
-for (const scenario of ["enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
+for (const scenario of ["preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
 test(`values editor peer review: ${scenario}`, async ({page}) => {
  const proposals = [];
  const complex = {image:{tag:"v2"},args:["--verbose","--listen=8080"],nested:{list:[1,{enabled:true}],nullable:null},"literal.key":{},empty:[]};
@@ -64,12 +64,17 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path.endsWith("/draft/apply-reviewed")) {
+      proposals.push(route.request().postDataJSON());
+      return route.fulfill({json:{state:"merged"}});
+    }
     if (path.endsWith("/change-requests")) {
       reviewReads++;
       if (scenario === "disabled") return route.fulfill({status:404,contentType:"application/json",body:'{"error":"disabled"}'});
       if (scenario === "html") return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html>app</html>"});
       if (route.request().method() === "POST") {
         proposals.push(route.request().postDataJSON());
+        if(scenario==="preview") return route.fulfill({json:{id:"draft",ready:true,head:"abc123",checkedAt:"2026-01-01T00:00:00Z",desiredDiff:'Modified Deployment/web\nBefore:\n{"replicas":1}\nProposed:\n{"replicas":3}\n\n',diff:"No live differences."}});
         return route.fulfill({status:scenario === "stale" ? 409 : 202,contentType:"application/json",body:JSON.stringify(scenario === "stale" ? {error:"saved values changed since editing began"} : {id:"request-1",state:"preparing"})});
       }
       return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({scope:{component:scenario === "single-app" ? "" : scenario === "wrong-component" ? "worker" : "web"},identity:scenario === "unlinked" ? {} : {login:"alice"},canEdit:true,requests:[]})});
@@ -132,6 +137,22 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  await page.getByRole("button",{name:"Review & save (1)"}).click();
  const dialog = page.getByRole("dialog",{name:"Review component changes"});
  const submit = dialog.getByRole("button",{name:"Request peer review",exact:true});
+ if (scenario==="preview") {
+  await expect(dialog).toContainText("+replicaCount: 3");
+  await dialog.getByRole("button",{name:"Preview ArgoCD diff"}).click();
+  await expect(dialog).toContainText("Modified Deployment/web");
+  await expect(dialog).toContainText("-replicas: 1");
+  await page.screenshot({path:test.info().outputPath("argo-preview.png")});
+  assert.equal(proposals[0].preview,true);
+  assert.equal(writes.length,0);
+  await dialog.getByRole("button",{name:"Live → proposed"}).click();
+  await expect(dialog).toContainText("No live differences.");
+  await dialog.getByRole("button",{name:"Apply reviewed changes"}).click();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(proposals[1],{head:"abc123",compared:"2026-01-01T00:00:00Z"});
+  assert.deepEqual(errors,[]);
+  return;
+ }
  if (scenario === "direct-arbitrary") {
   await dialog.getByRole("button",{name:"Save all component changes"}).click();
   await expect(dialog).toHaveCount(0);

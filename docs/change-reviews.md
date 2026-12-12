@@ -1,6 +1,10 @@
 # Optional change reviews
 
-Change reviews are an opt-in path for configuration changes to one existing app and stable environment. The app's **Change reviews** tab offers **Apply now** and **Request review**. A review creates a GitOps PR, compares Kubernetes manifests with ArgoCD, and accepts a peer's review in either Suparship or GitHub. Merge remains a separate action. Deployment follows the existing ArgoCD sync policy.
+In **Overview → Values → Review & save**, inspect the YAML additions and removals. For one configured component and environment, **Preview ArgoCD diff** creates a temporary Git branch without opening a PR or changing active values. The GitOps comparison isolates the proposed edit. The Live comparison can also show existing cluster drift. Expand a resource to inspect its redacted YAML. Closing the dialog releases the preview branch. The worker expires abandoned previews after an hour.
+
+**Apply reviewed changes** rechecks saved settings, the deployment branch and both comparisons. By default Suparship advances the configured branch to the reviewed commit with a non-forced Git ref update and reconciles the saved overrides using the review marker. GitHub can reject this update under repository rules. Direct save remains available as a separate action.
+
+**Request peer review** creates a GitOps PR for feedback. The Change reviews tab shows the comparison, review activity and resulting commit. Suparship also reconciles PRs merged independently on GitHub. Strict approval mode uses GitHub PR merge after validation.
 
 ## Supported first release
 
@@ -15,7 +19,7 @@ Change reviews are an opt-in path for configuration changes to one existing app 
 
 1. Open **Organization settings → Change reviews** (`/settings/org?tab=change-reviews`). The repository and branch come from **GitOps settings**, and reviewer contributor access is checked against that same repository.
 2. Select **Check existing connections**. Suparship reuses the existing GitOps PAT and its Kubernetes connection to ArgoCD. No second repository, private key, GitHub App, webhook secret, ArgoCD URL, or ArgoCD token is requested. Verification writes a non-required `suparship/connection-test` commit status; it does not change branch protection or deploy anything.
-3. Resolve only the access failures reported. PAT operations use Contents read/write, Pull requests read/write (including PR diff comments), Commit statuses read/write, and Administration read to inspect branch protection. Classic PATs need the appropriate repository scope and repository permissions; fine-grained PATs need these permissions on the existing GitOps repository. The authorizing token stays in GitOps settings and rotation takes effect without restarting.
+3. Resolve only the access failures reported. PAT operations use Contents read/write, Pull requests read/write (including PR diff comments), Commit statuses read/write, and (only for strict approval) Administration read to inspect branch protection. Classic PATs need the appropriate repository scope and repository permissions; fine-grained PATs need these permissions on the existing GitOps repository. The authorizing token stays in GitOps settings and rotation takes effect without restarting.
 4. In **App settings → Change reviews**, select the stable environment, component, GitOps values path, and ArgoCD application/source position. Enable reviews after the mapping validates. Values edits can then use either **Request peer review** or **Direct save**.
 
 ArgoCD comparisons use `argocd --core` with the same Kubernetes identity/cluster as the platform. A private temporary kubeconfig selects the `argocd` namespace without changing the original kubeconfig. Access checks report only denied read/list/watch permissions on Applications, AppProjects, pods, services, ConfigMaps and Secrets, and `create pods/portforward` for repo-server/Redis. No broader RBAC is granted automatically. The temporary file is removed after each command. Normal app access alone may not include the port-forward permission needed for these comparisons.
@@ -84,7 +88,7 @@ For non-chart deployments, set `SUPARSHIP_CHANGE_REVIEWS_CONFIG` to the mounted 
 
 ## Requesting review from app values
 
-In **Overview → Values**, edit any app values for one component and stable environment. Open **Review & save**, enter a review title under **Request peer review instead**, then select **Request peer review**. The proposal contains the complete override document and its saved baseline; the API rejects stale drafts or a component outside the configured scope. Queuing a proposal does not apply the values. Follow **View change request** to its GitOps PR, comparisons and approval state.
+In **Overview → Values**, edit any app values for one component and stable environment. Open **Review & save**, enter a review title under **Invite a peer**, then select **Request peer review**. The proposal contains the complete override document and its saved baseline; the API rejects stale drafts or a component outside the configured scope. Queuing a proposal does not apply the values. Follow **View change request** to its GitOps PR, comparisons and approval state.
 
 **Save all component changes** retains the existing direct-save workflow. A failed review submission keeps your draft. A request still targets one component/environment at a time. Nested edits, arrays and override removals are supported; submitting an empty object removes all overrides. Disabled integrations and unlinked identities are explained inline. Open account linking in the separate Change reviews tab, then use **Check availability again** without leaving your draft.
 

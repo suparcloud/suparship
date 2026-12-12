@@ -221,8 +221,12 @@ type CheckRun struct {
 }
 
 type Request struct {
-	DiffCommentID     int64  `json:"diffCommentID,omitempty"`
-	DiffCommentDigest string `json:"diffCommentDigest,omitempty"`
+	PreviewOnly       bool       `json:"previewOnly,omitempty"`
+	AppliedBy         string     `json:"appliedBy,omitempty"`
+	AppliedAt         *time.Time `json:"appliedAt,omitempty"`
+	ClosedBy          string     `json:"closedBy,omitempty"`
+	DiffCommentID     int64      `json:"diffCommentID,omitempty"`
+	DiffCommentDigest string     `json:"diffCommentDigest,omitempty"`
 
 	ValuesMode  bool                `json:"valuesMode,omitempty"`
 	GitChanges  []ValueChange       `json:"gitChanges,omitempty"`

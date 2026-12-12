@@ -203,6 +203,14 @@ func (f *ghFixture) serve(w http.ResponseWriter, r *http.Request) {
 		} else {
 			w.WriteHeader(404)
 		}
+	case strings.HasSuffix(p, "/git/refs/heads/main"):
+		if r.Method != "PATCH" || body["force"] != false || body["sha"] != f.head {
+			w.WriteHeader(422)
+			return
+		}
+		f.base = f.head
+		f.deployed = Clone(f.files)
+		reply(map[string]any{})
 	case strings.Contains(p, "/git/refs"):
 		reply(map[string]any{})
 	default:
