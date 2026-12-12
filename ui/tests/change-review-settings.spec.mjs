@@ -1,31 +1,30 @@
 import { test, expect } from "@playwright/test";
 
-test("organization setup verifies, preserves credentials, and displays failure", async ({ page }) => {
+test("reviews reuse existing connections and show only missing access", async ({ page }) => {
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
-  let saved={version:"",configured:false,repository:"",branch:"",eligibilityRepository:"",appID:0,installationID:0,argoServer:"",publicURL:"",privateKeyConfigured:false,webhookSecretConfigured:false,argoTokenConfigured:false};
+  let saved={version:"",configured:false,inherited:true,repository:"org/platform-apps",branch:"main"};
   const writes=[];let reject=false;
   await page.route("**/api/v1/**",async route=>{
     if(route.request().url().endsWith("/org/change-reviews")){
       if(route.request().method()==="PUT"){
         const body=route.request().postDataJSON();writes.push(body);
-        if(reject)return route.fulfill({status:409,json:{error:"cannot authenticate with ArgoCD"}});
-        saved={...saved,...Object.fromEntries(Object.entries(body).filter(([key])=>!["privateKey","webhookSecret","argoToken"].includes(key))),version:"1",configured:true,privateKeyConfigured:true,webhookSecretConfigured:true,argoTokenConfigured:true};
+        if(reject)return route.fulfill({status:409,json:{error:"Existing GitOps connection needs Commit statuses write; update that permission in GitOps settings"}});
+        saved={...saved,version:"1",configured:true};
       }
       return route.fulfill({json:saved});
     }
     return route.fulfill({json:{username:"alice",role:"admin"}});
   });
   await page.goto("http://127.0.0.1:5188/tests/interaction.html?org-reviews");
-  for(const [label,value] of [["GitOps repository","org/gitops"],["GitOps branch","main"],["Platform apps repository","org/apps"],["ArgoCD server","argo.example.com"],["Suparship public URL","https://ship.example.com"],["GitHub App ID","1"],["GitHub installation ID","2"],["GitHub App private key (PEM)","fixture-key"],["GitHub webhook secret","fixture-secret"],["ArgoCD token","fixture-token"]])await page.getByLabel(label,{exact:true}).fill(value);
-  await page.getByRole("button",{name:"Verify and save review setup"}).click();
-  await expect(page.getByRole("status")).toContainText("Connections verified and saved");
-  expect(writes[0].privateKey).toBe("fixture-key");
-  await expect(page.getByLabel("GitHub App private key (PEM)")).toHaveValue("");
-  await page.getByRole("button",{name:"Verify and save review setup"}).click();
-  await expect.poll(()=>writes.length).toBe(2);expect(writes[1].argoToken).toBe("");expect(writes[1].version).toBe("1");
-  reject=true;await page.getByLabel("ArgoCD token",{exact:true}).fill("replacement");
-  await page.getByRole("button",{name:"Verify and save review setup"}).click();
-  await expect(page.getByRole("alert")).toHaveText("cannot authenticate with ArgoCD");
+  await expect(page.getByText("org/platform-apps",{exact:true})).toBeVisible();
+  await expect(page.locator("input,textarea")).toHaveCount(0);
+  await page.getByRole("button",{name:"Check existing connections"}).click();
+  await expect(page.getByRole("status")).toContainText("Existing connections verified");
+  expect(writes[0]).toEqual({version:""});
+  reject=true;
+  await page.getByRole("button",{name:"Check existing connections"}).click();
+  await expect(page.getByRole("alert")).toContainText("Commit statuses write");
+  expect(writes[1]).toEqual({version:"1"});
   expect(errors).toEqual([]);
 });
 
@@ -66,6 +65,6 @@ test("app enables each environment independently and keeps failed disable visibl
 test("unconfigured organization links to setup without enabling app reviews",async({page})=>{
   await page.route("**/api/v1/**",route=>route.fulfill({json:{version:"",organizationConfigured:false,canEdit:true,enabled:false,scope:{}}}));
   await page.goto("http://127.0.0.1:5188/tests/interaction.html?app-reviews");
-  await expect(page.getByRole("link",{name:"configure GitHub and ArgoCD"})).toHaveAttribute("href","/settings/org?tab=change-reviews");
+  await expect(page.getByRole("link",{name:"verify the existing connections"})).toHaveAttribute("href","/settings/org?tab=change-reviews");
   await expect(page.getByRole("button",{name:"Save review enablement"})).toBeDisabled();
 });

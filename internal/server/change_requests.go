@@ -32,7 +32,7 @@ func (h *changeRequestHandler) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"/{id}", view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.get })))
 	mux.HandleFunc("PATCH "+base+"/{id}", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.edit })))
 	mux.HandleFunc("POST "+base+"/apply", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.apply })))
-	for _, action := range []string{"reviews", "refresh", "merge", "close"} {
+	for _, action := range []string{"reviews", "refresh", "merge", "close", "apply-reviewed"} {
 		mux.HandleFunc("POST "+base+"/{id}/"+action, edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.action(action) })))
 	}
 	mux.HandleFunc("POST /api/v1/change-reviews/identity", h.rbac.auth.requireAuth(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.link })))
@@ -97,7 +97,7 @@ func (h *changeRequestHandler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []*changerequest.Request{}
 	for _, cr := range all {
-		if cr.Scope.Key() == scope.Key() {
+		if cr.Scope.Key() == scope.Key() && !(cr.PreviewOnly && (cr.State == "preview" || cr.State == "closed")) {
 			out = append(out, cr)
 		}
 	}
@@ -112,7 +112,7 @@ func (h *changeRequestHandler) request(w http.ResponseWriter, r *http.Request) (
 		return nil, false
 	}
 	cr, e := h.service.Store.Get(r.Context(), r.PathValue("id"))
-	if e != nil || cr.Scope.Key() != scope.Key() {
+	if e != nil || cr.Scope.Key() != scope.Key() || (cr.PreviewOnly && cr.State != "merged" && cr.Author.User != sessionFromContext(r.Context()).Username) {
 		writeJSON(w, 404, errorResponse{Error: "change request not found"})
 		return nil, false
 	}
@@ -132,6 +132,7 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Preview      bool                 `json:"preview"`
 		Title        string               `json:"title"`
 		Patch        changerequest.Patch  `json:"patch"`
 		Values       *changerequest.Patch `json:"values"`
@@ -139,6 +140,21 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		Component    *string              `json:"component"`
 	}
 	if !reviewDecode(w, r, &body) {
+		return
+	}
+	if body.Preview {
+		if body.Values == nil || body.ValuesBefore == nil || body.Patch != nil || body.Component == nil || *body.Component != scope.Component {
+			writeJSON(w, 400, errorResponse{Error: "preview requires matching component and saved values"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		cr, err := h.service.Preview(ctx, scope, sessionFromContext(ctx).Username, body.Title, *body.Values, *body.ValuesBefore)
+		if err != nil {
+			writeJSON(w, 409, errorResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, 200, cr)
 		return
 	}
 	h.locked(w, r, func(ctx context.Context) error {
@@ -172,8 +188,9 @@ func (h *changeRequestHandler) action(action string) http.HandlerFunc {
 			return
 		}
 		var body struct {
-			Head    string `json:"head"`
-			Verdict string `json:"verdict"`
+			Head     string `json:"head"`
+			Compared string `json:"compared"`
+			Verdict  string `json:"verdict"`
 		}
 		if !reviewDecode(w, r, &body) {
 			return
@@ -184,13 +201,23 @@ func (h *changeRequestHandler) action(action string) http.HandlerFunc {
 				return nil
 			}
 			var e error
+			actor := sessionFromContext(ctx).Username
+			if cr.PreviewOnly && (cr.State != "preview" || cr.Author.User != actor || (action != "apply-reviewed" && action != "close")) {
+				return fmt.Errorf("preview is private to its author")
+			}
 			switch action {
+			case "apply-reviewed":
+				e = h.service.ApplyReviewed(ctx, cr, body.Head, actor, body.Compared)
 			case "reviews":
 				e = h.service.Review(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Verdict)
 			case "merge":
 				e = h.service.Merge(ctx, cr, body.Head)
 			case "close":
 				e = h.service.Close(ctx, cr)
+				if e == nil {
+					cr.ClosedBy = actor
+					e = h.service.Store.Save(ctx, cr)
+				}
 			case "refresh":
 				e = h.service.Refresh(ctx, cr)
 			}

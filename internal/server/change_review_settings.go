@@ -24,13 +24,27 @@ func (h *changeRequestHandler) organizationSettings(w http.ResponseWriter, r *ht
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	if r.Method == "PUT" {
-		var in changerequest.OrganizationUpdate
-		if !reviewDecode(w, r, &in) {
-			return
-		}
-		if e := h.manager.SaveOrganization(ctx, in); e != nil {
-			writeJSON(w, 409, errorResponse{Error: e.Error()})
-			return
+		if h.manager.Connections != nil {
+			var in struct {
+				Version   string `json:"version"`
+				PublicURL string `json:"publicURL"`
+			}
+			if !reviewDecode(w, r, &in) {
+				return
+			}
+			if e := h.manager.VerifyExisting(ctx, in.Version, in.PublicURL); e != nil {
+				writeJSON(w, 409, errorResponse{Error: e.Error()})
+				return
+			}
+		} else {
+			var in changerequest.OrganizationUpdate
+			if !reviewDecode(w, r, &in) {
+				return
+			}
+			if e := h.manager.SaveOrganization(ctx, in); e != nil {
+				writeJSON(w, 409, errorResponse{Error: e.Error()})
+				return
+			}
 		}
 	}
 	out, e := h.manager.Organization(ctx)

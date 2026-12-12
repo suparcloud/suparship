@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { AppDetail } from "../types";
 import { getApp, updateApp, type UpdateAppRequest } from "../lib/apps";
-import { deepEqual, stringifyOverlay } from "../lib/yamlDoc";
+import { deepEqual } from "../lib/yamlDoc";
+import { ValuesDiff } from "./ReviewDiff";
 import { ValuesReviewRequest } from "./ValuesReviewRequest";
 import { EditorVisibility } from "./EditorVisibility";
 
@@ -21,6 +22,7 @@ export const ComponentDraftContext = createContext<{
 export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDetail; onSaved: () => Promise<void>; children: ReactNode}) {
   const visible = useContext(EditorVisibility);
   const [entries, setEntries] = useState<Record<string, ComponentDraftEntry>>({});
+  const [hasPreview,setHasPreview] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -70,26 +72,30 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     {visible && reviewing && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onKeyDown={e=>{
         if(e.key==="Escape"&&!busy)setReviewing(false);
         if(e.key==="Tab") {
-          const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href]'));
+          const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], summary, [tabindex="0"]')).filter(el=>el.getClientRects().length);
           const first = buttons[0], last = buttons[buttons.length-1];
           if(!first || !last) {e.preventDefault(); return;}
           if(e.shiftKey && document.activeElement===first) {e.preventDefault(); last.focus();}
           else if(!e.shiftKey && document.activeElement===last) {e.preventDefault(); first.focus();}
         }
       }}>
-      <section role="dialog" aria-modal="true" aria-label="Review component changes" className="max-h-[85vh] w-full max-w-3xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
+      <section role="dialog" aria-modal="true" aria-label="Review component changes" className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
         <h2 className="text-xl font-semibold">Review component changes</h2>
-        <p className="my-3 text-sm text-gray-500">Choose direct save or request peer review. Direct save publishes to GitOps and may restart affected workloads; a review request leaves active values unchanged.</p>
+        <p className="my-3 text-sm text-gray-500">Review the YAML below. Preview the deployment impact or invite a peer before applying. Direct save publishes immediately and may restart workloads.</p>
         {drafts.map(d=><div key={d.component}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
           <h3 className="mb-3 font-semibold">{d.component} · {env}</h3>
-          <div className="grid gap-3 sm:grid-cols-2"><div><p className="text-xs text-gray-500">Saved override</p><pre className="mt-2 whitespace-pre-wrap break-all rounded bg-gray-50 p-3 text-xs">{stringifyOverlay(change.before) || "{}"}</pre></div><div><p className="text-xs text-gray-500">Proposed override</p><pre className="mt-2 whitespace-pre-wrap break-all rounded bg-teal-50 p-3 text-xs">{stringifyOverlay(change.after) || "{}"}</pre></div></div>
+          <ValuesDiff before={change.before} after={change.after}/>
         </section>)}</div>)}
-        <ValuesReviewRequest project={data.project} app={data.name} drafts={drafts} busy={busy} setBusy={setBusy} onRequested={env => {
+        <ValuesReviewRequest onPreview={setHasPreview} onApplied={async ()=>{
+          drafts.forEach(d=>d.committed());
+          setEntries({}); setReviewing(false);
+          try {await onSaved();} catch {setError("Published. Refresh to see the latest status.");}
+        }} project={data.project} app={data.name} drafts={drafts} busy={busy} setBusy={setBusy} onRequested={env => {
           drafts.forEach(d => d.discard());
           setEntries({}); setReviewing(false); setError(""); setRequestedEnv(env);
         }} />
         {error && <p role="alert" className="my-3 text-sm text-red-700">{error}</p>}
-        <div className="sticky bottom-0 flex justify-end gap-3 border-t bg-white pt-4"><button autoFocus disabled={busy} onClick={()=>setReviewing(false)} className="rounded border px-4 py-2">Keep editing</button><button disabled={busy || invalid} onClick={()=>void save()} className="rounded bg-cyan-800 px-4 py-2 text-white">{busy ? "Saving…" : "Save all component changes"}</button></div>
+        <div className="sticky bottom-0 flex justify-end gap-3 border-t bg-white pt-4"><button autoFocus disabled={busy} onClick={()=>setReviewing(false)} className="rounded border px-4 py-2">Keep editing</button><button disabled={busy || invalid} onClick={()=>void save()} className={hasPreview ? "rounded border border-slate-300 px-4 py-2 text-slate-700" : "rounded bg-cyan-800 px-4 py-2 text-white"}>{busy ? "Working…" : hasPreview ? "Save directly without rechecking" : "Save all component changes"}</button></div>
       </section>
     </div>}
   </ComponentDraftContext.Provider>;

@@ -32,7 +32,15 @@ type Service struct {
 }
 
 func New(c Config, store *Store, apps domain.AppStore, authz rbac.Authorizer) *Service {
-	return &Service{Config: c, Store: store, Apps: apps, Authz: authz, GitHub: &GitHub{Config: c}, Argo: &Argo{Config: c}}
+	s := &Service{Config: c, Store: store, Apps: apps, Authz: authz, GitHub: &GitHub{Config: c}, Argo: &Argo{Config: c}}
+	s.Argo.DefaultBranch = func(ctx context.Context) (string, error) {
+		var repo struct {
+			DefaultBranch string `json:"default_branch"`
+		}
+		err := s.GitHub.Do(ctx, "GET", s.GitHub.repo(), nil, &repo)
+		return repo.DefaultBranch, err
+	}
+	return s
 }
 func newID() string {
 	b := make([]byte, 16)
@@ -64,17 +72,17 @@ func (s *Service) eligible(ctx context.Context, r *Request, id Identity) (bool, 
 	return s.GitHub.CanReview(ctx, id)
 }
 func (s *Service) Create(ctx context.Context, scope Scope, user, title string, patch Patch) (*Request, error) {
-	return s.create(ctx, scope, user, title, patch, nil, false)
+	return s.create(ctx, scope, user, title, patch, nil, false, false)
 }
 
 // CreateFromValues rejects drafts based on outdated saved overrides.
 func (s *Service) CreateFromValues(ctx context.Context, scope Scope, user, title string, patch Patch, before map[string]any) (*Request, error) {
-	return s.create(ctx, scope, user, title, patch, &before, false)
+	return s.create(ctx, scope, user, title, patch, &before, false, false)
 }
 func (s *Service) CreateValues(ctx context.Context, scope Scope, user, title string, values Patch, before map[string]any) (*Request, error) {
-	return s.create(ctx, scope, user, title, values, &before, true)
+	return s.create(ctx, scope, user, title, values, &before, true, false)
 }
-func (s *Service) create(ctx context.Context, scope Scope, user, title string, patch Patch, before *map[string]any, valuesMode bool) (*Request, error) {
+func (s *Service) create(ctx context.Context, scope Scope, user, title string, patch Patch, before *map[string]any, valuesMode, preview bool) (*Request, error) {
 	if e := ValidatePatch(patch); e != nil {
 		return nil, e
 	}
@@ -82,17 +90,21 @@ func (s *Service) create(ctx context.Context, scope Scope, user, title string, p
 	if title == "" || len(title) > 200 {
 		return nil, fmt.Errorf("title must contain 1–200 characters")
 	}
-	id, e := s.Identity(ctx, user)
-	if e != nil {
-		return nil, e
-	}
-	list, e := s.Store.List(ctx)
-	if e != nil {
-		return nil, e
-	}
-	for _, r := range list {
-		if r.Scope.Key() == scope.Key() && (r.State == "preparing" || r.State == "open") {
-			return nil, fmt.Errorf("this app/environment already has an open request: %s", r.ID)
+	id := Identity{User: user}
+	if !preview {
+		var e error
+		id, e = s.Identity(ctx, user)
+		if e != nil {
+			return nil, e
+		}
+		list, e := s.Store.List(ctx)
+		if e != nil {
+			return nil, e
+		}
+		for _, r := range list {
+			if r.Scope.Key() == scope.Key() && (r.State == "preparing" || r.State == "open") {
+				return nil, fmt.Errorf("this app/environment already has an open request: %s", r.ID)
+			}
 		}
 	}
 	app, e := s.Apps.GetApp(ctx, scope.Project, scope.App)
@@ -130,6 +142,11 @@ func (s *Service) create(ctx context.Context, scope Scope, user, title string, p
 		}
 	}
 	r.Branch = "suparship/change-" + r.ID
+	if preview {
+		r.PreviewOnly = true
+		r.State = "preview"
+		return r, nil
+	}
 	if e = s.Store.Save(ctx, r); e != nil {
 		return nil, e
 	}
@@ -190,12 +207,17 @@ func (s *Service) prepare(ctx context.Context, r *Request) error {
 	// Persist the marker before publishing so a crash can recover its exact
 	// replacement/deletion semantics from the merged Git marker. Keep the job
 	// preparing until publication succeeds, including when rebasing an open PR.
-	r.State = "preparing"
-	if e = s.Store.Save(ctx, r); e != nil {
-		return e
+	if !r.PreviewOnly {
+		r.State = "preparing"
+		if e = s.Store.Save(ctx, r); e != nil {
+			return e
+		}
 	}
 	if e = s.GitHub.Publish(ctx, r, map[string][]byte{r.Scope.ValuesPath: next, r.Scope.Marker(): marker}); e != nil {
 		return e
+	}
+	if r.PreviewOnly {
+		return nil
 	}
 	r.State = "open"
 	r.Ready = false
@@ -241,6 +263,9 @@ func (s *Service) approval(ctx context.Context, r *Request) (bool, error) {
 		}
 	}
 	r.Reviews = reviews
+	if !s.Config.RequireApproval {
+		return true, nil
+	}
 	approved := false
 	for id, v := range latest {
 		ok, e := s.eligible(ctx, r, byID[id])
@@ -262,7 +287,28 @@ func (s *Service) approval(ctx context.Context, r *Request) (bool, error) {
 
 // Refresh always derives PR state from GitHub, making duplicate, delayed and
 // missing webhooks harmless. The caller holds Store.Lock with a bounded context.
-func (s *Service) Refresh(ctx context.Context, r *Request) error {
+func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
+	if r.State == "applying" || (r.State == "merged" && r.AppliedBy != "") {
+		return s.finishApply(ctx, r)
+	}
+	if r.PreviewOnly {
+		if r.State == "preview" && time.Since(r.CreatedAt) > time.Hour {
+			return s.Close(ctx, r)
+		}
+		return nil
+	}
+	// PAT statuses are append-only and limited per context/SHA. Preserve an
+	// unchanged successful status during polling; fail it on any validation error.
+	if s.Config.UseExistingConnections {
+		defer func() {
+			if refreshErr != nil && (r.State == "open" || r.State == "preparing") {
+				failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				_ = s.invalidate(failureCtx, r, "Review validation failed; refresh required.")
+			}
+		}()
+	}
+
 	if r.State == "closed" {
 		return nil
 	}
@@ -326,8 +372,10 @@ func (s *Service) Refresh(ctx context.Context, r *Request) error {
 		_ = s.invalidate(ctx, &actual, "PR head changed outside Suparship. Close this request and create a new proposal.")
 		return fmt.Errorf("PR head changed outside Suparship")
 	}
-	if e = s.invalidate(ctx, r, "Review checks are being refreshed."); e != nil {
-		return e
+	if !s.Config.UseExistingConnections {
+		if e = s.invalidate(ctx, r, "Review checks are being refreshed."); e != nil {
+			return e
+		}
 	}
 	app, e := s.Apps.GetApp(ctx, r.Scope.Project, r.Scope.App)
 	if e != nil {
@@ -352,15 +400,20 @@ func (s *Service) Refresh(ctx context.Context, r *Request) error {
 	if tree != r.Tree {
 		return fmt.Errorf("PR contents differ from generated proposal")
 	}
-	if e = s.GitHub.Protection(ctx); e != nil {
-		return e
+	// A missing repository merge gate must not hide a valid deployment diff.
+	// Keep validation failed and merging disabled while still rendering the proposal.
+	var protectionErr error
+	if s.Config.RequireApproval {
+		protectionErr = s.GitHub.Protection(ctx)
 	}
 	desired, live, e := s.Argo.Diff(ctx, r)
 	if e != nil {
 		return e
 	}
+	if r.DesiredDiff != desired || r.Diff != live || r.CheckedAt.IsZero() {
+		r.CheckedAt = time.Now().UTC()
+	}
 	r.DesiredDiff, r.Diff = desired, live
-	r.CheckedAt = time.Now().UTC()
 	// Check again after slow rendering. Any base movement requires regeneration.
 	base, e = s.GitHub.Base(ctx)
 	if e != nil {
@@ -380,7 +433,12 @@ func (s *Service) Refresh(ctx context.Context, r *Request) error {
 	if e != nil {
 		return e
 	}
-	if e = s.GitHub.Check(ctx, r, "validation", "success", "Scoped files and immutable proposal validated."); e != nil {
+	validationState, validationSummary := "success", "Scoped files and immutable proposal validated."
+	if protectionErr != nil {
+		r.Ready = false
+		validationState, validationSummary = "failure", protectionErr.Error()
+	}
+	if e = s.GitHub.Check(ctx, r, "validation", validationState, validationSummary); e != nil {
 		return e
 	}
 	summary := "ArgoCD desired and live comparisons completed.\n\n```\n" + desired + "\n```\n\nLive → proposed (non-tuning context redacted):\n```\n" + live + "\n```"
@@ -394,10 +452,17 @@ func (s *Service) Refresh(ctx context.Context, r *Request) error {
 	if r.Ready {
 		conclusion = "success"
 	}
-	if e = s.GitHub.Check(ctx, r, "approval", conclusion, "Requires one independent peer with Suparship edit and platform apps repository write access, reviewing this exact head."); e != nil {
+	approvalSummary := "Peer approval is optional. Review the diff before applying; repository merge rules still apply."
+	if s.Config.RequireApproval {
+		approvalSummary = "Requires one independent peer with Suparship edit and platform apps repository write access, reviewing this exact head."
+	}
+	if e = s.GitHub.Check(ctx, r, "approval", conclusion, approvalSummary); e != nil {
 		return e
 	}
 	r.Error = ""
+	if protectionErr != nil {
+		r.Error = protectionErr.Error()
+	}
 	return s.Store.Save(ctx, r)
 }
 func (s *Service) Review(ctx context.Context, r *Request, user, head, verdict string) error {
@@ -493,7 +558,7 @@ func (s *Service) Merge(ctx context.Context, r *Request, head string) error {
 		return e
 	}
 	if !r.Ready || r.Head != head {
-		return fmt.Errorf("peer approval and current checks are required")
+		return fmt.Errorf("current validation and deployment comparisons are required")
 	}
 	if e := s.GitHub.Merge(ctx, r); e != nil {
 		return e
@@ -501,7 +566,7 @@ func (s *Service) Merge(ctx context.Context, r *Request, head string) error {
 	return s.Refresh(ctx, r)
 }
 func (s *Service) Close(ctx context.Context, r *Request) error {
-	if r.State == "merged" {
+	if r.State == "merged" || r.State == "applying" {
 		return fmt.Errorf("merged requests cannot be closed")
 	}
 	if r.PR != 0 {
@@ -515,6 +580,17 @@ func (s *Service) Close(ctx context.Context, r *Request) error {
 		if e = s.GitHub.Close(ctx, r); e != nil {
 			return e
 		}
+	}
+	if r.PreviewOnly {
+		if err := s.removeProposal(ctx, r); err != nil {
+			return err
+		}
+		// Discard private draft contents while retaining cancellation metadata.
+		r.Patch = nil
+		r.Before = nil
+		r.GitChanges = nil
+		r.DesiredDiff = ""
+		r.Diff = ""
 	}
 	r.State = "closed"
 	r.Ready = false
@@ -662,6 +738,9 @@ func (s *Service) RunOnce(ctx context.Context) {
 	for _, r := range list {
 		scope, enabled := s.Config.Scope(r.Scope.Project, r.Scope.App, r.Scope.Environment)
 		if !enabled || scope != r.Scope {
+			continue
+		}
+		if r.State == "preview" && time.Since(r.CreatedAt) < time.Hour {
 			continue
 		}
 		if r.State == "closed" || r.State == "merged" && r.Deployment == "healthy" {
