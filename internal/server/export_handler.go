@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	sigyaml "sigs.k8s.io/yaml"
 
+	"github.com/suparcloud/suparship/internal/changerequest"
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/gitops"
 	"github.com/suparcloud/suparship/internal/rbac"
@@ -28,6 +29,7 @@ import (
 // server configuration into a Helm-compatible values.yaml structure.
 // Secret values are never included — only secret reference names.
 type exportHandler struct {
+	reviewManager         *changerequest.Manager
 	auth                  *authHandler
 	orgProvider           rbac.OrgProvider
 	clusterStore          domain.ClusterStore
@@ -76,18 +78,22 @@ func (h *exportHandler) requireOrgAdmin(next http.HandlerFunc) http.HandlerFunc 
 
 // helmValues mirrors the onboarding-relevant sections of charts/suparship/values.yaml.
 // Only safe-to-export fields are included — never secret values.
+type helmChangeReviews struct {
+	ArgoAPI *changerequest.ArgoAPIReference `json:"argoAPI"`
+}
 type helmValues struct {
-	Org          helmOrg           `json:"org"`
-	Environments []helmEnvironment `json:"environments,omitempty"`
-	Clusters     []helmCluster     `json:"clusters,omitempty"`
-	GitOps       *helmGitOps       `json:"gitops,omitempty"`
-	Secrets      helmSecrets       `json:"secrets"`
-	Registries   []registry.Config `json:"registries,omitempty"`
-	Registry     *helmRegistry     `json:"registry,omitempty"`
-	Templates    *helmTemplates    `json:"templates,omitempty"`
-	Auth         *helmAuth         `json:"auth,omitempty"`
-	Teams        []helmTeam        `json:"teams,omitempty"`
-	RoleBindings []helmRoleBinding `json:"roleBindings,omitempty"`
+	ChangeReviews *helmChangeReviews `json:"changeReviews,omitempty"`
+	Org           helmOrg            `json:"org"`
+	Environments  []helmEnvironment  `json:"environments,omitempty"`
+	Clusters      []helmCluster      `json:"clusters,omitempty"`
+	GitOps        *helmGitOps        `json:"gitops,omitempty"`
+	Secrets       helmSecrets        `json:"secrets"`
+	Registries    []registry.Config  `json:"registries,omitempty"`
+	Registry      *helmRegistry      `json:"registry,omitempty"`
+	Templates     *helmTemplates     `json:"templates,omitempty"`
+	Auth          *helmAuth          `json:"auth,omitempty"`
+	Teams         []helmTeam         `json:"teams,omitempty"`
+	RoleBindings  []helmRoleBinding  `json:"roleBindings,omitempty"`
 	// ExtraObjects carries the platform's credential Secrets sealed against
 	// the tooling cluster's sealed-secrets certificate (includeSecrets=1).
 	// Safe to commit: only that controller's private key can decrypt them.
@@ -221,6 +227,16 @@ func (h *exportHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 		Secrets: helmSecrets{Backend: "k8s"},
 	}
 
+	if h.reviewManager != nil {
+		ref, err := h.reviewManager.ExportArgoAPI(ctx)
+		if err != nil {
+			writeJSON(w, 500, errorResponse{Error: "cannot export review settings"})
+			return
+		}
+		if ref != nil {
+			vals.ChangeReviews = &helmChangeReviews{ArgoAPI: ref}
+		}
+	}
 	h.collectOrg(ctx, &vals)
 	h.collectClusters(ctx, &vals)
 	h.collectGitOps(ctx, &vals)
@@ -562,6 +578,10 @@ func toYAML(v helmValues) string {
 		b.WriteString("# Secret values are NOT included. Reference existing Secrets by name.\n\n")
 	}
 
+	if v.ChangeReviews != nil && v.ChangeReviews.ArgoAPI != nil {
+		ref := v.ChangeReviews.ArgoAPI
+		fmt.Fprintf(&b, "changeReviews:\n  argoAPI:\n    server: %q\n    existingSecret: %q\n    tokenKey: %q\n\n", ref.Server, ref.ExistingSecret, ref.TokenKey)
+	}
 	b.WriteString("org:\n")
 	b.WriteString(fmt.Sprintf("  name: %s\n", yamlQ(v.Org.Name)))
 	b.WriteString(fmt.Sprintf("  displayName: %s\n", yamlQ(v.Org.DisplayName)))

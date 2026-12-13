@@ -23,20 +23,21 @@ type Config struct {
 	GitHubToken            string       `json:"-"`
 	Kubernetes             *rest.Config `json:"-"`
 
-	PrivateKey            string  `json:"-"`
-	WebhookSecret         string  `json:"-"`
-	ArgoToken             string  `json:"-"`
-	Repository            string  `json:"repository"`
-	Branch                string  `json:"branch"`
-	EligibilityRepository string  `json:"eligibilityRepository"`
-	AppID                 int64   `json:"appID"`
-	InstallationID        int64   `json:"installationID"`
-	PrivateKeyFile        string  `json:"privateKeyFile"`
-	WebhookSecretFile     string  `json:"webhookSecretFile"`
-	ArgoServer            string  `json:"argoServer"`
-	ArgoTokenFile         string  `json:"argoTokenFile"`
-	PublicURL             string  `json:"publicURL"`
-	Scopes                []Scope `json:"scopes"`
+	PrivateKey            string            `json:"-"`
+	WebhookSecret         string            `json:"-"`
+	ArgoToken             string            `json:"-"`
+	Repository            string            `json:"repository"`
+	Branch                string            `json:"branch"`
+	EligibilityRepository string            `json:"eligibilityRepository"`
+	AppID                 int64             `json:"appID"`
+	InstallationID        int64             `json:"installationID"`
+	PrivateKeyFile        string            `json:"privateKeyFile"`
+	WebhookSecretFile     string            `json:"webhookSecretFile"`
+	ArgoAPI               *ArgoAPIReference `json:"argoAPI,omitempty"`
+	ArgoServer            string            `json:"argoServer"`
+	ArgoTokenFile         string            `json:"argoTokenFile"`
+	PublicURL             string            `json:"publicURL"`
+	Scopes                []Scope           `json:"scopes"`
 }
 
 type Scope struct {

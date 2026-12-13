@@ -1173,6 +1173,7 @@ func New(cfg Config) *Server {
 
 	if ah != nil {
 		eh := &exportHandler{
+			reviewManager:         cfg.ChangeReviewManager,
 			auth:                  ah,
 			orgProvider:           cfg.OrgProvider,
 			clusterStore:          cfg.ClusterStore,

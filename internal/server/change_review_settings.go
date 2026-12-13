@@ -26,13 +26,14 @@ func (h *changeRequestHandler) organizationSettings(w http.ResponseWriter, r *ht
 	if r.Method == "PUT" {
 		if h.manager.Connections != nil {
 			var in struct {
-				Version   string `json:"version"`
-				PublicURL string `json:"publicURL"`
+				ArgoAPI   *changerequest.ArgoAPIReference `json:"argoAPI"`
+				Version   string                          `json:"version"`
+				PublicURL string                          `json:"publicURL"`
 			}
 			if !reviewDecode(w, r, &in) {
 				return
 			}
-			if e := h.manager.VerifyExisting(ctx, in.Version, in.PublicURL); e != nil {
+			if e := h.manager.VerifyWithArgo(ctx, in.Version, in.PublicURL, in.ArgoAPI); e != nil {
 				writeJSON(w, 409, errorResponse{Error: e.Error()})
 				return
 			}
