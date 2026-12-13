@@ -2,12 +2,13 @@ package changerequest
 
 import (
 	"context"
-	"github.com/suparcloud/suparship/internal/domain"
 	"testing"
+
+	"github.com/suparcloud/suparship/internal/domain"
 )
 
 func TestComponentPreview(t *testing.T) {
-	for _, scenario := range []string{"combined", "duplicate", "stale", "unknown", "unreferenced", "path"} {
+	for _, scenario := range []string{"combined", "failed diff", "duplicate", "stale", "unknown", "unreferenced", "path"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			s, f := fixture(t)
@@ -23,6 +24,9 @@ func TestComponentPreview(t *testing.T) {
 			s.Argo.Run = func(ctx context.Context, args []string) ([]byte, int, error) {
 				if args[1] == "get" {
 					return []byte(`{"spec":{"project":"demo","source":{"repoURL":"https://github.com/org/gitops.git","targetRevision":"main","path":"envs/prod/demo/api","helm":{"valueFiles":["components/web/values.yaml","components/worker/values.yaml"]}}}}`), 0, nil
+				}
+				if scenario == "failed diff" && args[1] == "diff" {
+					return nil, 2, nil
 				}
 				return run(ctx, args)
 			}
@@ -43,6 +47,15 @@ func TestComponentPreview(t *testing.T) {
 				drafts[1].Component = "../web"
 			}
 			r, err := s.PreviewComponents(ctx, scope, drafts)
+			if f.previewRef != "" {
+				t.Fatal("temporary branch was not removed")
+			}
+			if scenario == "failed diff" {
+				if err == nil || len(f.files) != 2 {
+					t.Fatal("expected failure after both files rendered")
+				}
+				return
+			}
 			if scenario != "combined" {
 				if err == nil || len(f.files) != 0 {
 					t.Fatal("invalid batch published")
