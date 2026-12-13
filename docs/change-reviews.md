@@ -1,6 +1,6 @@
 # Optional change reviews
 
-In **Overview → Values → Review & save**, inspect the YAML additions and removals. For one configured component and environment, **Preview ArgoCD diff** creates a temporary Git branch without opening a PR or changing active values. The GitOps comparison isolates the proposed edit. The Live comparison can also show existing cluster drift. Expand a resource to inspect its redacted YAML. Closing the dialog releases the preview branch. The worker expires abandoned previews after an hour.
+In **Overview → Values → Review & save**, inspect the YAML additions and removals. For one or more components in the same environment, **Preview ArgoCD diff** creates a temporary Git branch without opening a PR or changing active values. The GitOps comparison isolates the proposed edit. The Live comparison can also show existing cluster drift. Expand a resource to inspect its redacted YAML. For a combined preview, Suparship renders all edits together and removes the temporary branch immediately after comparison. Use direct save to publish the batch. For a single configured component, closing the dialog releases the preview branch. The worker expires abandoned previews after an hour.
 
 **Apply reviewed changes** rechecks saved settings, the deployment branch and both comparisons. By default Suparship advances the configured branch to the reviewed commit with a non-forced Git ref update and reconciles the saved overrides using the review marker. GitHub can reject this update under repository rules. Direct save remains available as a separate action.
 
@@ -9,7 +9,7 @@ In **Overview → Values → Review & save**, inspect the YAML additions and rem
 ## Supported first release
 
 - GitHub repositories and ArgoCD 3.2-compatible CLI/server comparison APIs.
-- One explicitly configured values file and Argo Application per app/environment; one component for a composed app. Cluster fan-out is not supported.
+- One configured Argo Application per app/environment. Preview can include sibling components whose values files are referenced by that Application. Peer review and reviewed apply use the configured component only. Cluster fan-out is not supported.
 - Any JSON-compatible Helm values object: nested maps, arrays, booleans, numbers, strings, explicit nulls, empty objects and deletions. Arrays and map/scalar transitions are replaced atomically. Omitting a key removes its override; it is distinct from setting the key to null.
 - ArgoCD comparisons include arbitrary rendered resource changes, additions and removals. These are values edits for the selected Application; changing its source/chart configuration or promoting releases still uses the existing workflows. A values change with no rendered effect is allowed and shown explicitly.
 - One open request per scope. The author can edit it in Suparship; editing regenerates the branch and invalidates its approval. GitHub supports review and merge, but arbitrary manual edits to generated files are rejected.
@@ -156,3 +156,17 @@ from a successfully rendered ArgoCD diff, so peers can inspect the proposal whil
 merging remains blocked. ArgoCD sources using `HEAD` are accepted only after
 GitHub confirms that the configured GitOps branch is the default branch; every
 source sharing that repository/branch is pinned to the compared commit.
+
+### ArgoCD API access with Helm
+
+When core mode cannot reach the ArgoCD repo server, reference an existing Secret in the Suparship namespace. Set the server hostname without a URL scheme. This option works independently of the legacy GitHub App settings.
+
+```yaml
+changeReviews:
+  argoAPI:
+    server: argocd.example.com
+    existingSecret: suparship-argocd
+    tokenKey: token
+```
+
+Use a credential with read access to the selected applications and manifests. Restart Suparship after rotating a token supplied through environment variables.

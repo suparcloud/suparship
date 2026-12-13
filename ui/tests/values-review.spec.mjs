@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import assert from "node:assert/strict";
-for (const scenario of ["preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
+for (const scenario of ["multi","preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
 test(`values editor peer review: ${scenario}`, async ({page}) => {
  const proposals = [];
  const complex = {image:{tag:"v2"},args:["--verbose","--listen=8080"],nested:{list:[1,{enabled:true}],nullable:null},"literal.key":{},empty:[]};
@@ -74,6 +74,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
       if (scenario === "html") return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html>app</html>"});
       if (route.request().method() === "POST") {
         proposals.push(route.request().postDataJSON());
+        if(scenario==="multi") return route.fulfill({json:{head:"batch",checkedAt:"2026-01-01T00:00:00Z",desiredDiff:"Web and valkey changes",diff:"Live changes"}});
         if(scenario==="preview") return route.fulfill({json:{id:"draft",ready:true,head:"abc123",checkedAt:"2026-01-01T00:00:00Z",desiredDiff:'Modified Deployment/web\nBefore:\n{"replicas":1}\nProposed:\n{"replicas":3}\n\n',diff:"No live differences."}});
         return route.fulfill({status:scenario === "stale" ? 409 : 202,contentType:"application/json",body:JSON.stringify(scenario === "stale" ? {error:"saved values changed since editing began"} : {id:"request-1",state:"preparing"})});
       }
@@ -134,6 +135,24 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  await editor.fill(["arbitrary","direct-arbitrary"].includes(scenario) ? JSON.stringify(complex) : scenario === "delete-all" ? "{}" : "replicaCount: 3");
  await expect(editor).toContainText(["arbitrary","direct-arbitrary"].includes(scenario) ? "v2" : scenario === "delete-all" ? "{}" : "replicaCount: 3");
  await page.getByRole("button",{name:"Close component drawer"}).click();
+ if(scenario==="multi"){
+  await page.getByRole("button",{name:/^Values/}).nth(1).click();
+  await editor.fill("replicaCount: 4");
+  await expect(editor).toContainText("replicaCount: 4");
+  await page.getByRole("button",{name:"Close component drawer"}).click();
+  await page.getByRole("button",{name:"Review & save (2)"}).click();
+  const modal=page.getByRole("dialog",{name:"Review component changes"});
+  await modal.getByRole("button",{name:"Preview ArgoCD diff"}).click();
+  await expect(modal).toContainText("Web and valkey changes");
+  await expect(modal.getByRole("button",{name:"Apply reviewed changes"})).toHaveCount(0);
+  await modal.getByRole("button",{name:"Live → proposed"}).click();
+  await expect(modal).toContainText("Live changes");
+  assert.equal(proposals.length,1);
+  assert.equal(proposals[0].preview,true);
+  assert.deepEqual(Object.fromEntries(proposals[0].components.map(c=>[c.component,c.values.replicaCount])),{web:3,"valkey-internal":4});
+  assert.equal(writes.length,0);
+  return;
+ }
  await page.getByRole("button",{name:"Review & save (1)"}).click();
  const dialog = page.getByRole("dialog",{name:"Review component changes"});
  const submit = dialog.getByRole("button",{name:"Request peer review",exact:true});

@@ -132,14 +132,30 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Preview      bool                 `json:"preview"`
-		Title        string               `json:"title"`
-		Patch        changerequest.Patch  `json:"patch"`
-		Values       *changerequest.Patch `json:"values"`
-		ValuesBefore *map[string]any      `json:"valuesBefore"`
-		Component    *string              `json:"component"`
+		Components   []changerequest.ComponentDraft `json:"components"`
+		Preview      bool                           `json:"preview"`
+		Title        string                         `json:"title"`
+		Patch        changerequest.Patch            `json:"patch"`
+		Values       *changerequest.Patch           `json:"values"`
+		ValuesBefore *map[string]any                `json:"valuesBefore"`
+		Component    *string                        `json:"component"`
 	}
 	if !reviewDecode(w, r, &body) {
+		return
+	}
+	if body.Components != nil {
+		if !body.Preview || body.Values != nil || body.ValuesBefore != nil || body.Patch != nil || body.Component != nil {
+			writeJSON(w, 400, errorResponse{Error: "expected component preview only"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		result, err := h.service.PreviewComponents(ctx, scope, body.Components)
+		if err != nil {
+			writeJSON(w, 409, errorResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"head": result.Head, "checkedAt": result.CheckedAt, "desiredDiff": result.DesiredDiff, "diff": result.Diff})
 		return
 	}
 	if body.Preview {

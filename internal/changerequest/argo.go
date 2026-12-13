@@ -68,9 +68,14 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	var out limitedBuffer
 	out.limit = 4 << 20
 	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
+	var diagnostic limitedBuffer
+	diagnostic.limit = 8192
+	cmd.Stderr = &diagnostic
 	e := cmd.Run()
 	if e != nil {
+		if strings.Contains(diagnostic.String(), "pods/portforward") && strings.Contains(diagnostic.String(), "forbidden") {
+			return nil, -1, fmt.Errorf("ArgoCD core cannot connect to the repo server. Configure Suparship with the existing ArgoCD API server and token")
+		}
 		if x, ok := e.(*exec.ExitError); ok {
 			return out.Bytes(), x.ExitCode(), nil
 		}
@@ -99,8 +104,11 @@ func githubRepository(repo string) string {
 }
 func (a *Argo) application(ctx context.Context, s Scope) (map[string]any, error) {
 	b, code, e := a.run(ctx, "app", "get", s.ArgoApplication, "-o", "json")
-	if e != nil || code != 0 {
-		return nil, fmt.Errorf("cannot read Argo Application")
+	if e != nil {
+		return nil, e
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("cannot read Argo Application %s. Check the ArgoCD connection and application access", s.ArgoApplication)
 	}
 	var app map[string]any
 	if e = json.Unmarshal(b, &app); e != nil {
@@ -122,6 +130,10 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	if e != nil {
 		return nil, e
 	}
+	return a.positionsForApplication(ctx, s, app)
+}
+func (a *Argo) positionsForApplication(ctx context.Context, s Scope, app map[string]any) ([]int, error) {
+	var e error
 	spec := obj(app["spec"])
 	if spec["project"] != s.Project {
 		return nil, fmt.Errorf("Argo Application project does not match scope")
