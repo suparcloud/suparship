@@ -71,3 +71,38 @@ func TestRevisionTargetsOnlyGitOpsSource(t *testing.T) {
 		t.Fatal(args)
 	}
 }
+
+func TestLiveDiffUsesArgoNamespaceAndChangedResources(t *testing.T) {
+	app := map[string]any{"spec": map[string]any{"destination": map[string]any{"namespace": "demo"}}}
+	old, next := workload(1), workload(3)
+	delete(obj(next["metadata"]), "namespace")
+	noise := workload(4)
+	obj(noise["metadata"])["name"] = "unrelated"
+	cluster := map[string]any{"kind": "Namespace", "apiVersion": "v1", "metadata": map[string]any{"name": "demo"}}
+	before, after := []map[string]any{old, noise}, []map[string]any{next, cluster}
+	normalizeNamespaces(app, before, after)
+	if obj(cluster["metadata"])["namespace"] != nil {
+		t.Fatal("cluster resource assigned a namespace")
+	}
+	raw := []byte("===== apps/Deployment demo/api ======\n- sensitive raw content\n")
+	out, err := liveDiff(raw, before, after)
+	if err != nil || !strings.Contains(out, "Modified apps/v1/Deployment/demo/api") || strings.Contains(out, "unrelated") || strings.Contains(out, "sensitive") || strings.Contains(out, "<nil>") {
+		t.Fatal(out, err)
+	}
+	obj(next["metadata"])["namespace"] = "other"
+	normalizeNamespaces(app, after)
+	out, err = liveDiff([]byte("===== unsupported ======"), before, after)
+	if err != nil || !strings.Contains(out, "Added apps/v1/Deployment/other/api") || !strings.Contains(out, "Removed apps/v1/Deployment/demo/api") {
+		t.Fatal(out, err)
+	}
+}
+func TestTrackingNamespace(t *testing.T) {
+	m := workload(2)
+	meta := obj(m["metadata"])
+	delete(meta, "namespace")
+	meta["annotations"] = map[string]any{"argocd.argoproj.io/tracking-id": "app:apps/Deployment:telephony/api"}
+	normalizeNamespaces(nil, []map[string]any{m})
+	if manifestID(m) != "apps/v1/Deployment/telephony/api" {
+		t.Fatal(manifestID(m))
+	}
+}
