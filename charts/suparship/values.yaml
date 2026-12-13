@@ -406,5 +406,10 @@ extraObjects: []
 # Optional app/environment change reviews. Secret contains config.json plus the
 # credential files referenced in it. See docs/change-reviews.md.
 changeReviews:
+  # Optional existing API credential, independent of legacy review config.
+  argoAPI:
+    server: ""
+    existingSecret: ""
+    tokenKey: token
   enabled: false
   existingSecret: ""

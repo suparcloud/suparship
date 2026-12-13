@@ -57,6 +57,17 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
+            {{- with .Values.changeReviews.argoAPI }}
+            {{- if or .server .existingSecret }}
+            - name: ARGOCD_SERVER
+              value: {{ required "changeReviews.argoAPI.server is required" .server | quote }}
+            - name: ARGOCD_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "changeReviews.argoAPI.existingSecret is required" .existingSecret | quote }}
+                  key: {{ .tokenKey | default "token" | quote }}
+            {{- end }}
+            {{- end }}
             - name: SUPARSHIP_CLUSTER_MODE
               value: kubernetes
             {{- if .Values.changeReviews.enabled }}
