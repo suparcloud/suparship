@@ -18,11 +18,11 @@ In **Overview → Values → Review & save**, inspect the YAML additions and rem
 ## Configure in the UI
 
 1. Open **Organization settings → Change reviews** (`/settings/org?tab=change-reviews`). The repository and branch come from **GitOps settings**, and reviewer contributor access is checked against that same repository.
-2. Select **Check existing connections**. Suparship reuses the existing GitOps PAT and its Kubernetes connection to ArgoCD. No second repository, private key, GitHub App, webhook secret, ArgoCD URL, or ArgoCD token is requested. Verification writes a non-required `suparship/connection-test` commit status; it does not change branch protection or deploy anything.
+2. Select **Check existing connections** to reuse the GitOps PAT and deployment defaults, or configure the ArgoCD API reference below. Verification writes a non-required `suparship/connection-test` commit status; it does not change branch protection or deploy anything.
 3. Resolve only the access failures reported. PAT operations use Contents read/write, Pull requests read/write (including PR diff comments), Commit statuses read/write, and (only for strict approval) Administration read to inspect branch protection. Classic PATs need the appropriate repository scope and repository permissions; fine-grained PATs need these permissions on the existing GitOps repository. The authorizing token stays in GitOps settings and rotation takes effect without restarting.
 4. In **App settings → Change reviews**, select the stable environment, component, GitOps values path, and ArgoCD application/source position. Enable reviews after the mapping validates. Values edits can then use either **Request peer review** or **Direct save**.
 
-ArgoCD comparisons use `argocd --core` with the same Kubernetes identity/cluster as the platform. A private temporary kubeconfig selects the `argocd` namespace without changing the original kubeconfig. Access checks report only denied read/list/watch permissions on Applications, AppProjects, pods, services, ConfigMaps and Secrets, and `create pods/portforward` for repo-server/Redis. No broader RBAC is granted automatically. The temporary file is removed after each command. Normal app access alone may not include the port-forward permission needed for these comparisons.
+Without an API connection, ArgoCD comparisons use `argocd --core` with the same Kubernetes identity/cluster as the platform. A private temporary kubeconfig selects the `argocd` namespace without changing the original kubeconfig. Access checks report only denied read/list/watch permissions on Applications, AppProjects, pods, services, ConfigMaps and Secrets, and `create pods/portforward` for repo-server/Redis. No broader RBAC is granted automatically. The temporary file is removed after each command. Normal app access alone may not include the port-forward permission needed for these comparisons.
 
 Review settings store scope mappings and the verified PAT publisher identity, not copied GitOps or ArgoCD credentials. Existing review settings can be migrated by checking the existing connections. Close or reconcile pending requests first if the publisher or repository changes. Scope disablement remains available when a connection is unavailable. Legacy operator-managed configuration below continues working until migrated.
 
@@ -156,6 +156,14 @@ from a successfully rendered ArgoCD diff, so peers can inspect the proposal whil
 merging remains blocked. ArgoCD sources using `HEAD` are accepted only after
 GitHub confirms that the configured GitOps branch is the default branch; every
 source sharing that repository/branch is pinned to the compared commit.
+
+### Configure ArgoCD API access from the UI
+
+In **Organization → Change reviews**, select **ArgoCD API using a Kubernetes Secret**. Enter the hostname, Secret name and key. Use a dedicated Secret in `suparship-system` with the annotation `suparship.io/argocd-server: argocd.example.com` matching the hostname. The annotation lets the cluster operator authorize the token destination. Use a TLS certificate trusted by Suparship.
+
+**Check and save connection** verifies access before saving. A failed check leaves the saved configuration unchanged. Suparship reads the Secret again on subsequent review requests, including after rotation. To clear the override, select the deployment default and check again. The default uses the deployed API credential when present, otherwise Kubernetes access.
+
+Exported Helm values include the saved reference below. Provision the Secret separately on the target cluster.
 
 ### ArgoCD API access with Helm
 

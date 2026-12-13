@@ -6,6 +6,10 @@ import type { AppDetail } from "../types";
 interface OrganizationSettings {
   version: string; configured: boolean; inherited: boolean; repository: string; branch: string;
   connectionError?: string;
+  savedAPI?: boolean;
+  argoServer?: string;
+  argoTokenConfigured?: boolean;
+  argoAPI?: { server: string; existingSecret: string; tokenKey: string };
 }
 interface Scope {
   project: string; app: string; environment: string; component?: string;
@@ -27,26 +31,33 @@ export function OrgChangeReviewSettings() {
   useEffect(() => {
     let cancelled = false;
     setSettings(null); setError(""); setMessage("");
-    api.get<OrganizationSettings>("/org/change-reviews").then(value => { if (!cancelled) setSettings(value); })
+    api.get<OrganizationSettings>("/org/change-reviews").then(value => { if (!cancelled) setSettings({ ...value, savedAPI: !!value.argoAPI }); })
       .catch(err => { if (!cancelled) setError(err.message); });
     return () => { cancelled = true; };
   }, [reload]);
+  function editArgo(argoAPI: OrganizationSettings["argoAPI"]) {
+    if (!settings) return;
+    setSettings({ ...settings, argoAPI });
+    setMessage("");
+    setError("");
+  }
   async function verify() {
     if (!settings) return;
     setBusy(true); setError(""); setMessage("");
     try {
       const result = await api.put<OrganizationSettings>("/org/change-reviews", {
         version: settings.version,
+        ...(settings.argoAPI || settings.savedAPI ? { argoAPI: settings.argoAPI ?? {} } : {}),
         ...(window.location.protocol === "https:" ? { publicURL: window.location.origin } : {}),
       });
-      setSettings(result);
-      setMessage("Existing connections verified. Enable reviews in each app’s settings.");
+      setSettings({ ...result, savedAPI: !!result.argoAPI });
+      if (result.configured && !result.connectionError) setMessage("Existing connections verified. Enable reviews in each app’s settings.");
     } catch (err) { setError(err instanceof Error ? err.message : "Could not verify review connections"); }
     finally { setBusy(false); }
   }
   return <section className={panelClass}>
     <h2 className="font-semibold text-gray-900">Organization change reviews</h2>
-    <p className="text-sm text-gray-600">Reviews reuse your <Link to="/settings/gitops" className="underline">GitOps connection</Link> and Suparship’s existing Kubernetes access to ArgoCD. No separate repository, token, or private key is needed here. Direct save stays available.</p>
+    <p className="text-sm text-gray-600">Reviews reuse your <Link to="/settings/gitops" className="underline">GitOps connection</Link>. Choose how Suparship reads ArgoCD for deployment diffs. Direct save stays available.</p>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {message && <p role="status" className="text-sm text-green-700">{message}</p>}
     {!settings && !error && <p role="status">Loading review connections…</p>}
@@ -55,14 +66,31 @@ export function OrgChangeReviewSettings() {
         <div><dt className="font-medium">GitOps repository</dt><dd>{settings.repository || "Not configured"}</dd></div>
         <div><dt className="font-medium">Branch</dt><dd>{settings.branch || "Not configured"}</dd></div>
         <div><dt className="font-medium">Reviewer access</dt><dd>Contributor access to this GitOps repository and edit access in Suparship</dd></div>
-        <div><dt className="font-medium">ArgoCD connection</dt><dd>Existing Kubernetes identity, namespace argocd</dd></div>
       </dl>
+      <fieldset disabled={busy} className="max-w-xl space-y-3 text-sm">
+        <legend className="font-medium">ArgoCD connection</legend>
+        <label className="block">Authentication
+          <select className={inputClass} value={settings.argoAPI ? "secret" : "default"}
+            onChange={e => editArgo(e.target.value === "secret" ? { server: "", existingSecret: "", tokenKey: "token" } : undefined)}>
+            <option value="default">{settings.argoTokenConfigured ? "Deployment API connection (" + settings.argoServer + ")" : "Existing Kubernetes identity (argocd)"}</option>
+            <option value="secret">ArgoCD API using a Kubernetes Secret</option>
+          </select>
+        </label>
+        {settings.argoAPI && <>
+          <p>Use a dedicated Secret in suparship-system. Set its suparship.io/argocd-server annotation to the hostname below. API access avoids port forwarding. Never enter the token here.</p>
+          {(["server", "existingSecret", "tokenKey"] as const).map((key, i) =>
+            <label key={key} className="block">{["ArgoCD hostname", "Secret name", "Token key"][i]}
+              <input className={inputClass} autoComplete="off" value={settings.argoAPI![key]}
+                onChange={e => editArgo({ ...settings.argoAPI!, [key]: e.target.value.trim() })} />
+            </label>)}
+          <p>Checking saves the reference on success and includes it in exported Helm values.</p>
+        </>}
+      </fieldset>
       {settings.connectionError && <p role="alert" className="text-sm text-amber-800">{settings.connectionError} <Link to="/settings/gitops" className="underline">Open GitOps settings</Link></p>}
       <p className="text-sm text-gray-600">Check access before enabling reviews. This creates one connection-test commit status on the current GitOps commit and reports missing access. It does not change branch protection or deploy anything.</p>
       <p className="text-sm text-gray-600">PAT reviews use commit statuses and a PR comment for ArgoCD diffs. Other repository writers who can publish statuses remain trusted; PAT statuses cannot be restricted to a GitHub App. Peer approval is optional. Review the proposed values and ArgoCD diff before applying. Existing repository merge rules still apply; direct save remains available.</p>
       <p className="text-sm text-gray-600">Review status is refreshed automatically; no additional webhook setup is required.</p>
-      <button className={buttonClass} type="button" disabled={busy || !!settings.connectionError} onClick={verify}>{busy ? "Checking existing connections…" : "Check existing connections"}</button>
-      {settings.configured && <p className="text-sm text-green-700">Reviews use the existing connections. Enable reviews in an app’s Settings → Change reviews section.</p>}
+      <button className={buttonClass} type="button" disabled={busy || !!settings.connectionError || !!(settings.argoAPI && Object.values(settings.argoAPI).some(v => !v))} onClick={verify}>{busy ? "Checking existing connections…" : settings.argoAPI || settings.savedAPI ? "Check and save connection" : "Check existing connections"}</button>
     </>}
     <button type="button" disabled={busy} className="ml-3 text-sm underline" onClick={() => setReload(n => n + 1)}>Reload connections</button>
   </section>;
