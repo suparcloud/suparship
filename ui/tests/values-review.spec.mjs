@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import assert from "node:assert/strict";
-for (const scenario of ["drawer-direct","multi","preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
+for (const scenario of ["drawer-error","drawer-direct","multi","preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
 test(`values editor peer review: ${scenario}`, async ({page}) => {
  const proposals = [];
  const complex = {image:{tag:"v2"},args:["--verbose","--listen=8080"],nested:{list:[1,{enabled:true}],nullable:null},"literal.key":{},empty:[]};
@@ -90,6 +90,8 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
     if (path.endsWith("/auth/me"))
       data = { username: "maintainer", role: "project_admin" };
     else if (path.endsWith("/apps/voiceai-lk-sh")) {
+      if (scenario === "drawer-error" && route.request().method() === "PATCH")
+        return route.fulfill({status:409,json:{error:"Save conflict"}});
       if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON());
       data = {app};
     }
@@ -134,10 +136,22 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  const editor = page.getByRole("dialog").locator(".cm-content");
  await editor.fill(["arbitrary","direct-arbitrary"].includes(scenario) ? JSON.stringify(complex) : scenario === "delete-all" ? "{}" : "replicaCount: 3");
  await expect(editor).toContainText(["arbitrary","direct-arbitrary"].includes(scenario) ? "v2" : scenario === "delete-all" ? "{}" : "replicaCount: 3");
+ if(scenario==="drawer-error"){
+   await page.getByRole("button",{name:"Save changes (1)"}).click();
+   await expect(page.locator(".component-draft-bar [role=alert]")).toBeVisible();
+   await expect(editor).toBeVisible();
+   await expect(editor).toContainText("replicaCount: 3");
+   await expect(page.getByRole("button",{name:"Save changes (1)"})).toBeEnabled();
+   return;
+ }
  if(scenario==="drawer-direct"){
    const drawer=page.getByRole("dialog");
-   await expect(drawer.getByLabel("Review changes before saving")).not.toBeChecked();
-   await drawer.getByRole("button",{name:"Save changes",exact:true}).click();
+   await expect(page.getByLabel("Review changes before saving")).not.toBeChecked();
+   await expect(drawer.getByLabel("Review changes before saving")).toHaveCount(0);
+   await expect(drawer.getByRole("button",{name:/Save changes/})).toHaveCount(0);
+   await page.getByRole("button",{name:"Save changes (1)"}).click();
+   await expect(drawer).toBeHidden();
+   await expect(page.getByText("Values saved for staging.")).toBeVisible();
    await expect.poll(()=>writes.length).toBe(1);
    await expect(page.getByRole("dialog",{name:"Review component changes"})).toHaveCount(0);
    assert.equal(reviewReads,0);
