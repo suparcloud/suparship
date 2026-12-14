@@ -1,3 +1,4 @@
+import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { AppChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { ChangeReviews } from "../components/ChangeReviews";
 import { AppIntegrationSettings } from "../components/IntegrationSettings";
@@ -1320,6 +1321,7 @@ export function AppDetail() {
   const primaryUrl = currentEnv?.urls[0];
 
   return (
+    <ArgoLinks project={data.project} app={data.name} env={currentEnv?.envName}>
     <div className="app-details space-y-5">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1.5 text-sm text-gray-400">
@@ -1421,6 +1423,7 @@ export function AppDetail() {
               Open app
             </a>
           )}
+          <ArgoLink />
           {/* No Logs button here — the Logs tab is the one way to logs. */}
           <button
             onClick={() => {
@@ -2401,6 +2404,7 @@ export function AppDetail() {
       )}
       {activeTab === "traffic" && <TrafficTab />}
     </div>
+    </ArgoLinks>
   );
 }
 
@@ -5706,6 +5710,7 @@ function ComponentsTable({
                         {comp.type}
                       </span>
                       {componentVisibilityBadge(comp)}
+                      <ArgoLink component={comp.name} />
                     </div>
                     {comp.template && (() => {
                       // Version + upgrade badge for the environment selected at

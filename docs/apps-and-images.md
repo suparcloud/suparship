@@ -112,3 +112,21 @@ Set them per scope on the app's Secrets/Variables tabs. See
 | Secret keys don't reach pods; diagnostic "store not ready" | cluster's secret backend not finished | platform team completes the secret-backend gate on the setup checklist |
 | New image tag doesn't show as freight | tag doesn't match the binding's pattern (default: 7-char git SHA) | push a matching tag, or change the binding's `tagPattern`/`selectionStrategy` |
 | Promote does nothing, no Warehouse exists | no image binding on the app/component | bind an image in the app's image settings |
+
+## Open a workload in ArgoCD
+
+Select an environment and use **ArgoCD** in the app header or beside a component
+name. When several targets are available, choose the cluster and Application.
+The link opens a new tab using your own ArgoCD session and permissions.
+
+Components in a shared Application open the same page. Stateful components in a
+composed app open their dedicated Applications. If every component has a dedicated
+Application, the app header lists those targets. Links follow the generated names
+and can appear before ArgoCD has created the Application.
+
+An organization administrator can set **Settings → GitOps → ArgoCD UI URL**
+to a browser address such as `https://platform.example.com/argo`. Include the
+proxy prefix and omit the Applications page, credentials and query parameters.
+The override is exported as `gitops.argoCDUIURL`. When blank, Suparship uses the
+configured ArgoCD API hostname or `ARGOCD_SERVER`. With no address, links stay
+hidden. No review setup or additional token is required.

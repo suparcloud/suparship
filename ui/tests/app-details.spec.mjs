@@ -87,6 +87,13 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
       if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON());
       data = {app};
     }
+    else if (path.endsWith("/argocd-links")) {
+      const clusters = path.includes("/production/") ? ["east", "west"] : ["dev"];
+      data = clusters.flatMap(cluster => [
+        {cluster, name: cluster, components:["web"], url:"https://argo.example/applications/argocd/" + cluster},
+        {cluster, name: cluster+"-cache", components:["valkey-internal"], dedicated:true, url:"https://argo.example/applications/argocd/" + cluster + "-cache"},
+      ]);
+    }
     else if (path.includes("/environments/"))
       data = {
         environment:
@@ -123,7 +130,19 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   });
   await page.goto("http://127.0.0.1:5188/tests/interaction.html");
   await expect(page.locator(".component-table-row")).toHaveCount(8);
+  const argoApp = page.getByRole("link", {name:"ArgoCD for app"});
+  await expect(argoApp).toHaveAttribute("href", "https://argo.example/applications/argocd/dev");
+  await expect(argoApp).toHaveAttribute("target", "_blank");
+  await expect(page.getByRole("link",{name:"ArgoCD for web"})).toHaveAttribute("href", /argocd\/dev$/);
+  await expect(page.getByRole("link",{name:"ArgoCD for valkey-internal"})).toHaveAttribute("href", /dev-cache$/);
   await page.screenshot({path:test.info().outputPath("overview.png")});
+  await page.getByRole("button", {name:/^production/i}).first().click();
+  await page.getByRole("button",{name:"ArgoCD for valkey-internal"}).click();
+  await expect(page.getByRole("link",{name:/east-cache/})).toHaveAttribute("href", /east-cache$/);
+  await expect(page.getByRole("link",{name:/west-cache/})).toHaveAttribute("href", /west-cache$/);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", {name:/^staging/i}).first().click();
+  await expect(argoApp).toHaveAttribute("href", /argocd\/dev$/);
   assert.equal(reviewReads,0, "normal app editing must not call the optional review API");
   await page
     .getByRole("button", { name: /^Values/ })
