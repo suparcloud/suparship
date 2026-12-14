@@ -333,7 +333,8 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 12");
   await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
   page.once("dialog",dialog=>dialog.accept());
-  await page.getByRole("button",{name:"Discard all",exact:true}).click();
+  await pending.locator("summary").click();
+  await pending.getByRole("button",{name:"Discard changes for valkey-internal · staging"}).click();
   await expect(page.getByRole("region",{name:"Pending component changes"})).toHaveCount(0);
   assert.equal(writes.length,2);
   assert.deepEqual(errors, []);

@@ -1,3 +1,4 @@
+import { Toaster } from "sonner";
 import { ChangeReviews } from "../src/components/ChangeReviews";
 import { OrgChangeReviewSettings, AppChangeReviewSettings } from "../src/components/ChangeReviewSettings";
 import { OrgIntegrationSettings } from "../src/components/IntegrationSettings";
@@ -9,6 +10,7 @@ import { AppDetail } from "../src/pages/AppDetail";
 import "../src/index.css";
 createRoot(document.getElementById("root")!).render(
   <AuthProvider>
+    <Toaster />
     <MemoryRouter initialEntries={[location.search.includes("review-inbox") ? "/review-inbox" : location.search.includes("org-reviews") ? "/org-reviews" : location.search.includes("app-reviews") ? "/app-reviews" : location.search.includes("integrations") ? "/integrations" : location.search.includes("registries") ? "/registries" : "/projects/voiceai/apps/voiceai-lk-sh"]}>
       <div className="bg-gray-50 min-h-screen p-6">
         <Routes>
