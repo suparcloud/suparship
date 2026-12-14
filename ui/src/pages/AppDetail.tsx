@@ -6738,12 +6738,13 @@ function ComponentValuesPanel({
           </p>
         </div>
       )}
-      <div className="inspector-savebar sticky bottom-0 mt-4 flex items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
+      <div className="inspector-savebar sticky bottom-0 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
         <button type="button" disabled={saving} onClick={reloadScope} className="text-xs text-gray-600 hover:text-gray-900">Reload saved values</button>
+          {workspace && dirty && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={workspace.optIn} onChange={e=>workspace.setOptIn(e.target.checked)}/>Review changes before saving</label>}
           <button
             type="button"
             onClick={() => {
-              if (workspace) {workspace.review(); return;}
+              if (workspace) {workspace.submit(); return;}
               const review = dirtyScopes.map(s => `${scopeLabel(s)}:\n${stringifyOverlay(overlayFor(s).overlay)}`).join("\n");
               if (window.confirm(`Publish these overrides for ${comp.name}?\n\n${review}`)) void save();
             }}
@@ -6757,9 +6758,7 @@ function ComponentValuesPanel({
           >
             {saving
               ? "Saving…"
-              : dirtyScopes.length > 1
-                ? `Review & save (${dirtyScopes.length} envs)`
-                : "Review & save"}
+              : workspace ? (workspace.optIn ? "Review changes" : "Save changes") : "Review & save"}
           </button>
       </div>
     </div>

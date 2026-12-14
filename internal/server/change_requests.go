@@ -104,7 +104,7 @@ func (h *changeRequestHandler) list(w http.ResponseWriter, r *http.Request) {
 	id, _ := h.service.Identity(r.Context(), sessionFromContext(r.Context()).Username)
 	sess := sessionFromContext(r.Context())
 	canEdit, _ := h.rbac.authorizer().Authorize(r.Context(), rbac.Identity{Username: sess.Username, Groups: sess.Groups}, scope.Project, rbac.RoleProjectAdmin)
-	writeJSON(w, 200, map[string]any{"scope": scope, "identity": id, "requests": out, "canEdit": canEdit && tokenFromContext(r.Context()) == nil})
+	writeJSON(w, 200, map[string]any{"requireApproval": h.service.Config.RequireApproval, "scope": scope, "identity": id, "requests": out, "canEdit": canEdit && tokenFromContext(r.Context()) == nil})
 }
 func (h *changeRequestHandler) request(w http.ResponseWriter, r *http.Request) (*changerequest.Request, bool) {
 	scope, ok := h.scope(w, r)
@@ -144,8 +144,19 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Components != nil {
-		if !body.Preview || body.Values != nil || body.ValuesBefore != nil || body.Patch != nil || body.Component != nil {
-			writeJSON(w, 400, errorResponse{Error: "expected component preview only"})
+		if body.Values != nil || body.ValuesBefore != nil || body.Patch != nil || body.Component != nil {
+			writeJSON(w, 400, errorResponse{Error: "cannot mix component edits with individual values"})
+			return
+		}
+		if !body.Preview {
+			h.locked(w, r, func(ctx context.Context) error {
+				cr, err := h.service.CreateComponents(ctx, scope, sessionFromContext(ctx).Username, body.Title, body.Components)
+				if err != nil {
+					return err
+				}
+				writeJSON(w, 202, cr)
+				return nil
+			})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
@@ -225,7 +236,7 @@ func (h *changeRequestHandler) action(action string) http.HandlerFunc {
 			case "apply-reviewed":
 				e = h.service.ApplyReviewed(ctx, cr, body.Head, actor, body.Compared)
 			case "reviews":
-				e = h.service.Review(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Verdict)
+				e = h.service.ReviewAs(ctx, cr, rbac.Identity{Username: sessionFromContext(ctx).Username, Groups: sessionFromContext(ctx).Groups}, body.Head, body.Verdict)
 			case "merge":
 				e = h.service.Merge(ctx, cr, body.Head)
 			case "close":

@@ -65,7 +65,7 @@ export function OrgChangeReviewSettings() {
       <dl className="space-y-2 text-sm">
         <div><dt className="font-medium">GitOps repository</dt><dd>{settings.repository || "Not configured"}</dd></div>
         <div><dt className="font-medium">Branch</dt><dd>{settings.branch || "Not configured"}</dd></div>
-        <div><dt className="font-medium">Reviewer access</dt><dd>Contributor access to this GitOps repository and edit access in Suparship</dd></div>
+        <div><dt className="font-medium">Reviewer access</dt><dd>App edit access in Suparship for optional peer reviews</dd></div>
       </dl>
       <fieldset disabled={busy} className="max-w-xl space-y-3 text-sm">
         <legend className="font-medium">ArgoCD connection</legend>
@@ -101,7 +101,7 @@ export function AppChangeReviewSettings({ data, project, currentEnvironment }: {
   const [environment, setEnvironment] = useState(currentEnvironment && environments.some(env => env.envName === currentEnvironment) ? currentEnvironment : environments[0]?.envName ?? "");
   return <section className={panelClass} id="change-review-settings">
     <h3 className="font-semibold text-gray-900">Change reviews</h3>
-    <p className="text-sm text-gray-600">Enable optional GitOps pull requests for one component in each environment. Other edits can still use direct save.</p>
+    <p className="text-sm text-gray-600">Choose the component and values path for each environment. Combined requests can include sibling components used by the same ArgoCD application. Direct save stays available.</p>
     <label className="block text-sm">Review environment<select className={inputClass} value={environment} onChange={e => setEnvironment(e.target.value)}>{environments.map(env => <option key={env.envName}>{env.envName}</option>)}</select></label>
     {environment ? <ScopeForm key={`${project}/${data.name}/${environment}`} data={data} project={project} environment={environment} /> : <p className="text-sm text-gray-600">Add a stable app environment before enabling reviews.</p>}
   </section>;
