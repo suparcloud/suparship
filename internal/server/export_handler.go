@@ -134,6 +134,7 @@ type helmGitOps struct {
 	SubPath         string         `json:"subPath,omitempty"`
 	InitializeRepo  bool           `json:"initializeRepo"`
 	ExistingSecret  string         `json:"existingSecret,omitempty"`
+	ArgoCDUIURL     string         `json:"argoCDUIURL,omitempty"`
 	ArgoCDRepoURL   string         `json:"argoCDRepoURL,omitempty"`
 	KargoGitRepoURL string         `json:"kargoGitRepoURL,omitempty"`
 	GitHub          *helmGitHub    `json:"github,omitempty"`
@@ -376,6 +377,7 @@ func (h *exportHandler) collectGitOps(ctx context.Context, vals *helmValues) {
 		SubPath:         cfg.SubPath,
 		InitializeRepo:  cfg.InitializeRepo,
 		ExistingSecret:  cfg.AuthSecretRef,
+		ArgoCDUIURL:     cfg.ArgoCDUIURL,
 		ArgoCDRepoURL:   cfg.ArgoCDRepoURL,
 		KargoGitRepoURL: cfg.KargoGitRepoURL,
 	}
@@ -645,6 +647,9 @@ func toYAML(v helmValues) string {
 		b.WriteString(fmt.Sprintf("  initializeRepo: %t\n", v.GitOps.InitializeRepo))
 		if v.GitOps.ExistingSecret != "" {
 			b.WriteString(fmt.Sprintf("  existingSecret: %s\n", yamlQ(v.GitOps.ExistingSecret)))
+		}
+		if v.GitOps.ArgoCDUIURL != "" {
+			fmt.Fprintf(&b, "  argoCDUIURL: %s\n", yamlQ(v.GitOps.ArgoCDUIURL))
 		}
 		if v.GitOps.ArgoCDRepoURL != "" {
 			b.WriteString(fmt.Sprintf("  argoCDRepoURL: %s\n", yamlQ(v.GitOps.ArgoCDRepoURL)))

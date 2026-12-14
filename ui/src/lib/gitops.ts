@@ -9,6 +9,7 @@ export interface GitOpsConfig {
   commitAuthorName?: string;
   commitAuthorEmail?: string;
   credentialExpiresAt?: string;
+  argoCDUIURL?: string;
   argoCDRepoURL?: string;
   kargoGitRepoURL?: string;
   initializeRepo: boolean;
@@ -29,6 +30,7 @@ export interface GitOpsCredentials {
 
 export interface GitOpsConfigResponse {
   configured: boolean;
+  defaultArgoCDUIURL?: string;
   /** True when a credential Secret already exists in the cluster. */
   credentialsSet: boolean;
   config?: GitOpsConfig;

@@ -208,6 +208,8 @@ gitops:
     workspace: ""
   # -- ArgoCD-facing repo URL (if different from repoURL, e.g. in-cluster URL)
   argoCDRepoURL: ""
+  # Browser URL for application links, including any proxy path.
+  argoCDUIURL: ""
   # -- Kargo HTTPS repo URL (if different from repoURL)
   kargoGitRepoURL: ""
 

@@ -224,6 +224,7 @@ export function GitOpsSettings() {
   const [config, setConfig] = useState<GitOpsConfig | null>(null);
   const [credentialsSet, setCredentialsSet] = useState(false);
   const [credentials, setCredentials] = useState<GitOpsCredentials>({});
+  const [argoDefault, setArgoDefault] = useState("");
   const [configured, setConfigured] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -237,6 +238,7 @@ export function GitOpsSettings() {
       try {
         const res = await fetchGitOpsConfig();
         if (cancelled) return;
+        setArgoDefault(res.defaultArgoCDUIURL ?? "");
         setConfigured(res.configured);
         setCredentialsSet(res.credentialsSet);
         setConfig(
@@ -401,6 +403,17 @@ export function GitOpsSettings() {
                 update({ subPath: e.target.value || undefined })
               }
               placeholder="gitops/"
+            />
+          </Field>
+
+          <Field label="ArgoCD UI URL" optional
+            help="Opens apps and components in your browser. Leave blank to use the configured ArgoCD hostname when available.">
+            <input
+              type="url"
+              className={inputClass}
+              value={config.argoCDUIURL ?? ""}
+              onChange={e => update({ argoCDUIURL: e.target.value.trim() || undefined })}
+              placeholder={argoDefault || "https://argocd.example.com"}
             />
           </Field>
 
