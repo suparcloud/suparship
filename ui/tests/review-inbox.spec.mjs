@@ -23,6 +23,7 @@ for (const stale of [true, false]) {
     await expect(page.getByLabel("GitHub user token")).toBeHidden();
     await expect(page.getByRole("button",{name:"Apply reviewed changes"})).toHaveCount(stale?0:1);
     if(stale) await expect(page.getByRole("alert")).toContainText("historical");
+    if (!stale) await expect(page.getByRole("button",{name:"Approve"})).toBeEnabled();
     await page.getByRole("button",{name:"ArgoCD diff"}).click();
     await expect(page.getByText("Modified apps/v1/Deployment/api")).toBeVisible();
     await page.getByRole("button",{name:"Live → proposed"}).click();
@@ -31,8 +32,7 @@ for (const stale of [true, false]) {
     await expect(page.getByText(/Created by admin/)).toBeVisible();
     await page.getByRole("combobox").selectOption("2");
     await expect(page.getByRole("button",{name:"Values",exact:true})).toHaveAttribute("aria-pressed","true");
-    await page.getByText("Link GitHub for peer reviews").click();
-    await expect(page.getByLabel("GitHub user token")).toBeVisible();
+    await expect(page.getByLabel("GitHub user token")).toHaveCount(0);
     expect(writes).toEqual([]);
   });
 }

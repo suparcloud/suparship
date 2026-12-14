@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { AppDetail } from "../types";
 import { getApp, updateApp, type UpdateAppRequest } from "../lib/apps";
 import { deepEqual } from "../lib/yamlDoc";
@@ -15,14 +15,18 @@ export interface ComponentDraftEntry {
 }
 export const ComponentDraftContext = createContext<{
   report: (key: string, entry: ComponentDraftEntry | null) => void;
-  review: () => void;
+  submit: () => void;
+  optIn: boolean;
+  setOptIn: (value:boolean)=>void;
   locked: boolean;
 } | null>(null);
 
 export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDetail; onSaved: () => Promise<void>; children: ReactNode}) {
   const visible = useContext(EditorVisibility);
   const [entries, setEntries] = useState<Record<string, ComponentDraftEntry>>({});
-  const [hasPreview,setHasPreview] = useState(false);
+  const [optIn,setOptIn] = useState(false);
+  const [peer,setPeer] = useState(false);
+  const [impact,setImpact] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -38,8 +42,14 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   const count = drafts.reduce((n,d)=>n+Object.keys(d.scopes).length,0);
   const invalid = drafts.some(d=>Object.values(d.scopes).some(s=>s.error));
   const envs = [...new Set(drafts.flatMap(d=>Object.keys(d.scopes)))];
-  const context = useMemo(()=>({report,review:()=>{setError("");setReviewing(true);},locked:busy || reviewing}),[report,busy,reviewing]);
-  useEffect(()=>{if(!visible) setReviewing(false);},[visible]);
+  function submit() {
+    if (!count || invalid || busy || reviewing) return;
+    setError(""); setRequestedEnv("");
+    if (!optIn) { void save(); return; }
+    setPeer(false); setImpact(false); setReviewing(true);
+  }
+  const context = {report, submit, optIn, setOptIn, locked:busy || reviewing};
+  useEffect(()=>{if(!visible || !count) {setReviewing(false);setOptIn(false);}},[visible,count]);
   async function save() {
     setBusy(true); setError("");
     try {
@@ -67,7 +77,8 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     {visible && count > 0 && <div className="component-draft-bar" role="region" aria-label="Pending component changes">
       <div><strong>{count} pending {count === 1 ? "change" : "changes"} across {drafts.length} {drafts.length === 1 ? "component" : "components"}</strong><p>{envs.join(", ")} · Closing editors keeps drafts</p>{invalid && <p role="alert">Fix invalid values before saving.</p>}{error && !reviewing && <p role="alert">{error}</p>}</div>
       <button disabled={busy} onClick={()=>{if(window.confirm("Discard all pending component value changes?")) {drafts.forEach(d=>d.discard());setEntries({});setReviewing(false);}}}>Discard all</button>
-      <button className="draft-primary" disabled={invalid || busy} onClick={()=>{setError("");setReviewing(true);}}>Review & save ({count})</button>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={optIn} disabled={busy} onChange={e=>setOptIn(e.target.checked)}/>Review changes before saving</label>
+      <button className="draft-primary" disabled={invalid || busy} onClick={submit}>{busy ? "Working…" : optIn ? "Review changes" : "Save changes"} ({count})</button>
     </div>}
     {visible && reviewing && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onKeyDown={e=>{
         if(e.key==="Escape"&&!busy)setReviewing(false);
@@ -81,12 +92,12 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
       }}>
       <section role="dialog" aria-modal="true" aria-label="Review component changes" className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
         <h2 className="text-xl font-semibold">Review component changes</h2>
-        <p className="my-3 text-sm text-gray-500">Review the YAML below. Preview the deployment impact or invite a peer before applying. Direct save publishes immediately and may restart workloads.</p>
-        {drafts.map(d=><div key={d.component}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
+        <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. A peer review leaves active values unchanged.</p>
+        {!impact && drafts.map(d=><div key={d.component}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
           <h3 className="mb-3 font-semibold">{d.component} · {env}</h3>
           <ValuesDiff before={change.before} after={change.after}/>
         </section>)}</div>)}
-        <ValuesReviewRequest onPreview={setHasPreview} onApplied={async ()=>{
+        <ValuesReviewRequest peer={peer} setPeer={setPeer} impact={impact} setImpact={setImpact} onSave={save} onCancel={()=>setReviewing(false)} invalid={invalid} onApplied={async ()=>{
           drafts.forEach(d=>d.committed());
           setEntries({}); setReviewing(false);
           try {await onSaved();} catch {setError("Published. Refresh to see the latest status.");}
@@ -95,7 +106,6 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
           setEntries({}); setReviewing(false); setError(""); setRequestedEnv(env);
         }} />
         {error && <p role="alert" className="my-3 text-sm text-red-700">{error}</p>}
-        <div className="sticky bottom-0 flex justify-end gap-3 border-t bg-white pt-4"><button autoFocus disabled={busy} onClick={()=>setReviewing(false)} className="rounded border px-4 py-2">Keep editing</button><button disabled={busy || invalid} onClick={()=>void save()} className={hasPreview ? "rounded border border-slate-300 px-4 py-2 text-slate-700" : "rounded bg-cyan-800 px-4 py-2 text-white"}>{busy ? "Working…" : hasPreview ? "Save directly without rechecking" : "Save all component changes"}</button></div>
       </section>
     </div>}
   </ComponentDraftContext.Provider>;

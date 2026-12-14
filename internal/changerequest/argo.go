@@ -518,6 +518,16 @@ func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
 	if e != nil {
 		return "", "", e
 	}
+	// Recheck every sibling on refresh in case the Application sources changed.
+	for name := range r.ComponentChanges {
+		target, err := componentScope(r.Scope, name)
+		if err != nil {
+			return "", "", err
+		}
+		if _, err = a.positionsForApplication(ctx, target, app); err != nil {
+			return "", "", err
+		}
+	}
 	base, e := a.manifests(ctx, r.Scope, positions, r.Base)
 	if e != nil {
 		return "", "", e

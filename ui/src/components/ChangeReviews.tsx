@@ -5,8 +5,8 @@ import { parseYamlOverlay, stringifyOverlay } from "../lib/yamlDoc";
 import { api, ApiError } from "../lib/api";
 
 type Review = { user: string; githubID: number; verdict: string; origin: string; head: string; at: string };
-type Change = { appliedBy?:string; appliedAt?:string; closedBy?:string; mergedSHA?:string; valuesMode?: boolean; id: string; title: string; state: string; error?: string; head: string; url: string; ready: boolean; patch: Record<string, unknown>; before: Record<string, unknown>; diff?: string; desiredDiff?: string; checkedAt: string; deployment?: string; reviews: Review[]; author: { user: string }; createdAt: string };
-type Response = { scope: { component?: string }; identity: { login?: string; user?: string }; requests: Change[]; canEdit: boolean };
+type Change = { componentChanges?:Record<string,unknown>; appliedBy?:string; appliedAt?:string; closedBy?:string; mergedSHA?:string; valuesMode?: boolean; id: string; title: string; state: string; error?: string; head: string; url: string; ready: boolean; patch: Record<string, unknown>; before: Record<string, unknown>; diff?: string; desiredDiff?: string; checkedAt: string; deployment?: string; reviews: Review[]; author: { user: string }; createdAt: string };
+type Response = { requireApproval?:boolean; scope: { component?: string }; identity: { login?: string; user?: string }; requests: Change[]; canEdit: boolean };
 const inputClass = "rounded border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900";
 const buttonClass = "rounded border border-slate-300 px-3 py-2 text-sm text-slate-800 disabled:opacity-40 hover:bg-slate-100";
 
@@ -77,7 +77,7 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
   if (disabled) return <p className="p-4 text-slate-600">Optional reviews are not enabled for this app and environment. <Link className="underline" to={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}?tab=settings#change-review-settings`}>Configure reviews in app settings</Link> after an organization administrator completes the <Link className="underline" to="/settings/org?tab=change-reviews">GitHub and ArgoCD setup</Link>. Direct save remains available.</p>;
   return <section className="space-y-5 p-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-lg font-semibold">Change reviews · {environment}{data?.scope.component && <span className="font-normal text-slate-500"> / {data.scope.component}</span>}</h2>
+      <h2 className="text-lg font-semibold">Change reviews · {environment}{current?.componentChanges ? <span className="font-normal text-slate-500"> / {Object.keys(current.componentChanges).join(", ")}</span> : data?.scope.component && <span className="font-normal text-slate-500"> / {data.scope.component}</span>}</h2>
       {items.length > 1 && <label className="flex min-w-0 items-center gap-2 text-sm">Request
         <select className={inputClass+" min-w-0 max-w-sm"} value={current?.id} disabled={busy || !!editing} onChange={e=>{setSelected(e.target.value);setView("Values");setMessage("");}}>
           {items.map(r=><option key={r.id} value={r.id}>{r.title} · {reviewStatus(r)}</option>)}
@@ -90,9 +90,9 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
     {!data && !error && <p className="text-slate-600">Loading review configuration…</p>}
     {data && !current && <div className="rounded-xl border border-slate-200 bg-white p-6">
       <h3 className="font-semibold">No review requests yet</h3>
-      <p className="mt-1 text-sm text-slate-600">To start a review, edit values in Overview and choose Request peer review. You can preview the ArgoCD diff before saving.</p>
+      <p className="mt-1 text-sm text-slate-600">To start a review, edit values in Overview, select Review changes before saving, then choose Request peer review. You can preview the ArgoCD diff before saving.</p>
     </div>}
-    {data?.canEdit && !data.identity.login && <details className="space-y-2 text-sm">
+    {data?.canEdit && data.requireApproval && !data.identity.login && <details className="space-y-2 text-sm">
       <summary className="cursor-pointer font-medium text-cyan-800">Link GitHub for peer reviews</summary><p className="text-sm text-slate-600">Use a GitHub user access token to verify your identity. The token is used once and is not stored. Repository actions use the configured GitOps connection.</p>
       <label className="block text-sm">GitHub user token <input aria-label="GitHub user token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} className={`${inputClass} ml-2`} /></label>
       <button className={buttonClass} disabled={busy || !token} onClick={() => { const value = token; setToken(""); void act(() => api.post("/change-reviews/identity", { token: value }), "GitHub account linked."); }}>Link account</button>
@@ -109,14 +109,14 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
       {current.state==="open" && !stale && !current.error && <p className="text-sm text-slate-600">Applying publishes these changes to GitOps for {environment}. Deployment follows the environment policy.</p>}
       {current.reviews?.some(v=>v.head===current.head && v.verdict==="changes_requested") && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">A peer requested changes on this revision. Check the feedback before applying.</p>}
       {data?.canEdit && ["open", "preparing"].includes(current.state) && <div className="flex flex-wrap gap-2">
-        {!stale && !peer && current.state === "open" && <button className={buttonClass} disabled={busy} onClick={() => {
+        {!stale && !peer && !current.componentChanges && current.state === "open" && <button className={buttonClass} disabled={busy} onClick={() => {
           setEditing(current); setTitle(current.title); setValuesText(stringifyOverlay(current.patch));
           setReplicas(current.patch.replicaCount === undefined ? "" : String(current.patch.replicaCount));
           const resources = current.patch.resources as { requests?: { cpu?: string; memory?: string }; limits?: { cpu?: string; memory?: string } } | undefined;
           setCPURequest(resources?.requests?.cpu ?? ""); setMemoryRequest(resources?.requests?.memory ?? "");
           setCPULimit(resources?.limits?.cpu ?? ""); setMemoryLimit(resources?.limits?.memory ?? "");
         }}>Edit proposal</button>}
-        {!stale && peer && data.identity.login && <>
+        {!stale && peer && (!data.requireApproval || data.identity.login) && <>
         <button className={buttonClass} disabled={busy || !current.diff} onClick={() => void act(() => api.post(`${base}/${current.id}/reviews`, { head: current.head, verdict: "approved" }), "Approval recorded. GitHub checks will refresh shortly.")}>Approve</button>
         <button className={buttonClass} disabled={busy || !current.head} onClick={() => void act(() => api.post(`${base}/${current.id}/reviews`, { head: current.head, verdict: "changes_requested" }), "Changes requested.")}>Request changes</button>
         </>}
@@ -148,10 +148,10 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
         <label className="flex flex-col gap-1 text-sm">Memory request<input className={inputClass} value={memoryRequest} onChange={e => setMemoryRequest(e.target.value)} placeholder="e.g. 128Mi" /></label>
         <label className="flex flex-col gap-1 text-sm">Memory limit<input className={inputClass} value={memoryLimit} onChange={e => setMemoryLimit(e.target.value)} placeholder="e.g. 512Mi" /></label>
       </div>}
-      <p className="text-xs text-slate-600">{editing?.valuesMode ? "This is the full override document. Removing a key deletes its override." : "Quick replica/resource edits are available here. For any other values, use Overview → Values → Review & save → Request peer review."} A direct edit can make an open proposal stale.</p>
-      <div className="flex gap-2"><button type="submit" className={buttonClass} disabled={busy || (open && !editing) || !title.trim() || !data.identity.login}>{editing ? "Update proposal" : "Request review"}</button><button type="button" className={buttonClass} disabled={busy || !!editing} onClick={() => void act(() => api.post(`${base}/apply`, { patch: patch() }), "Direct update submitted through the existing deployment workflow.")}>Apply now</button></div>
+      <p className="text-xs text-slate-600">{editing?.valuesMode ? "This is the full override document. Removing a key deletes its override." : "Quick replica/resource edits are available here. For any other values, use Overview → Values → Review changes before saving → Request peer review."} A direct edit can make an open proposal stale.</p>
+      <div className="flex gap-2"><button type="submit" className={buttonClass} disabled={busy || (open && !editing) || !title.trim() || (!!data.requireApproval && !data.identity.login)}>{editing ? "Update proposal" : "Request review"}</button><button type="button" className={buttonClass} disabled={busy || !!editing} onClick={() => void act(() => api.post(`${base}/apply`, { patch: patch() }), "Direct update submitted through the existing deployment workflow.")}>Apply now</button></div>
       {editing && <button type="button" className={buttonClass} onClick={() => setEditing(null)}>Cancel editing</button>}
-      {!data.identity.login && <p className="text-sm text-slate-600">Link GitHub above to request a peer review. Direct changes do not require linking.</p>}
+      {data.requireApproval && !data.identity.login && <p className="text-sm text-slate-600">Link GitHub above to request a peer review. Direct changes do not require linking.</p>}
       {open && !editing && <p className="text-sm text-slate-600">One request is already open. Close it before proposing a replacement.</p>}
     </form></details>
     </div>}

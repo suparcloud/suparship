@@ -3,12 +3,13 @@ package changerequest
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
 )
 
 func TestComponentPreview(t *testing.T) {
-	for _, scenario := range []string{"combined", "failed diff", "duplicate", "stale", "unknown", "unreferenced", "path"} {
+	for _, scenario := range []string{"request", "combined", "failed diff", "duplicate", "stale", "unknown", "unreferenced", "path"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			s, f := fixture(t)
@@ -45,6 +46,55 @@ func TestComponentPreview(t *testing.T) {
 				drafts[1].Component = "other"
 			case "path":
 				drafts[1].Component = "../web"
+			}
+			if scenario == "request" {
+				s.Config.Scopes[0] = scope
+				s.Config.RequireApproval = false
+				r, err := s.CreateComponents(ctx, scope, "requester", "Both components", drafts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.files["requestID"] = []byte(r.ID)
+				r, err = s.Store.Get(ctx, r.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = s.Refresh(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+				if !r.Ready || !f.pr || f.base != "base" || len(r.ComponentChanges) != 2 || f.files[scope.Marker()] == nil || f.files[scope.ValuesPath] == nil || f.files["envs/prod/demo/api/components/worker/values.yaml"] == nil {
+					t.Fatal("expected one ready PR covering both components")
+				}
+				if s.Review(ctx, r, "requester", r.Head, "approved") == nil {
+					t.Fatal("self review allowed")
+				}
+				s.Authz = &testAuthz{deny: "viewer"}
+				if s.Review(ctx, r, "viewer", r.Head, "approved") == nil {
+					t.Fatal("unauthorized review allowed")
+				}
+				if err = s.Review(ctx, r, "peer", r.Head, "approved"); err != nil {
+					t.Fatal(err)
+				}
+				if err = s.Refresh(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+				if len(r.Reviews) != 1 || r.Reviews[0].User != "peer" {
+					t.Fatal("missing Suparship reviewer")
+				}
+				if err = s.ApplyReviewed(ctx, r, r.Head, "requester", r.CheckedAt.Format(time.RFC3339Nano)); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := s.Apps.GetApp(ctx, scope.Project, scope.App)
+				if err != nil || !saved.ReviewReceipts[r.ID] {
+					t.Fatal("missing receipt", err)
+				}
+				for _, d := range drafts {
+					target, _ := componentScope(scope, d.Component)
+					if Digest(Values(saved, target)) != Digest(d.Values) {
+						t.Fatal("missing component", d.Component)
+					}
+				}
+				return
 			}
 			r, err := s.PreviewComponents(ctx, scope, drafts)
 			if f.previewRef != "" {

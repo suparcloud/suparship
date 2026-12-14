@@ -38,6 +38,7 @@ func reviewHandler(t *testing.T) (*http.ServeMux, *authHandler, *changeRequestHa
 }
 func TestChangeReviewRoutesAuthorizeBeforeMutation(t *testing.T) {
 	mux, auth, h := reviewHandler(t)
+	h.service.Config.RequireApproval = true
 	base := "/api/v1/projects/demo/apps/api/environments/prod/change-requests"
 	for _, tc := range []struct {
 		user, method, path, body string
@@ -150,5 +151,17 @@ func TestValuesReviewCreationValidatesScopeAndBaseline(t *testing.T) {
 				t.Fatal("invalid draft persisted")
 			}
 		})
+	}
+}
+
+func TestOptionalReviewWithSessionOnly(t *testing.T) {
+	mux, auth, h := reviewHandler(t)
+	req := httptest.NewRequest("POST", "/api/v1/projects/demo/apps/api/environments/prod/change-requests", bytes.NewBufferString(`{"title":"scale","valuesBefore":{},"values":{"replicaCount":2},"component":""}`))
+	req.AddCookie(sessionCookieFor(auth, "alice", ""))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	list, err := h.service.Store.List(context.Background())
+	if err != nil || rec.Code != 202 || len(list) != 1 || list[0].Author.User != "alice" || list[0].Author.GitHubID != 0 {
+		t.Fatalf("unlinked editor: %d %s %v", rec.Code, rec.Body.String(), err)
 	}
 }

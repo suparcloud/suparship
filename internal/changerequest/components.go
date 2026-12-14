@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/suparcloud/suparship/internal/domain"
 	"sigs.k8s.io/yaml"
 )
 
@@ -15,26 +16,27 @@ type ComponentDraft struct {
 	Values    Patch  `json:"values"`
 }
 
-// PreviewComponents renders all drafts against one snapshot. Only sibling
-// files actually consumed by this Application may enter the temporary commit.
-func (s *Service) PreviewComponents(ctx context.Context, scope Scope, drafts []ComponentDraft) (*Request, error) {
-	if scope.Component == "" || len(drafts) == 0 || s.RenderValues == nil {
-		return nil, fmt.Errorf("component preview requires a configured component and renderer")
-	}
+func componentScope(scope Scope, name string) (Scope, error) {
 	prefix, ok := strings.CutSuffix(scope.ValuesPath, "/components/"+scope.Component+"/values.yaml")
-	if !ok {
-		return nil, fmt.Errorf("invalid component path")
+	if !ok || scope.Component == "" || !nameRE.MatchString(name) {
+		return Scope{}, fmt.Errorf("invalid component path")
 	}
-	app, err := s.Apps.GetApp(ctx, scope.Project, scope.App)
-	if err != nil {
-		return nil, err
+	scope.Component = name
+	scope.ValuesPath = prefix + "/components/" + name + "/values.yaml"
+	return scope, nil
+}
+
+func (s *Service) componentPlan(app *domain.App, scope Scope, drafts []ComponentDraft) (*domain.App, []Scope, error) {
+	if scope.Component == "" || len(drafts) == 0 || s.RenderValues == nil {
+		return nil, nil, fmt.Errorf("component preview requires a configured component and renderer")
 	}
+
 	proposed := Clone(app)
 	scopes := make([]Scope, len(drafts))
 	seen := map[string]bool{}
 	for i, d := range drafts {
 		if !nameRE.MatchString(d.Component) || seen[d.Component] || ValidatePatch(d.Before) != nil || ValidatePatch(d.Values) != nil {
-			return nil, fmt.Errorf("invalid or duplicate component draft")
+			return nil, nil, fmt.Errorf("invalid or duplicate component draft")
 		}
 		seen[d.Component] = true
 		enabled := false
@@ -45,16 +47,59 @@ func (s *Service) PreviewComponents(ctx context.Context, scope Scope, drafts []C
 			}
 		}
 		if !enabled {
-			return nil, fmt.Errorf("component %s is not enabled", d.Component)
+			return nil, nil, fmt.Errorf("component %s is not enabled", d.Component)
 		}
-		target := scope
-		target.Component = d.Component
-		target.ValuesPath = prefix + "/components/" + d.Component + "/values.yaml"
+		target, err := componentScope(scope, d.Component)
+		if err != nil {
+			return nil, nil, err
+		}
 		if Digest(ValuesObject(Values(app, target))) != Digest(d.Before) {
-			return nil, fmt.Errorf("saved values changed for %s. Reload your draft", d.Component)
+			return nil, nil, fmt.Errorf("saved values changed for %s. Reload your draft", d.Component)
 		}
 		SetValues(proposed, target, d.Values)
 		scopes[i] = target
+	}
+
+	return proposed, scopes, nil
+}
+
+func (s *Service) CreateComponents(ctx context.Context, scope Scope, user, title string, drafts []ComponentDraft) (*Request, error) {
+	title = strings.TrimSpace(title)
+	if len(drafts) < 2 || title == "" || len(title) > 200 {
+		return nil, fmt.Errorf("provide a title and at least two component edits")
+	}
+	id, err := s.requestAuthor(ctx, scope, user)
+	if err != nil {
+		return nil, err
+	}
+	app, err := s.Apps.GetApp(ctx, scope.Project, scope.App)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err = s.componentPlan(app, scope, drafts); err != nil {
+		return nil, err
+	}
+	r := &Request{ID: newID(), Scope: scope, Author: id, Title: title, State: "preparing", CreatedAt: time.Now().UTC(), AppDigest: Digest(app.Spec), ValuesMode: true, Patch: Patch{}, Before: Patch{}, ComponentChanges: map[string][]ValueChange{}}
+	for _, d := range drafts {
+		if Digest(d.Before) == Digest(d.Values) {
+			return nil, fmt.Errorf("values are unchanged for %s", d.Component)
+		}
+		r.ComponentChanges[d.Component] = nil
+		r.Patch[d.Component] = map[string]any(d.Values)
+		r.Before[d.Component] = map[string]any(d.Before)
+	}
+	if ValidatePatch(r.Patch) != nil || ValidatePatch(r.Before) != nil {
+		return nil, fmt.Errorf("combined values exceed review size limit")
+	}
+	r.Branch = "suparship/change-" + r.ID
+	return r, s.Store.Save(ctx, r)
+}
+
+func (s *Service) componentFiles(ctx context.Context, r *Request, app *domain.App, base string, drafts []ComponentDraft) (map[string][]byte, error) {
+	scope := r.Scope
+	proposed, scopes, err := s.componentPlan(app, scope, drafts)
+	if err != nil {
+		return nil, err
 	}
 	application, err := s.Argo.application(ctx, scope)
 	if err != nil {
@@ -65,10 +110,8 @@ func (s *Service) PreviewComponents(ctx context.Context, scope Scope, drafts []C
 			return nil, fmt.Errorf("%s: %w", target.Component, err)
 		}
 	}
-	base, err := s.GitHub.Base(ctx)
-	if err != nil {
-		return nil, err
-	}
+
+	digests := map[string]string{}
 	files := map[string][]byte{}
 	for _, target := range scopes {
 		raw, err := s.GitHub.File(ctx, target.ValuesPath, base)
@@ -87,14 +130,42 @@ func (s *Service) PreviewComponents(ctx context.Context, scope Scope, drafts []C
 		if err != nil {
 			return nil, err
 		}
-		ApplyValueChanges(values, ValueChanges(before, after))
+		changes := ValueChanges(before, after)
+		r.ComponentChanges[target.Component] = changes
+		ApplyValueChanges(values, changes)
+		digests[target.Component] = Digest(values)
 		files[target.ValuesPath], err = yaml.Marshal(values)
 		if err != nil {
 			return nil, err
 		}
 	}
-	r := &Request{ID: newID(), Base: base, AppDigest: Digest(app.Spec), Scope: scopes[0], PreviewOnly: true, ValuesMode: true, Title: "Preview " + scope.App + " component changes", State: "preview"}
+
+	r.GitDigest = Digest(digests)
+	return files, nil
+}
+
+// PreviewComponents renders all drafts against one snapshot. Only sibling
+// files actually consumed by this Application may enter the temporary commit.
+func (s *Service) PreviewComponents(ctx context.Context, scope Scope, drafts []ComponentDraft) (*Request, error) {
+	app, err := s.Apps.GetApp(ctx, scope.Project, scope.App)
+	if err != nil {
+		return nil, err
+	}
+	base, err := s.GitHub.Base(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r := &Request{ID: newID(), Base: base, AppDigest: Digest(app.Spec), Scope: scope, ComponentChanges: map[string][]ValueChange{}, PreviewOnly: true, ValuesMode: true, Title: "Preview " + scope.App + " component changes", State: "preview"}
 	r.Branch = "suparship/change-" + r.ID
+
+	files, err := s.componentFiles(ctx, r, app, base, drafts)
+	if err != nil {
+		return nil, err
+	}
+	r.Scope, err = componentScope(scope, drafts[0].Component)
+	if err != nil {
+		return nil, err
+	}
 	if err = s.GitHub.Publish(ctx, r, files); err != nil {
 		return nil, err
 	}
