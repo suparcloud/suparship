@@ -40,12 +40,12 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
       if (cancelled) return;
       setAvailability(next);
       if (combined ? !next.scope.component : (next.scope.component ?? "") !== component) setReason("Peer review is configured for a different component in this environment.");
-      else if (!next.canEdit) setReason("You do not have permission to request a review.");
+      else if (!next.canEdit) setReason("You need edit access to preview changes or request a review.");
       else if (next.requireApproval && !next.identity.login) setReason("Link your GitHub account in Change reviews, then check availability again. Your draft stays here.");
       else if (next.requests.some(r => ["open", "preparing"].includes(r.state))) setReason("This environment already has an open request. Close it before creating another.");
     }).catch(e => {
       if (!cancelled) setReason(e instanceof ApiError && e.status === 404
-        ? "Peer reviews are not enabled for this app and environment. Enable reviews in app settings after an administrator configures the organization integration. Direct save is still available."
+        ? "ArgoCD preview is unavailable. Peer reviews are not enabled for this app and environment. Enable reviews in app settings after an administrator configures the organization integration. Direct save is still available."
         : e instanceof Error ? e.message : "Could not check review availability.");
     });
     return () => { cancelled = true; };
@@ -80,7 +80,7 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
   }
   const blocked = unsupported || reason;
   const siblings = !!availability?.scope.component && (combined || (!!draft && !draft.appLevel && availability.scope.component!==component));
-  const canPreview = availability?.canEdit && (siblings || ((availability.scope.component ?? "") === component && !unsupported));
+  const canPreview = !unsupported && availability?.canEdit && (siblings || ((availability.scope.component ?? "") === component));
   async function compare(apply=false) {
     if (!canPreview || (!change && !combined)) return;
     setBusy(true); setError(""); setOperation(apply ? "Rechecking the revision and deployment diff…" : "Rendering Kubernetes resources with ArgoCD. This can take a few minutes…");
@@ -100,29 +100,33 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
     } catch(e) {applying.current="";setImpact(false);setPreview(undefined);setError((e as Error).message);}
     finally {setBusy(false);setOperation("");}
   }
-  return <section aria-label="Peer review option" className="my-4 space-y-4">
-    {canPreview && <div className="flex flex-wrap items-center gap-3">
-      {impact ? <><button type="button" className="text-sm text-cyan-800 underline" onClick={()=>setImpact(false)}>Back to values</button>
-        <span className="text-xs text-slate-500">Compared {preview?.head.slice(0,8)}</span></>
-        : <><button type="button" className="rounded border border-cyan-700 px-3 py-2 text-sm text-cyan-900" disabled={busy} onClick={()=>preview ? setImpact(true) : void compare()}>Preview ArgoCD diff</button>
-        <span className="text-sm text-slate-600">Uses a temporary branch without deploying.</span></>}
-    </div>}
+  return <section aria-label="Peer review option" className="contents">
     {impact && preview && <ArgoDiff desired={preview.desiredDiff} live={preview.diff}/>}
     {preview && siblings && !peer && <p className="text-sm text-slate-600">Apply changes saves these drafts directly after checking for conflicting edits.</p>}
-    {operation && <p role="status">{operation}</p>}
+
     {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
     <label className="flex items-center gap-2 text-sm font-medium">
       <input type="checkbox" checked={peer} disabled={busy} onChange={e=>setPeer(e.target.checked)}/>Request peer review
     </label>
     {peer && <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
-      {blocked ? <p className="text-amber-800">{blocked}</p>
+      {blocked ? canPreview && <p className="text-amber-800">{blocked}</p>
         : !availability ? <p role="status">Checking review availability…</p>
         : <label className="block">Review title<input className="mt-1 block w-full rounded border bg-white px-3 py-2" maxLength={200} value={title} onChange={e=>setTitle(e.target.value)} placeholder={`Update ${component || app} in ${environment}`} disabled={busy}/></label>}
       {reason && <button type="button" disabled={busy} onClick={()=>setRetry(n=>n+1)} className="mr-3 underline">Check availability again</button>}
       {reason && <a href={link} target="_blank" rel="noreferrer" className="underline">Open change reviews</a>}
     </div>}
-    {!peer && !canPreview && (unsupported || reason) && <p className="text-sm text-slate-600">{unsupported || reason}</p>}
-    <div className="sticky bottom-0 flex flex-wrap justify-end gap-3 border-t bg-white pt-4">
+    <div className="sticky bottom-0 z-10 mt-4 flex flex-wrap items-center justify-end gap-3 border-t bg-white py-3">
+      <div className="min-w-40 flex-1 text-xs text-slate-600" role="status" id="preview-status">
+        {operation || (impact && preview ? `Compared ${preview.head.slice(0,8)}`
+          : canPreview ? "Preview uses a temporary branch without deploying."
+          : blocked || "Checking ArgoCD preview availability…")}
+        {!peer && !canPreview && reason && <button type="button" disabled={busy} onClick={()=>setRetry(n=>n+1)} className="ml-2 underline">Check availability again</button>}
+      </div>
+      <button type="button" className="rounded border border-cyan-700 px-3 py-2 text-sm text-cyan-900 disabled:opacity-50"
+        aria-describedby="preview-status" disabled={busy || !canPreview}
+        onClick={()=>preview ? setImpact(!impact) : void compare()}>
+        {impact ? "Back to values" : "Preview ArgoCD diff"}
+      </button>
       <button autoFocus disabled={busy} onClick={onCancel} className="rounded border px-4 py-2">Keep editing</button>
       <button disabled={busy || invalid || (peer && (!!blocked || !availability || !title.trim()))}
         onClick={()=>void (peer ? submit() : preview?.id && preview.ready ? compare(true) : onSave())}
