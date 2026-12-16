@@ -198,7 +198,16 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  const submit = dialog.getByRole("button",{name:"Create review request",exact:true});
  await expect(dialog.getByLabel("Request peer review")).not.toBeChecked();
  assert.equal(proposals.length,0);
+ const previewButton = dialog.getByRole("button",{name:"Preview ArgoCD diff"});
+ if (scenario === "disabled" || scenario === "html") {
+  await expect(previewButton).toBeDisabled();
+  await expect(dialog.getByRole("button",{name:"Check availability again"})).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Apply changes"})).toBeEnabled();
+ }
  if (scenario==="preview") {
+  await page.setViewportSize({width:1100,height:420});
+  await dialog.evaluate(el=>{el.scrollTop=0});
+  await expect(previewButton).toBeInViewport({ratio:1});
   await expect(dialog).toContainText("+replicaCount: 3");
   await dialog.getByRole("button",{name:"Preview ArgoCD diff"}).click();
   await expect(dialog).toContainText("Modified Deployment/web");
