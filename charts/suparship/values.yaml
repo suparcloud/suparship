@@ -415,3 +415,10 @@ changeReviews:
     tokenKey: token
   enabled: false
   existingSecret: ""
+
+# Optional AI assistant. Keys stay in an existing Secret in the release namespace.
+# Only providers with a model and key configured are available in the UI.
+assistant:
+  existingSecret: ""
+  openaiModel: ""
+  claudeModel: ""

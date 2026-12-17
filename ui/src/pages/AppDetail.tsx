@@ -1,3 +1,4 @@
+import { useAssistantEnvironment } from "../components/Assistant";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { AppChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { ChangeReviews } from "../components/ChangeReviews";
@@ -917,6 +918,7 @@ export function AppDetail() {
 
   const [activeTab, setActiveTab] = useState<TabId>(new URLSearchParams(window.location.search).get("tab") === "reviews" ? "reviews" : "overview");
   const [selectedEnvName, setSelectedEnvName] = useState<string | null>(null);
+  useAssistantEnvironment(`/projects/${encodeURIComponent(project ?? "")}/apps/${encodeURIComponent(appName ?? "")}`, selectedEnvName);
   // Freshly-fetched detail for the selected environment; falls back to the
   // summary embedded in the app detail response when unavailable.
   const [selectedEnvDetail, setSelectedEnvDetail] =

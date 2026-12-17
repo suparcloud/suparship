@@ -126,3 +126,58 @@ func DeleteTemplateOverride(ctx context.Context, client kubernetes.Interface, te
 	}
 	return nil
 }
+
+// LoadTemplateOverrideRevision returns an optimistic-concurrency token along
+// with the override. The empty token means that no override exists yet.
+func LoadTemplateOverrideRevision(ctx context.Context, client kubernetes.Interface, name string) (*domain.TemplateOverride, string, error) {
+	cm, err := client.CoreV1().ConfigMaps(systemNamespace).Get(ctx, TemplateOverrideConfigMapName(name), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return &domain.TemplateOverride{}, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	var ov domain.TemplateOverride
+	if err := yaml.Unmarshal([]byte(cm.Data[templateOverrideKey]), &ov); err != nil {
+		return nil, "", err
+	}
+	return &ov, cm.ResourceVersion, nil
+}
+
+// SaveTemplateForm updates only the developer form, retaining every other
+// override. Kubernetes resourceVersion prevents a concurrent edit from being
+// overwritten. This uses the same sync-safe override consumed by all editors.
+func SaveTemplateForm(ctx context.Context, client kubernetes.Interface, name, revision string, fields []domain.ValueFieldOverride) error {
+	cms := client.CoreV1().ConfigMaps(systemNamespace)
+	cm, err := cms.Get(ctx, TemplateOverrideConfigMapName(name), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && revision == "" {
+		ov := &domain.TemplateOverride{DeveloperValues: fields}
+		raw, err := yaml.Marshal(ov)
+		if err != nil {
+			return err
+		}
+		_, err = cms.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: TemplateOverrideConfigMapName(name), Namespace: systemNamespace, Labels: map[string]string{"suparship.io/type": templateOverrideType, "suparship.io/template-name": name, "app.kubernetes.io/managed-by": "suparship"}}, Data: map[string]string{templateOverrideKey: string(raw)}}, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if revision == "" || cm.ResourceVersion != revision {
+		return fmt.Errorf("template override changed; review a fresh proposal")
+	}
+	var ov domain.TemplateOverride
+	if err := yaml.Unmarshal([]byte(cm.Data[templateOverrideKey]), &ov); err != nil {
+		return err
+	}
+	ov.DeveloperValues = fields
+	raw, err := yaml.Marshal(&ov)
+	if err != nil {
+		return err
+	}
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	cm.Data[templateOverrideKey] = string(raw)
+	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
+	return err
+}
