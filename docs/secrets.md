@@ -778,3 +778,21 @@ out-of-band vault edits are not attributed by this tracker. It does not itself
 restart workloads. A fast rollout missed between observations on a workload
 without an updated deployment timestamp may remain unconfirmed and generate a
 verification alert rather than a false success.
+
+## Organization AI credentials
+
+An organization admin can save or rotate a key under **Org settings → AI credentials**.
+Enter an OpenAI or Claude model ID. These settings override environment credentials.
+The active provider, model and its `credentialRef` are stored in the org configuration.
+The API key lives in the global platform item `platform.<credentialRef>`.
+It is excluded from application secret inheritance. The UI checks whether
+the key can be read from storage without contacting the AI provider.
+Switching providers leaves the previous key in storage. Revoke unused keys
+with the provider.
+
+Both Helm downloads include the active provider and reference under `ai`.
+For Kubernetes storage, the sealed download also includes a SealedSecret.
+Before restoring, ensure the `suparship-secrets-global` namespace exists and
+the controller has the original sealing key. For Vault or 1Password, reconnect
+the destination to the same global store or migrate the active credential.
+The download does not copy external AI keys into Kubernetes.

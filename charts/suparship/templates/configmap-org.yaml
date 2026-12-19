@@ -14,6 +14,12 @@ data:
     {{- if hasKey .Values.org "secureEndpoints" }}
     secureEndpoints: {{ .Values.org.secureEndpoints }}
     {{- end }}
+    {{- with .Values.ai }}
+    ai:
+      model: {{ .model | quote }}
+      provider: {{ .provider | quote }}
+      credentialRef: {{ .credentialRef | quote }}
+    {{- end }}
     {{- if .Values.environments }}
     environments:
       {{- range $i, $env := .Values.environments }}

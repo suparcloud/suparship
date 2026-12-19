@@ -63,6 +63,9 @@ func migrationTargets(
 	stacksByProject map[string][]*domain.Stack,
 ) []migrationTarget {
 	var out []migrationTarget
+	if org.AI != nil && org.AI.CredentialRef != "" {
+		out = append(out, migrationTarget{scope: secrets.GlobalScope(), tier: secrets.TierPlatform, app: org.AI.CredentialRef})
+	}
 	shared := func(scope secrets.Scope) {
 		out = append(out, migrationTarget{scope: scope, tier: secrets.TierShared})
 	}

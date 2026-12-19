@@ -286,6 +286,8 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	if rh.secretsHandler != nil {
 		sh := rh.secretsHandler
 		// Org-level secrets backend config — org_admin only.
+		mux.HandleFunc("GET /api/v1/org/ai", requireOrgAdmin(rh.requireOrgAdmin(sh.handleAI)))
+		mux.HandleFunc("PUT /api/v1/org/ai", requireOrgAdmin(rh.requireOrgAdmin(sh.handleAI)))
 		mux.HandleFunc("GET /api/v1/org/secrets-backend", rh.auth.requireAuth(sh.handleGetSecretsBackend))
 		mux.HandleFunc("PUT /api/v1/org/secrets-backend", requireOrgAdmin(rh.requireOrgAdmin(sh.handlePutSecretsBackend)))
 		// Full backend config (new schema).
