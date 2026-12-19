@@ -276,14 +276,11 @@ function ExportConfig() {
           <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">
             values.yaml
           </code>{" "}
-          file. The plain export references Secrets by name only; the sealed
-          export additionally embeds the platform&apos;s credential Secrets as{" "}
-          <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">
-            SealedSecrets
-          </code>{" "}
-          under <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">extraObjects</code> —
-          encrypted for this cluster&apos;s controller, so the file is safe to
-          commit to git. AI keys stored in Vault or 1Password stay there. Both downloads include their reference.
+          file. The GitOps download includes encrypted <code>SealedSecret</code> objects
+          and configured <code>ExternalSecret</code> objects under <code>extraObjects</code>.
+          Restore the sealing key and referenced secret stores on the target cluster.
+          Vault and 1Password credentials stay in their backend. Review ordinary
+          variables before committing the file.
         </p>
         <div className="mt-4 flex flex-wrap gap-3">
           <button
@@ -291,14 +288,14 @@ function ExportConfig() {
             disabled={exporting}
             className="inline-flex items-center rounded-md bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
           >
-            {exporting ? "Exporting..." : "Download values.yaml (sealed credentials)"}
+            {exporting ? "Exporting..." : "Download GitOps values.yaml"}
           </button>
           <button
             onClick={() => handleExport("yaml")}
             disabled={exporting}
             className="inline-flex items-center rounded-md bg-white px-3.5 py-2 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-50"
           >
-            values.yaml only
+            values.yaml (references only)
           </button>
           <button
             onClick={() => handleExport("json")}
