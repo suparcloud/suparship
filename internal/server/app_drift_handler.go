@@ -67,9 +67,9 @@ func (c *driftCache) invalidate(key string) {
 //
 // It answers "does the gitops repo still match what suparship would publish
 // for this app?" by rendering the app from the store into the publisher's
-// clone and diffing (nothing is committed). A non-empty Files list means the
-// repo was edited or reverted directly; the fix is a re-publish (POST .../sync)
-// or a suparship-side change that matches the repo.
+// clone and diffing (nothing is committed). A non-empty Files list can mean a
+// saved change is awaiting publication, a publish failed, or the repo changed
+// independently. It does not establish which side caused the mismatch.
 func (ah *appHandler) handleAppGitopsDrift(w http.ResponseWriter, r *http.Request) {
 	projectName := r.PathValue("project")
 	appName := r.PathValue("app")

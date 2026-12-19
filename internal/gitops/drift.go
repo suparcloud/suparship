@@ -12,8 +12,7 @@ import (
 
 // DetectAppDrift reports the files under the app's gitops tree that would
 // change if the app were published right now from suparship's stored state —
-// i.e. where the repo has drifted from what suparship believes (someone
-// edited or reverted the repo directly). It renders into the cached clone
+// including pending saved changes and independent repo edits. It renders into the cached clone
 // exactly as PublishApp does, reads `git status`, and discards the render, so
 // nothing is committed. Paths are repo-relative and sorted.
 func (p *Publisher) DetectAppDrift(ctx context.Context, app *domain.App, envs []AppPublishEnv) ([]string, error) {
