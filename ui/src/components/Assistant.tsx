@@ -183,6 +183,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   {
                     role: "assistant",
                     content: reply.message,
+                    draft: reply.draft,
                     proposal: reply.proposal,
                     proposalError: reply.proposalError,
                   },
@@ -625,6 +626,46 @@ function Conversation({
                     >
                       <AssistantReplyBody content={m.content} />
                     </Suspense>
+                    {m.draft && (
+                      <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm">
+                        <strong>
+                          {m.draft.app
+                            ? "Add " +
+                              m.draft.component +
+                              " to " +
+                              m.draft.project +
+                              "/" +
+                              m.draft.app
+                            : "New app in " + m.draft.project}
+                        </strong>
+                        <p className="my-2">
+                          {m.draft.template} · {m.draft.version}
+                        </p>
+                        <p>
+                          {m.draft.app
+                            ? "Component structure applies to all environments. Edit values for " +
+                              m.draft.environment +
+                              " before saving."
+                            : "Choose a name and review settings before creating the app."}
+                        </p>
+                        <Link
+                          className="mt-3 inline-block rounded-lg bg-blue-700 px-3 py-2 font-medium text-white"
+                          state={{ assistantDraft: m.draft }}
+                          to={
+                            "/projects/" +
+                            encodeURIComponent(m.draft.project) +
+                            "/apps/" +
+                            (m.draft.app
+                              ? encodeURIComponent(m.draft.app) +
+                                "?environment=" +
+                                encodeURIComponent(m.draft.environment)
+                              : "new")
+                          }
+                        >
+                          {m.draft.app ? "Review component" : "Configure app"}
+                        </Link>
+                      </div>
+                    )}
                     {m.proposalError && (
                       <p className="mt-2 text-sm text-amber-700">
                         {m.proposalError}
@@ -914,6 +955,9 @@ export function AssistantWidget() {
   const state = useAssistant();
   const [open, setOpen] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (location.state?.assistantDraft) setOpen(false);
+  }, [location.key]);
   const scope = scopeFromPath(location.pathname);
   if (state.environment?.path === location.pathname)
     scope.environment = state.environment.name;

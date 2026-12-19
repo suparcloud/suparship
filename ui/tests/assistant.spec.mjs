@@ -270,3 +270,104 @@ test("a failed first message stays available for retry", async ({ page }) => {
     page.getByRole("button", { name: "Send", exact: true }),
   ).toBeEnabled();
 });
+
+test("review a worker draft in the app editor without writing", async ({
+  page,
+}) => {
+  await setup(page);
+  const writes = [];
+  const draft = {
+    project: "crm",
+    app: "crm",
+    environment: "staging-eks-01",
+    component: "worker",
+    template: "worker",
+    version: "2.0",
+  };
+  const environment = {
+    envName: draft.environment,
+    envType: "staging",
+    status: { phase: "healthy", components: [] },
+    urls: [],
+    deploy: true,
+  };
+  await page.route("**/api/v1/assistant/chat", (route) =>
+    route.fulfill({ json: { message: "Review this worker.", draft } }),
+  );
+  await page.route("**/api/v1/templates", (route) =>
+    route.fulfill({
+      json: {
+        templates: ["web", "worker"].map((name) => ({
+          name,
+          title: name,
+          category: name,
+          version: "2.0",
+          engine: "helm",
+        })),
+      },
+    }),
+  );
+  await page.route("**/api/v1/projects/crm/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() !== "GET") writes.push(path);
+    const app = {
+      name: "crm",
+      project: "crm",
+      template: { name: "web", version: "2.0" },
+      values: {},
+      secretRefs: [],
+      deliveryMode: "direct",
+      cd: {},
+      environments: [environment],
+      components: [
+        {
+          name: "web",
+          type: "web",
+          template: "web",
+          templateVersion: "2.0",
+          values: {},
+          envValues: {},
+          envVars: [],
+          images: [],
+        },
+      ],
+    };
+    return route.fulfill({
+      json: path.endsWith("/apps/crm")
+        ? { app }
+        : path.includes("/environments/")
+          ? { environment }
+          : { keys: [], platform: [], vars: [], secrets: [], stages: [] },
+    });
+  });
+  await page.goto("http://127.0.0.1:5188/assistant");
+  const input = page.getByLabel("Message assistant");
+  await input.fill("add a worker component in the crm app for staging eks 01");
+  await input.press("Enter");
+  await page.getByRole("link", { name: "Review component" }).click();
+  const drawer = page.getByRole("dialog", { name: "Manage components" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator('input[value="worker"]')).toBeVisible();
+  await expect(drawer.locator('input[value="web"]')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("new app suggestion opens the selected template for configuration", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.route("**/api/v1/assistant/chat", (route) =>
+    route.fulfill({
+      json: {
+        message: "Review the web template.",
+        draft: { project: "crm", template: "web", version: "1" },
+      },
+    }),
+  );
+  await page.goto("http://127.0.0.1:5188/assistant");
+  const input = page.getByLabel("Message assistant");
+  await input.fill("create a web app in crm");
+  await input.press("Enter");
+  await page.getByRole("link", { name: "Configure app" }).click();
+  await expect(page.getByLabel(/App name/i).first()).toBeVisible();
+});

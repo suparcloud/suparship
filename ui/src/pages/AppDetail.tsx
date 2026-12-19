@@ -13,7 +13,7 @@ import { revealAppSecret } from "../lib/secrets";
 import { ApiError } from "../lib/api";
 import { useReadView } from "../lib/readViews";
 import { Suspense, lazy, useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { getPromotionCandidates, fetchAppLogs, getApp, getAppDeploymentHistory, getAppEnvironment, getKargoAppPipeline, getKargoPromotionStatus, getRollbackCandidates, previewAppValues, pinAppEnv, promoteApp, resumeAppEnv, rollbackAppEnv, suspendAppEnv, syncApp, deleteApp, renameApp, undeployAppEnv, unpinAppEnv, updateApp, upgradeAppComponents, retemplateAppComponents, getAppGitopsDrift } from "../lib/apps";
@@ -52,6 +52,7 @@ import {
 } from "../lib/imageRules";
 import {
   ComposeComponents,
+  newComponentDraft,
   type ComponentDraft,
   draftFromSummary,
   draftsToEnvComponentValues,
@@ -5301,7 +5302,24 @@ function ComponentsTable({
   // covers every editable environment because CD bindings are app-wide.
   const discEnv = currentEnv?.envName ?? manageEnvs[0] ?? "";
 
-  function beginManage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const incoming = location.state?.assistantDraft as import("../lib/assistant").AppDraft | undefined;
+  const consumed = useRef("");
+  useEffect(() => {
+    if (!incoming || incoming.app !== data.name || incoming.project !== project || consumed.current === location.key) return;
+    consumed.current = location.key;
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (manageInitialized.current || currentEnv?.envName !== incoming.environment || !manageEnvs.includes(incoming.environment)) {
+      beginManage();
+      setManageError("Check the selected environment and finish any existing draft before adding a component.");
+      setManaging(true);
+      return;
+    }
+    beginManage(incoming);
+  }, [location.key]);
+
+  function beginManage(add?: import("../lib/assistant").AppDraft) {
     setActiveComponent(null);
     if (manageInitialized.current) {setManaging(true); return;}
     manageInitialized.current = true;
@@ -5313,10 +5331,20 @@ function ComponentsTable({
     baselineReposRef.current = null;
     setManageDiscovered([]);
     setManageRules({});
-    if (templates.length === 0) {
+    if (add || templates.length === 0) {
       fetchTemplates()
-        .then((r) => setTemplates(r.templates))
-        .catch(() => {});
+        .then(({ templates }) => {
+          setTemplates(templates);
+          if (!add || !manageInitialized.current) return;
+          const template = templates.find(t => !t.disabled && t.name === add.template && t.version === add.version);
+          if (!template || data.components.some(c => c.name === add.component)) {
+            setManageError("The template changed or this component already exists. Request a fresh draft.");
+            return;
+          }
+          const next = newComponentDraft(template, add.component);
+          setDrafts(old => old.some(c => c.name === next.name) ? old : [...old, { ...next, templateVersion: template.version }]);
+        })
+        .catch(() => setManageError("Could not load templates. Reopen the draft to retry."));
     }
     if (!manageConfigVars) {
       listConfigVariables(project)
