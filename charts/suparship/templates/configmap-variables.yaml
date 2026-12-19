@@ -1,0 +1,36 @@
+{{- $maps := dict }}
+{{- with .Values.envConfig }}
+  {{- if .vars }}{{- $_ := set $maps "suparship-envvars-org" (dict "data" .vars "pattern" ".*") }}{{- end }}
+{{- end }}
+{{- range .Values.environments }}
+  {{- if and .envConfig .envConfig.vars }}
+    {{- $_ := set $maps (printf "suparship-envvars-env-%s" .name) (dict "data" .envConfig.vars "pattern" (printf ".*-%s" .name)) }}
+  {{- end }}
+{{- end }}
+{{- range $name, $data := .Values.clusterVariables }}
+  {{- if not (hasPrefix "suparship-envvars-cluster-" $name) }}{{- fail "unexpected cluster variable ConfigMap name" }}{{- end }}
+  {{- $cluster := first (splitList "--env-" (trimPrefix "suparship-envvars-cluster-" $name)) }}
+  {{- $_ := set $maps $name (dict "data" $data "cluster" $cluster) }}
+{{- end }}
+{{- range $name, $item := $maps }}
+{{- if not (lookup "v1" "ConfigMap" $.Release.Namespace $name) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "suparship.labels" $ | nindent 4 }}
+    suparship.io/managed-by: suparship
+    suparship.io/type: envvars
+  annotations:
+    {{- if $item.pattern }}
+    replicator.v1.mittwald.de/replicate-to: {{ $item.pattern | quote }}
+    {{- else }}
+    replicator.v1.mittwald.de/replicate-to-matching: {{ printf "%s/cluster=%s" (default "suparship.io" (get (default dict $.Values.branding) "labelDomain")) $item.cluster | quote }}
+    {{- end }}
+data:
+  {{- toYaml $item.data | nindent 2 }}
+{{- end }}
+{{- end }}

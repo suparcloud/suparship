@@ -1,0 +1,14 @@
+{{- if and (or .Values.templates.external .Values.templates.builtIn) (not (lookup "v1" "ConfigMap" .Release.Namespace "suparship-template-registry")) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: suparship-template-registry
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "suparship.labels" . | nindent 4 }}
+    suparship.io/managed-by: suparship
+    suparship.io/type: template-registry
+data:
+  registry.json: |
+    {{ pick .Values.templates "builtIn" "external" | mustToJson }}
+{{- end }}

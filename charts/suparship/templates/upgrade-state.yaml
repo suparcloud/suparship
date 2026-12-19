@@ -14,7 +14,7 @@ Carry forward only this release's objects, even if a seed value was removed.
 {{- $annotations := $obj.metadata.annotations | default dict }}
 {{- $owned := and (eq (index $annotations "meta.helm.sh/release-name") $.Release.Name) (eq (index $annotations "meta.helm.sh/release-namespace") $ns) }}
 {{- $isNS := eq $obj.kind "Namespace" }}
-{{- if and $owned (or $isNS (regexMatch "^suparship-(org-config|gitops-config|registry-config|cluster-.+)$" $obj.metadata.name)) }}
+{{- if and $owned (or $isNS (regexMatch "^suparship-(org-config|envvars-(org|env-.+|cluster-.+)|template-registry|gitops-config|registry-config|cluster-.+)$" $obj.metadata.name)) }}
 ---
 apiVersion: v1
 kind: {{ if $isNS }}Namespace{{ else }}ConfigMap{{ end }}

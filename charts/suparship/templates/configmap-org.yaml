@@ -1,4 +1,45 @@
 {{- if not (lookup "v1" "ConfigMap" (include "suparship.namespace" .) "suparship-org-config") }}
+{{- $org := pick .Values.org "name" "displayName" "createdAt" "schemaVersion" "secureEndpoints" }}
+{{- range $key := list "ai" "branding" "resourceNaming" "envConfig" "routingProfiles" "integrations" }}
+  {{- with index $.Values $key }}
+    {{- $_ := set $org $key . }}
+  {{- end }}
+{{- end }}
+{{- if or .Values.teams .Values.roleBindings .Values.org.explicitAccess }}
+  {{- $_ := set $org "teams" .Values.teams }}
+  {{- $_ := set $org "roleBindings" .Values.roleBindings }}
+{{- else }}
+  {{- $_ := set $org "teams" (list (dict "name" "admins" "displayName" "Administrators" "members" (list "admin"))) }}
+  {{- $_ := set $org "roleBindings" (list (dict "project" "*" "team" "admins" "role" "org_admin")) }}
+{{- end }}
+{{- if or .Values.auth.configured .Values.auth.oidc.enabled .Values.auth.oidc.issuerURL .Values.auth.oidc.clientID }}
+  {{- $_ := set $org "auth" (pick .Values.auth "oidc") }}
+{{- end }}
+{{- $envs := list }}
+{{- range $i, $source := .Values.environments }}
+  {{- $env := deepCopy $source }}
+  {{- if not (hasKey $env "order") }}{{- $_ := set $env "order" $i }}{{- end }}
+  {{- if and $env.clusterRef (not $env.clusterRefs) }}
+    {{- $_ := set $env "clusterRefs" (list $env.clusterRef) }}
+  {{- end }}
+  {{- if and $env.clusterRefs (not $env.activeClusterRef) }}
+    {{- $_ := set $env "activeClusterRef" (first $env.clusterRefs) }}
+  {{- end }}
+  {{- $envs = append $envs (unset $env "clusterRef") }}
+{{- end }}
+{{- $_ := set $org "environments" $envs }}
+{{- $backend := dict "type" (replace "1password" "onepassword" .Values.secrets.backend) }}
+{{- with .Values.secrets.externalSecrets }}{{- $_ := set $backend "externalSecrets" . }}{{- end }}
+{{- if eq $backend.type "onepassword" }}
+  {{- $op := pick .Values.secrets.onePassword "groupName" "connect" "globalVault" "envVaults" "clusterTokens" }}
+  {{- if and (not $op.connect) .Values.secrets.onePassword.connectHost }}
+    {{- $_ := set $op "connect" (dict "endpoint" .Values.secrets.onePassword.connectHost) }}
+  {{- end }}
+  {{- $_ := set $backend "onePassword" $op }}
+{{- else if eq $backend.type "vault" }}
+  {{- $_ := set $backend "vault" (pick .Values.secrets.vault "address" "mount" "namespace" "caCert" "clusterTokens") }}
+{{- end }}
+{{- $_ := set $org "secretBackend" $backend }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,92 +50,5 @@ metadata:
     suparship.io/managed-by: suparship
 data:
   org.yaml: |
-    name: {{ .Values.org.name | quote }}
-    displayName: {{ .Values.org.displayName | quote }}
-    {{- if hasKey .Values.org "secureEndpoints" }}
-    secureEndpoints: {{ .Values.org.secureEndpoints }}
-    {{- end }}
-    {{- with .Values.ai }}
-    ai:
-      model: {{ .model | quote }}
-      provider: {{ .provider | quote }}
-      credentialRef: {{ .credentialRef | quote }}
-    {{- end }}
-    {{- if .Values.environments }}
-    environments:
-      {{- range $i, $env := .Values.environments }}
-      - name: {{ $env.name | quote }}
-        {{- if $env.displayName }}
-        displayName: {{ $env.displayName | quote }}
-        {{- end }}
-        order: {{ default $i $env.order }}
-        {{- /* clusterRefs is the current form. clusterRef (singular) is accepted
-               as a deprecated alias so existing values files keep working — it
-               used to be emitted verbatim, which the server silently dropped,
-               leaving the environment unbound. */}}
-        {{- $refs := $env.clusterRefs }}
-        {{- if and (not $refs) $env.clusterRef }}
-        {{- $refs = list $env.clusterRef }}
-        {{- end }}
-        {{- if $refs }}
-        clusterRefs:
-          {{- range $refs }}
-          - {{ . | quote }}
-          {{- end }}
-        activeClusterRef: {{ default (first $refs) $env.activeClusterRef | quote }}
-        {{- end }}
-        {{- if $env.deployMode }}
-        deployMode: {{ $env.deployMode | quote }}
-        {{- end }}
-        {{- if $env.baseDomain }}
-        baseDomain: {{ $env.baseDomain | quote }}
-        {{- end }}
-        namespacePattern: {{ default "{app}-{env}" $env.namespacePattern | quote }}
-      {{- end }}
-    {{- end }}
-    {{- if ne .Values.secrets.backend "k8s" }}
-    secretBackend:
-      type: {{ .Values.secrets.backend | quote }}
-      {{- if eq .Values.secrets.backend "1password" }}
-      1password:
-        mode: {{ .Values.secrets.onePassword.mode | quote }}
-        {{- if .Values.secrets.onePassword.connectHost }}
-        connectHost: {{ .Values.secrets.onePassword.connectHost | quote }}
-        {{- end }}
-        {{- if .Values.secrets.onePassword.existingSecret }}
-        tokenSecretRef: {{ .Values.secrets.onePassword.existingSecret | quote }}
-        {{- end }}
-        {{- if .Values.secrets.onePassword.vaults }}
-        vaults:
-          {{- range $env, $vault := .Values.secrets.onePassword.vaults }}
-          {{ $env }}: {{ $vault | quote }}
-          {{- end }}
-        {{- end }}
-      {{- end }}
-      {{- if eq .Values.secrets.backend "vault" }}
-      {{- /*
-        Keys must match the yaml tags on secrets.HCVaultConfig exactly, or the
-        tolerant decoder drops them silently and the backend loads unconfigured.
-        Per-cluster tokens are runtime state (pasted, sealed) and are never
-        rendered here — the chart would clobber them on every reconcile.
-      */}}
-      vault:
-        address: {{ .Values.secrets.vault.address | quote }}
-        mount: {{ default "suparship" .Values.secrets.vault.mount | quote }}
-        {{- if .Values.secrets.vault.namespace }}
-        namespace: {{ .Values.secrets.vault.namespace | quote }}
-        {{- end }}
-        {{- if .Values.secrets.vault.caCert }}
-        caCert: {{ .Values.secrets.vault.caCert | quote }}
-        {{- end }}
-      {{- end }}
-    {{- end }}
-    teams:
-      - name: admins
-        displayName: Administrators
-        members: [admin]
-    roleBindings:
-      - project: "*"
-        team: admins
-        role: org_admin
+    {{- toYaml $org | nindent 4 }}
 {{- end }}

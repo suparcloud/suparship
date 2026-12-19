@@ -104,7 +104,18 @@ dependencies:
 # ---------------------------------------------------------------------------
 
 # -- Organization settings
+# Organization and environment variables are ordinary plaintext settings.
+# Use envConfig.secretRefs for provider references and keep credentials out of vars.
+branding: {}
+resourceNaming: {}
+routingProfiles: {}
+integrations: {}
+envConfig: {}
+clusterVariables: {}
+
 org:
+  # Preserve empty access lists on export. Fresh installs default to an admin team.
+  explicitAccess: false
   name: default
   displayName: "My Organization"
   # -- URL scheme for suparship-generated app endpoints (preview/env URLs,
@@ -272,7 +283,8 @@ clusters: []
 
 # -- Secret backend configuration
 secrets:
-  # -- Backend type: vault, 1password, k8s
+  externalSecrets: {} # Optional refreshInterval, e.g. 2m
+  # -- Backend type: vault, onepassword (legacy 1password), k8s
   # `vault` (HashiCorp Vault) is the recommended open-source backend.
   # `k8s` is DEPRECATED — demo/dev only. Its ClusterSecretStores reach the
   # tooling cluster only, so ExternalSecrets on remote workload clusters never
@@ -296,6 +308,11 @@ secrets:
     # cluster's own read token is pasted per cluster and sealed before it is
     # committed to Git.
   onePassword:
+    groupName: ""
+    connect: {}
+    globalVault: {}
+    envVaults: []
+    clusterTokens: []
     # -- Mode: connect or service-account
     mode: connect
     # -- 1Password Connect server URL (connect mode only)
