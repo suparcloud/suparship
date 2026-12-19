@@ -151,3 +151,37 @@ func TestAssistantMetadataExcludesValues(t *testing.T) {
 		t.Fatal(string(out))
 	}
 }
+
+func TestAssistantAppCatalog(t *testing.T) {
+	mux := http.NewServeMux()
+	h := assistantHandler{mux: mux}
+	mux.HandleFunc("/api/v1/templates", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"templates":[{"name":"worker","version":"2.0"},{"name":"old","version":"1","disabled":true}]}`)
+	})
+	mux.HandleFunc("/api/v1/projects/crm/apps", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"apps":[{"name":"crm","components":[{"name":"web","values":{"password":"PRIVATE"}}],"environments":[{"envName":"staging-eks-01"},{"envName":"pr-1","envType":"preview"}]}]}`)
+	})
+	resource := map[string]any{"projects": assistantMetadata(map[string]any{"projects": []any{map[string]any{"name": "crm"}}})}
+	req := httptest.NewRequest("GET", "/", nil)
+	cat := h.appCatalog(req, assistantContext{}, []assistant.Message{{Role: "user", Content: "crm"}, {Role: "user", Content: "generic worker"}}, resource)
+	b, _ := json.Marshal(resource)
+	if strings.Contains(string(b), "PRIVATE") || strings.Contains(string(b), "pr-1") {
+		t.Fatal(string(b))
+	}
+	raw := `{"project":"crm","app":"crm","component":"worker","template":"worker","version":"fake","environment":"staging-eks-01"}`
+	if d, ok := cat.validate(raw, assistantContext{}); !ok || d.Version != "2.0" {
+		t.Fatal(d)
+	}
+	for _, change := range [][2]string{{"worker", "web"}, {"staging-eks-01", "pr-1"}, {"crm", "other"}, {`"template":"worker"`, `"template":"old"`}} {
+		if _, ok := cat.validate(strings.Replace(raw, change[0], change[1], 1), assistantContext{}); ok {
+			t.Fatal(change)
+		}
+	}
+	if _, ok := cat.validate(`{"project":"crm","template":"worker"}`, assistantContext{}); !ok {
+		t.Fatal("new app")
+	}
+	denied := h.appCatalog(req, assistantContext{Project: "other"}, nil, map[string]any{})
+	if _, ok := denied.validate(`{"project":"other","template":"worker"}`, assistantContext{}); ok {
+		t.Fatal("unavailable project")
+	}
+}
