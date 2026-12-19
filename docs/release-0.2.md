@@ -141,3 +141,30 @@ See the [release validation guide](release-validation.md).
 See the [workflow guide](verified-release-promotion.md),
 [upgrade runbook](verified-release-upgrade.md), and
 [validation limits](verified-release-e2e.md).
+
+## Qualification record, 2026-12-19
+
+Application revision `0e8baee` and chart changes through `8f25a11` were tested
+locally. The candidate chart version was applied only to a temporary package.
+
+| Check | Result |
+| --- | --- |
+| Go race suite, UI production build, Docker build and Helm deployment checks | Passed |
+| [Read latency, periodic observation and restart](read-model.md#02-integration-rerun-2026-12-19) | Passed in process |
+| Published 0.1.0 image and tagged chart to local candidate with Helm 3.17.1 and reused values | Passed from a healthy baseline after setup repairs |
+| Namespace and organization data retention, controller restart | Passed |
+| Helm rollback to 0.1.0, restore of two resources, restart and organization data comparison | Passed |
+
+The isolated kind cluster had Argo CD Application and AppProject CRDs only.
+The old chart conflicted with namespace creation and its pre-install hook needs
+an existing service account. Hooks were skipped. An old-to-old Helm retry
+removed the seeded organization ConfigMap. A further 0.1.0 upgrade recreated it
+before backup. The candidate upgrade itself required no data repair.
+
+**Open before release:** repeat with hooks, a configured GitOps repository,
+Argo CD and Kargo controllers, a representative app and the published baseline.
+Verify first production activation, failed verification rejection, pinned staging,
+duplicate promotion, restart during validation and application rollback. Check
+the [existing rehearsal limits](verified-release-e2e.md) and repeat live read
+measurements. Review the generated release notes for duplicate assistant entries
+after integration into main. No release decision is implied by the local checks.
