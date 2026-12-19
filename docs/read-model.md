@@ -140,3 +140,17 @@ reserve authorization capacity, grant the required workload reads, and preserve
 native absence/error semantics through the compatibility layer. The final run
 passes the provisional 300 ms gate **for this local stack and load**. It does not
 establish production fleet-scale or remote-cluster performance.
+
+### 0.2 integration rerun (2026-12-19)
+
+On application revision `0e8baee`, the in-process fixture above used 100 apps,
+300 environments and 16 concurrent clients with 1,600 requests per path.
+
+| Path | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| List | 0.502 ms | 1.855 ms | 2.784 ms |
+| Detail | 0.264 ms | 0.888 ms | 1.422 ms |
+
+Periodic observation took 5.007 seconds against the fixture's 15-second budget.
+The restart test passed. These measurements exclude network and browser overhead.
+Repeat the live workload before drawing conclusions about cluster latency.
