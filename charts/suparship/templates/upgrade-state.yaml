@@ -1,0 +1,36 @@
+{{- /*
+Helm prunes resources missing from the next manifest. Older releases tracked
+the namespace and seeded ConfigMaps that operators subsequently edit in the UI.
+Carry forward only this release's objects, even if a seed value was removed.
+*/ -}}
+{{- if .Release.IsUpgrade }}
+{{- $ns := .Release.Namespace }}
+{{- $objects := (lookup "v1" "ConfigMap" $ns "").items | default list }}
+{{- $namespace := lookup "v1" "Namespace" "" $ns }}
+{{- if and $namespace (ne $ns "default") }}
+{{- $objects = append $objects $namespace }}
+{{- end }}
+{{- range $obj := $objects }}
+{{- $annotations := $obj.metadata.annotations | default dict }}
+{{- $owned := and (eq (index $annotations "meta.helm.sh/release-name") $.Release.Name) (eq (index $annotations "meta.helm.sh/release-namespace") $ns) }}
+{{- $isNS := eq $obj.kind "Namespace" }}
+{{- if and $owned (or $isNS (regexMatch "^suparship-(org-config|gitops-config|registry-config|cluster-.+)$" $obj.metadata.name)) }}
+---
+apiVersion: v1
+kind: {{ if $isNS }}Namespace{{ else }}ConfigMap{{ end }}
+metadata:
+  name: {{ $obj.metadata.name }}
+  {{- if not $isNS }}
+  namespace: {{ $ns }}
+  {{- end }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- toYaml $obj.metadata.labels | nindent 4 }}
+{{- if not $isNS }}
+data:
+  {{- toYaml $obj.data | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
