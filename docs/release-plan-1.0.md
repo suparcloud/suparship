@@ -111,7 +111,7 @@ Metrics, logs, and traces continue querying their dedicated backends.
 
 PostgreSQL is the planning default for durable operation records, the queue, and
 persistent read projections. An in-memory read projection may be an incremental
-0.2 implementation, but durable task acceptance and recovery are required for 0.2.
+0.2 implementation. General durable task acceptance and recovery are required for 0.3.
 Record an ADR before implementation covering deployment dependency, retention,
 schema migrations, multi-replica ownership, and the queue implementation. A separate
 broker is not required initially; workload NATS addons are independent of this queue.
@@ -140,7 +140,7 @@ Task execution contract:
   history. Monitor queue depth/age, task duration, retries, lease recovery, and failures.
 
 Migrate existing slow publish/republish, pin/unpin, promotion/rollback preparation,
-validation lifecycle, and cleanup paths in 0.2 after inventorying which already
+validation lifecycle, and cleanup paths in 0.3 after inventorying which already
 support async operation. Reuse existing controllers rather than creating competing
 execution owners. Later builds, addons, traffic, and notifications use this substrate.
 
@@ -180,7 +180,7 @@ rendering, and push separately before choosing optimizations.
 - Cache rendered results only with keys covering source revision and all effective
   inputs/dependency versions. Preserve secret redaction and scope isolation.
 
-The 0.2 benchmark records cold clone, warm incremental fetch plus workspace
+The 0.3 Git benchmark records cold clone, warm incremental fetch plus workspace
 preparation, publication, network bytes, disk use, and concurrent-worker behavior
 on declared repository sizes and histories. Set numerical budgets from the baseline
 before acceptance; no unsupported universal checkout-time promise. Routine warm
@@ -198,6 +198,23 @@ Scope:
 - Establish release identity and durable-operation contracts; measure setup and recovery.
 - Profile UI/API paths and implement the shared read model, freshness indicators,
   bounded background synchronization, and incremental UI notifications.
+- Include optional configuration reviews, private registries, deployment notifications
+  and the contextual assistant. Track maturity in the [candidate inventory](release-0.2.md).
+
+Exit: automated checks and clean live rehearsal pass, including upgrade from 0.1.0,
+failed-verification rejection, pinned staging, first production activation, and
+restart/duplicate handling. The supported upgrade path needs no undocumented repair.
+Additional gates: publish warm-read p95 and observation-lag results against the
+declared fixture; slow/unreachable upstreams do not block ordinary projected reads.
+Exercise existing release controllers through restart and retry. Preserve approval,
+authorization and verification checks even when the displayed state is stale.
+
+## 0.3 foundation — Durable operations and shared Git access
+
+Keep the existing controllers in 0.2. Defer the general queue, database dependency
+and cross-task Git infrastructure together so their migration and recovery can be
+qualified before durable approval workflows depend on them.
+
 - Introduce the durable queue and worker lifecycle described above; migrate existing
   slow infrastructure mutations and return operation progress immediately after acceptance.
 - Define database deployment/backup requirements and test schema migration, startup,
@@ -205,12 +222,7 @@ Scope:
 - Implement reusable Git repository access, incremental fetch, isolated task workspaces,
   safe concurrent publication, and bounded cache lifecycle as defined above.
 
-Exit: automated checks and clean live rehearsal pass, including upgrade from 0.1.0,
-failed-verification rejection, pinned staging, first production activation, and
-restart/duplicate handling. The supported upgrade path needs no undocumented repair.
-Additional gates: publish warm-read p95 and observation-lag results against the
-declared fixture; slow/unreachable upstreams do not block ordinary projected reads.
-Test worker crashes before and after an external effect, lease expiry, duplicate
+Exit: Test worker crashes before and after an external effect, lease expiry, duplicate
 submission, database outage, concurrent/superseded tasks, exhausted retries, and
 restart recovery. Accepted tasks must not disappear; retries must not duplicate
 logical external actions. A stale display or delayed task cannot bypass authorization,
@@ -221,7 +233,7 @@ and recovery without lost commits or cross-task working-tree contamination.
 
 ## 0.3 — Govern changes through Git
 
-Depends on 0.2 read model, durable queue/workers, and release contracts.
+Depends on the 0.2 read model and release contracts plus the 0.3 foundation above.
 
 Scope:
 - Shared proposal lifecycle: draft, validating, review, merged, reconciling, healthy,
@@ -247,7 +259,7 @@ Depends on 0.3 policy enforcement.
 Scope:
 - GitHub repository selection, webhooks, isolated Dockerfile builds, resource limits,
   scoped build secrets, registry access, logs, and digest-based deployment.
-- Reuse the 0.2 Git access layer for exact-revision build sources while preserving
+- Reuse the 0.3 Git access layer for exact-revision build sources while preserving
   build sandbox isolation and qualifying supported submodule/LFS behavior.
 - Prevent untrusted fork PRs from receiving privileged credentials or production access.
 - Automatic preview lifecycle, TTL, quotas, retry, and orphan cleanup.
