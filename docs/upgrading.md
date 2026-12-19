@@ -36,14 +36,45 @@ can tell which generator produced a file in the GitOps repo.
 6. **Verify** the onboarding Platform-setup checklist is still all-green and a
    test app stays Healthy.
 
-If anything looks wrong, restore the backup (`suparship restore -i
-suparship-backup.yaml`) and roll the chart back.
+If recovery is needed, pause writes, roll the chart back to the previous
+revision, restore the backup (`suparship restore -i suparship-backup.yaml`)
+and restart the server. Check application health before resuming writes.
 
 ---
 
 ## Migration notes
 
-### Unreleased (next)
+### v0.2.0 candidate (unreleased)
+
+- Back up before upgrading. Use a connected Helm client with permission to read
+  the release namespace and list ConfigMaps there. The chart carries forward
+  the namespace if the old release owned it, plus release-owned configuration
+  seeded by Helm and edited in the UI. Check the upgrade with
+  `helm upgrade suparship ./charts/suparship -n suparship-system --reuse-values --dry-run=server`.
+  Keep the output private. Confirm the existing organization configuration and any
+  Helm-owned namespace are present before applying. Review any pinned image tag.
+- Review [optional integrations and maturity](release-0.2.md). No general queue
+  database migration is required. Keep provider secrets out of Helm values.
+- If the chart is rolled back, restore the backup after rollback and restart the
+  server. Verify the configuration before resuming delivery.
+
+#### Background UI reads (beta)
+
+
+Ordinary UI reads now use disposable background projections. No database or
+configuration schema migration is required. After a server restart or the first
+access to a view, API clients must handle `503` with `Retry-After` while the view
+synchronizes. Existing successful JSON response shapes are unchanged; clients
+should inspect the `X-Read-State` and `X-Read-Observed-At` headers before treating
+health as current. The bundled UI handles these states automatically.
+
+Reverse proxies should allow `text/event-stream` and disable buffering for
+projected `GET ...?watch=1` requests. Streams reconnect at least every 15 seconds
+and recheck authorization. There is no persistence to migrate or restore for
+these views; restart rebuilds them. See [read-model operations and performance
+results](read-model.md) for limits, retry behavior and the benchmark fixture.
+
+#### Delivery and templates
 
 - **Verified-release promotion (generator v0.4.0).** Previously verified releases
   can advance while staging is pinned. Downstream automatic promotion now waits
@@ -203,18 +234,3 @@ vaults) instead of a sealed token per vault.
 failure reasons; cluster API server / Connect URL / registry URL are validated
 at save time; project deletion is two-phase (no more stuck-Terminating apps
 from the delete path), and stuck apps can be unstuck from the dashboard.
-
-## 0.2 beta: background UI reads
-
-Ordinary UI reads now use disposable background projections. No database or
-configuration schema migration is required. After a server restart or the first
-access to a view, API clients must handle `503` with `Retry-After` while the view
-synchronizes. Existing successful JSON response shapes are unchanged; clients
-should inspect the `X-Read-State` and `X-Read-Observed-At` headers before treating
-health as current. The bundled UI handles these states automatically.
-
-Reverse proxies should allow `text/event-stream` and disable buffering for
-projected `GET ...?watch=1` requests. Streams reconnect at least every 15 seconds
-and recheck authorization. There is no persistence to migrate or restore for
-these views; restart rebuilds them. See [read-model operations and performance
-results](read-model.md) for limits, retry behavior and the benchmark fixture.
