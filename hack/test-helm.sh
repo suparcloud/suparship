@@ -9,7 +9,10 @@ helm lint "$chart" --strict
 helm lint "$chart" -f hack/dev/values-dev.yaml --strict
 helm template suparship "$chart" > "$scratch/default.yaml"
 helm template suparship "$chart" -f hack/dev/values-dev.yaml > "$scratch/dev.yaml"
-for manifest in "$scratch/default.yaml" "$scratch/dev.yaml"; do
+# Remove maps introduced after 0.1 to simulate Helm --reuse-values.
+helm template suparship "$chart" --is-upgrade \
+  --set server.kubernetes=null,assistant=null,changeReviews=null > "$scratch/legacy.yaml"
+for manifest in "$scratch/legacy.yaml" "$scratch/default.yaml" "$scratch/dev.yaml"; do
   for flag in kube-qps=50 kube-burst=100 auth-kube-qps=100 auth-kube-burst=200; do
     grep -Fq -- "--$flag" "$manifest"
   done
