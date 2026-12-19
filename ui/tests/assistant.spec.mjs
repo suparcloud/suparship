@@ -117,10 +117,8 @@ test("general workspace retains conversations and requires review before saving 
   await expect(
     page.getByRole("heading", { name: "What would you like to configure?" }),
   ).toBeVisible();
-  await page
-    .getByRole("combobox", { name: "Context", exact: true })
-    .selectOption("web");
-  await page.getByRole("button", { name: "Start conversation" }).click();
+  await page.getByRole("button", { name: "Context: Workspace" }).click();
+  await page.getByRole("button", { name: "Template: web" }).click();
   await page
     .getByLabel("Message assistant", { exact: true })
     .fill("Add replicas to this form");
@@ -149,6 +147,7 @@ test("general workspace retains conversations and requires review before saving 
   await expect(
     page.getByRole("heading", { name: "What would you like to configure?" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Conversations" }).click();
   await page.getByRole("button", { name: /Add replicas to this form/ }).click();
   await expect(page.getByRole("heading", { name: "Form saved" })).toBeVisible();
 });
@@ -173,7 +172,7 @@ test("floating widget follows page context and keeps the same conversation when 
   await widget.getByRole("link", { name: "Open page" }).click();
   await expect(page).toHaveURL(/\/assistant$/);
   await expect(
-    page.getByText("How do I choose?", { exact: true }),
+    page.getByRole("log").getByText("How do I choose?", { exact: true }),
   ).toBeVisible();
 });
 test("stale proposal save leaves the proposal available and shows the conflict", async ({
@@ -181,10 +180,8 @@ test("stale proposal save leaves the proposal available and shows the conflict",
 }) => {
   await setup(page, { failSave: true });
   await page.goto("http://127.0.0.1:5188/assistant");
-  await page
-    .getByRole("combobox", { name: "Context", exact: true })
-    .selectOption("web");
-  await page.getByRole("button", { name: "Start conversation" }).click();
+  await page.getByRole("button", { name: "Context: Workspace" }).click();
+  await page.getByRole("button", { name: "Template: web" }).click();
   await page
     .getByLabel("Message assistant", { exact: true })
     .fill("Add replicas");
@@ -209,4 +206,67 @@ test("unconfigured providers show actionable status without fake chat replies", 
   await expect(
     page.getByRole("button", { name: "Send", exact: true }),
   ).not.toBeVisible();
+});
+
+test("compose directly and read formatted replies on desktop and mobile", async ({
+  page,
+}) => {
+  await setup(page);
+  const sent = [];
+  await page.route("**/api/v1/assistant/chat", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: {
+        message:
+          "Which project should the app belong to? You have access to `crm`, `voiceai`, and `platform`.\n\nTo get started, choose a **project** and tell me:\n\n1. Which environment should it run in?\n2. What kind of app are you deploying?",
+      },
+    });
+  });
+  await page.goto("http://127.0.0.1:5188/assistant");
+  const input = page.getByLabel("Message assistant");
+  await expect(input).toBeVisible();
+  await page.getByRole("button", { name: "Help create an app" }).click();
+  await expect(input).toHaveValue("Help create an app");
+  await input.press("Enter");
+  const log = page.getByRole("log");
+  await expect(log.locator("code").first()).toHaveText("crm");
+  await expect(log.locator("ol li")).toHaveCount(2);
+  expect(sent[0].context.page).toBe("workspace");
+  await page.setViewportSize({ width: 390, height: 760 });
+  await expect(input).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: "Toggle navigation" }),
+  ).toBeVisible();
+  await input.fill("crm");
+  await input.press("Shift+Enter");
+  await expect(input).toHaveValue("crm\n");
+  await input.press("Enter");
+  await expect(log.locator("article")).toHaveCount(2);
+  await expect(input).toBeInViewport();
+  expect(
+    await page.evaluate(() => document.body.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.getByRole("button", { name: "New chat" }).click();
+  await page.getByRole("button", { name: "Context: Workspace" }).click();
+  await page.getByRole("searchbox").fill("web");
+  await page.getByRole("button", { name: "Template: web" }).click();
+  await expect(
+    page.getByRole("button", { name: "Context: Template: web" }),
+  ).toBeVisible();
+});
+
+test("a failed first message stays available for retry", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/v1/assistant/chat", (route) =>
+    route.fulfill({ status: 503, json: { error: "Provider unavailable" } }),
+  );
+  await page.goto("http://127.0.0.1:5188/assistant");
+  const input = page.getByLabel("Message assistant");
+  await input.fill("Explain this template");
+  await input.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Provider unavailable");
+  await expect(input).toHaveValue("Explain this template");
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeEnabled();
 });

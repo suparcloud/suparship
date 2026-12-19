@@ -1,4 +1,20 @@
 import {
+  ArrowUp,
+  Blocks,
+  Box,
+  Check,
+  ChevronDown,
+  History,
+  Layers,
+  LoaderCircle,
+  Plus,
+  Settings2,
+  Sparkles,
+  X,
+} from "lucide-react";
+import {
+  lazy,
+  Suspense,
   createContext,
   useCallback,
   useContext,
@@ -23,7 +39,11 @@ import { fetchTemplates } from "../lib/templates";
 import { ProjectionForm } from "./ProjectionForm";
 import { setAtPath } from "../lib/valuesTree";
 
+const AssistantReplyBody = lazy(() => import("./AssistantReplyBody"));
+
 interface Chat {
+  sending?: string;
+  retry?: string;
   id: string;
   title: string;
   scope: AssistantScope;
@@ -34,7 +54,7 @@ interface State {
   active: string | null;
   setActive: (id: string | null) => void;
   create: (scope: AssistantScope) => string;
-  send: (id: string, text: string) => Promise<void>;
+  send: (chat: Chat, text: string) => Promise<void>;
   save: (id: string, index: number) => Promise<void>;
   providers: ModelProvider[];
   provider: string;
@@ -103,9 +123,21 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setError("");
     return id;
   }
-  async function send(id: string, text: string) {
-    const chat = chats.find((c) => c.id === id);
-    if (!chat || !text.trim() || controller.current) return;
+  async function send(chat: Chat, text: string) {
+    if (!text.trim() || controller.current) return;
+    const id = chat.id || create(chat.scope);
+    setChats((list) =>
+      list.map((c) =>
+        c.id === id
+          ? {
+              ...c,
+              sending: text,
+              retry: undefined,
+              title: c.messages.length ? c.title : text.slice(0, 48),
+            }
+          : c,
+      ),
+    );
     const messages: ChatMessage[] = [
       ...chat.messages,
       { role: "user", content: text.trim() },
@@ -145,7 +177,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           v.id === id
             ? {
                 ...v,
-                title: v.messages.length ? v.title : text.slice(0, 48),
+                sending: undefined,
                 messages: [
                   ...messages,
                   {
@@ -160,6 +192,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         ),
       );
     } catch (e) {
+      setChats((list) =>
+        list.map((c) =>
+          c.id === id ? { ...c, sending: undefined, retry: text } : c,
+        ),
+      );
       if (!abort.signal.aborted)
         setError(e instanceof Error ? e.message : "Assistant request failed");
     } finally {
@@ -212,7 +249,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       value={{
         chats,
         active,
-        setActive,
+        setActive: (id) => {
+          setActive(id);
+          setError("");
+        },
         create,
         send,
         save,
@@ -376,150 +416,365 @@ function prompts(scope: AssistantScope) {
     return ["Help configure these settings", "What should I configure next?"];
   if (scope.page === "templates")
     return ["Help choose a template", "Explain template defaults"];
-  return ["Help configure Suparship", "Help create an app"];
+  return [
+    "Help configure Suparship",
+    "Help create an app",
+    "Help choose a template",
+  ];
 }
-function Conversation({ chat }: { chat: Chat }) {
-  const state = useAssistant();
-  const [text, setText] = useState("");
-  const [localError, setLocalError] = useState("");
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    setText("");
-    end.current?.scrollIntoView({ block: "nearest" });
-  }, [chat.messages.length]);
-  async function send() {
-    if (!text.trim()) {
-      setLocalError("Enter a question or describe a change.");
-      return;
-    }
-    setLocalError("");
-    await state.send(chat.id, text);
+function contextName(scope: AssistantScope) {
+  if (scope.page === "workspace") return "Workspace";
+  if (scope.page === "settings/platform") return "Platform setup";
+  return scopeLabel(scope);
+}
+
+function ContextPicker({
+  scope,
+  onChange,
+}: {
+  scope: AssistantScope;
+  onChange: (s: AssistantScope) => void;
+}) {
+  const [templates, setTemplates] = useState<string[]>([]);
+  const [status, setStatus] = useState("Loading templates…");
+  const [query, setQuery] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  function open() {
+    setQuery("");
+    dialog.current?.showModal();
+    fetchTemplates()
+      .then((r) => {
+        setTemplates(r.templates.map((t) => t.name));
+        setStatus("No templates found");
+      })
+      .catch(() => setStatus("Could not load templates. Reopen to retry."));
   }
+  const choices: AssistantScope[] = [
+    { page: "workspace" },
+    { page: "settings/platform" },
+    ...templates.map((template) => ({ page: "templates", template })),
+  ];
+  const results = choices.filter((c) =>
+    contextName(c).toLowerCase().includes(query.trim().toLowerCase()),
+  );
   return (
-    <div className="space-y-4">
-      <div className="rounded-md bg-gray-50 p-3 text-xs text-gray-600">
-        {scopeLabel(chat.scope)}
-        <span className="mt-1 block text-gray-400">
-          Permission-checked metadata is attached when you send.
-        </span>
-      </div>
-      {chat.messages.length === 0 && (
-        <div className="space-y-2">
-          <p className="text-sm text-gray-600">
-            How can I help with this context?
-          </p>
-          {prompts(chat.scope).map((p) => (
-            <button
-              className={button + " block w-full text-left"}
-              key={p}
-              onClick={() => setText(p)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="space-y-5" aria-live="polite">
-        {chat.messages.map((m, i) => (
-          <div
-            key={i}
-            className={m.role === "user" ? "rounded-md bg-gray-100 p-3" : ""}
-          >
-            <p className="mb-1 text-xs font-medium text-gray-500">
-              {m.role === "user" ? "You" : "Assistant"}
-            </p>
-            <p className="whitespace-pre-wrap break-words text-sm leading-6 text-gray-800">
-              {m.content}
-            </p>
-            {m.proposalError && (
-              <p className="mt-2 text-sm text-amber-700">{m.proposalError}</p>
-            )}
-            {m.proposal && (
-              <Proposal
-                proposal={m.proposal}
-                saved={m.saved}
-                busy={!!state.pending}
-                onSave={() => void state.save(chat.id, i)}
-              />
-            )}
-          </div>
-        ))}
-      </div>
-      <div ref={end} />
-      {state.pending === chat.id && (
-        <div
-          role="status"
-          className="flex items-center justify-between text-sm text-gray-500"
-        >
-          {state.saving ? "Saving template form…" : "Working…"}
-          {!state.saving && (
-            <button className={button} onClick={state.cancel}>
-              Cancel
-            </button>
-          )}
-        </div>
-      )}
-      {(state.error || localError) && (
-        <p role="alert" className="text-sm text-red-700">
-          {localError || state.error}
-        </p>
-      )}
-      <div className="rounded-lg border border-gray-300 bg-white p-3">
-        <label className="sr-only" htmlFor={`prompt-${chat.id}`}>
-          Message assistant
-        </label>
-        <textarea
-          id={`prompt-${chat.id}`}
-          value={text}
-          rows={3}
-          maxLength={12000}
-          className="w-full resize-y bg-white p-1 text-sm outline-none focus:ring-1 focus:ring-gray-400"
-          placeholder="Ask about this page or describe a change…"
-          onChange={(e) => {
-            setText(e.target.value);
-            setLocalError("");
-          }}
-          onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing
-            ) {
-              e.preventDefault();
-              if (!state.pending) void send();
-            }
-          }}
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="text-xs text-gray-500">
-            Provider{" "}
-            <select
-              aria-label="Model provider"
-              className="rounded border border-gray-200 bg-white p-1 text-gray-700"
-              value={state.provider}
-              disabled={!!state.pending}
-              onChange={(e) => state.setProvider(e.target.value)}
-            >
-              {state.providers.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.name === "claude" ? "Claude" : "OpenAI"} · {p.model}
-                </option>
-              ))}
-            </select>
-          </label>
+    <>
+      <button
+        onClick={open}
+        aria-haspopup="dialog"
+        aria-label={"Context: " + contextName(scope)}
+        className="flex min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+      >
+        <Layers size={15} className="shrink-0 text-blue-600" />
+        <span className="truncate">{contextName(scope)}</span>
+        <ChevronDown size={14} className="shrink-0" />
+      </button>
+      <dialog
+        ref={dialog}
+        className="m-auto w-[min(420px,90vw)] rounded-2xl bg-white p-4 shadow-xl backdrop:bg-slate-900/25"
+        aria-label="Choose context"
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-semibold">Choose context</h2>
           <button
-            className={primary}
-            disabled={!!state.pending || !state.provider}
-            onClick={() => void send()}
+            aria-label="Close"
+            className="rounded-md p-1 hover:bg-slate-100"
+            onClick={() => dialog.current?.close()}
           >
-            Send
+            <X size={18} />
           </button>
         </div>
+        <input
+          autoFocus
+          aria-label="Search contexts"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search workspace and templates"
+          className="mb-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-blue-600"
+        />
+        <div className="max-h-[50dvh] overflow-y-auto">
+          {results.map((c) => {
+            const selected =
+              c.page === scope.page && c.template === scope.template;
+            return (
+              <button
+                key={JSON.stringify(c)}
+                aria-pressed={selected}
+                onClick={() => {
+                  onChange(c);
+                  dialog.current?.close();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-800"
+              >
+                {c.template ? <Blocks size={16} /> : <Layers size={16} />}
+                <span className="min-w-0 flex-1 truncate">
+                  {contextName(c)}
+                </span>
+                {selected && <Check size={16} />}
+              </button>
+            );
+          })}
+          {!results.some((c) => c.template) && (
+            <p className="p-2 text-sm text-slate-500">{status}</p>
+          )}
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+const column = "mx-auto w-full max-w-[840px] px-4 sm:px-6";
+function Conversation({
+  chat,
+  choose,
+}: {
+  chat: Chat;
+  choose?: (scope: AssistantScope) => void;
+}) {
+  const state = useAssistant();
+  const [text, setText] = useState(chat.retry ?? "");
+  const input = useRef<HTMLTextAreaElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const pending = state.pending === chat.id;
+  const empty = !chat.messages.length && !chat.sending;
+  const welcome = empty && !!choose;
+  useEffect(() => {
+    if (chat.retry) setText(chat.retry);
+  }, [chat.retry, pending]);
+  useEffect(() => {
+    const el = log.current;
+    if (!el) return;
+    const reply = el.querySelector("article:last-child");
+    if (reply && reply.clientHeight > el.clientHeight - 48) {
+      el.scrollTop +=
+        reply.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chat.messages.length, chat.sending]);
+  function submit() {
+    if (!text.trim() || state.pending || !state.provider) return;
+    void state.send(chat, text.trim());
+    setText("");
+    input.current?.focus();
+  }
+  const suggestions = (
+    <div className="flex flex-wrap justify-center gap-2">
+      {prompts(chat.scope).map((p, i) => {
+        const Icon = [Settings2, Box, Blocks][i] ?? Sparkles;
+        return (
+          <button
+            type="button"
+            key={p}
+            className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-medium text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
+            onClick={() => {
+              setText(p);
+              input.current?.focus();
+            }}
+          >
+            <Icon size={15} className="text-blue-600" />
+            {p}
+          </button>
+        );
+      })}
+    </div>
+  );
+  return (
+    <section
+      className={
+        "flex min-h-0 min-w-0 flex-1 flex-col " +
+        (welcome ? "overflow-y-auto" : "")
+      }
+    >
+      {!welcome && (
+        <div
+          ref={log}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          role="log"
+          aria-label="Messages"
+        >
+          <div className={column + " space-y-7 py-6"}>
+            {empty && (
+              <div className="space-y-4 text-center">
+                <p className="text-sm text-slate-600">
+                  How can I help with {contextName(chat.scope)}?
+                </p>
+                {suggestions}
+              </div>
+            )}
+            {chat.messages.map((m, i) =>
+              m.role === "user" ? (
+                <Question key={i} text={m.content} />
+              ) : (
+                <article
+                  key={i}
+                  className="flex items-start gap-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]"
+                >
+                  <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-700">
+                    <Sparkles size={17} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="mb-1 font-semibold text-slate-950">
+                      Assistant
+                    </p>
+                    <Suspense
+                      fallback={
+                        <p className="whitespace-pre-wrap">{m.content}</p>
+                      }
+                    >
+                      <AssistantReplyBody content={m.content} />
+                    </Suspense>
+                    {m.proposalError && (
+                      <p className="mt-2 text-sm text-amber-700">
+                        {m.proposalError}
+                      </p>
+                    )}
+                    {m.proposal && (
+                      <Proposal
+                        proposal={m.proposal}
+                        saved={m.saved}
+                        busy={!!state.pending}
+                        onSave={() => void state.save(chat.id, i)}
+                      />
+                    )}
+                  </div>
+                </article>
+              ),
+            )}
+            {chat.sending && (
+              <>
+                <Question text={chat.sending} />
+                <div
+                  role="status"
+                  className="flex items-center gap-2 text-sm text-slate-500"
+                >
+                  <LoaderCircle
+                    className="motion-safe:animate-spin"
+                    size={16}
+                  />
+                  Thinking…
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      <div
+        className={column + (welcome ? " my-auto py-8" : " shrink-0 pb-3 pt-2")}
+      >
+        {welcome && (
+          <div className="mb-7 text-center">
+            <span className="mx-auto mb-4 grid size-12 place-items-center rounded-2xl bg-gradient-to-br from-blue-700 to-cyan-500 text-white shadow-sm">
+              <Sparkles size={25} />
+            </span>
+            <h2 className="text-balance text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+              What would you like to configure?
+            </h2>
+            <p className="mt-2 text-sm text-slate-500">
+              Ask about your workspace or choose a template to review its form.
+            </p>
+          </div>
+        )}
+        {state.error && (
+          <p
+            role="alert"
+            className="mb-2 rounded-lg bg-red-50 p-2 text-sm text-red-700"
+          >
+            {state.error}
+          </p>
+        )}
+        {pending && state.saving && (
+          <p role="status" className="mb-2 text-sm">
+            Saving template form…
+          </p>
+        )}
+        <div className="rounded-2xl border border-slate-300 bg-white p-3 shadow-[0_4px_20px_rgba(15,23,42,0.06)] transition focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
+          <textarea
+            ref={input}
+            aria-label="Message assistant"
+            readOnly={pending}
+            autoFocus={!!chat.sending}
+            rows={welcome ? 2 : 1}
+            maxLength={12000}
+            value={text}
+            className="block max-h-[24dvh] min-h-10 w-full resize-none px-1 py-1 text-[15px] leading-6 outline-none [field-sizing:content] placeholder:text-slate-400"
+            placeholder="Ask Suparship…"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <div className="mt-2 flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              {choose ? (
+                <ContextPicker scope={chat.scope} onChange={choose} />
+              ) : (
+                <span
+                  className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-600"
+                  title="Only context you have permission to access is shared"
+                >
+                  <Layers size={15} className="shrink-0 text-blue-600" />
+                  <span className="truncate">{contextName(chat.scope)}</span>
+                </span>
+              )}
+              <label className="relative min-w-0 max-w-full">
+                <select
+                  aria-label="Model provider"
+                  className="max-w-full cursor-pointer appearance-none truncate rounded-lg py-1.5 pl-2 pr-6 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  value={state.provider}
+                  disabled={!!state.pending}
+                  onChange={(e) => state.setProvider(e.target.value)}
+                >
+                  {state.providers.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name === "claude" ? "Claude" : "OpenAI"} · {p.model}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  size={14}
+                  className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500"
+                />
+              </label>
+            </div>
+            {pending && !state.saving ? (
+              <button className={button} onClick={state.cancel}>
+                Cancel
+              </button>
+            ) : (
+              <button
+                aria-label="Send"
+                title="Send (Enter)"
+                disabled={!text.trim() || !!state.pending || !state.provider}
+                onClick={submit}
+                className="grid size-9 shrink-0 place-items-center rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:bg-slate-100 disabled:text-slate-400"
+              >
+                <ArrowUp size={20} />
+              </button>
+            )}
+          </div>
+        </div>
+        {welcome && <div className="mt-5">{suggestions}</div>}
+        <p className="mt-3 text-center text-xs leading-5 text-slate-500">
+          Messages go to the selected provider. Keep credentials out of chat.
+        </p>
       </div>
-      <p className="text-xs text-gray-400">
-        Messages go to the selected provider. Do not paste credentials.
-        Conversations are kept only while this session is open.
-      </p>
+    </section>
+  );
+}
+function Question({ text }: { text: string }) {
+  return (
+    <div className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-blue-50 px-4 py-2.5 text-sm leading-6 text-slate-900 [overflow-wrap:anywhere]">
+      <span className="sr-only">You</span>
+      <span>{text}</span>
     </div>
   );
 }
@@ -541,104 +796,116 @@ export function AssistantPage() {
   const state = useAssistant();
   const chat = state.chats.find((c) => c.id === state.active);
   const [scope, setScope] = useState<AssistantScope>({ page: "workspace" });
-  const [templates, setTemplates] = useState<{ name: string }[]>([]);
-  useEffect(() => {
-    let live = true;
-    fetchTemplates()
-      .then((r) => {
-        if (live) setTemplates(r.templates);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, []);
+  const [history, setHistory] = useState(false);
+  const [revision, reset] = useState(0);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  function select(id: string | null) {
+    state.setActive(id);
+    setHistory(false);
+    if (!id) {
+      setScope({ page: "workspace" });
+      reset((i) => i + 1);
+    }
+  }
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Assistant</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            Configure Suparship, templates, and apps.
-          </p>
+    <div
+      className="relative flex min-h-0 flex-1 flex-col bg-white text-slate-900"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && history) {
+          setHistory(false);
+          historyButton.current?.focus();
+        }
+      }}
+    >
+      <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4 sm:px-6">
+        <h1 className="flex min-w-0 items-center gap-2 text-base font-semibold">
+          <Sparkles className="shrink-0 text-blue-600" size={19} />
+          Assistant
+          {chat && (
+            <span className="ml-2 hidden truncate border-l border-slate-200 pl-4 text-sm font-normal text-slate-500 md:block">
+              {chat.title}
+            </span>
+          )}
+        </h1>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            ref={historyButton}
+            aria-label="Conversations"
+            aria-expanded={history}
+            className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 aria-expanded:bg-blue-50 aria-expanded:text-blue-700"
+            onClick={() => setHistory(!history)}
+          >
+            <History size={17} />
+            <span className="hidden sm:inline">History</span>
+          </button>
+          <button
+            className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            onClick={() => select(null)}
+          >
+            <Plus size={16} />
+            New chat
+          </button>
         </div>
-        <button className={button} onClick={() => state.setActive(null)}>
-          New chat
-        </button>
-      </div>
-      {!state.providers.length ? (
-        <Availability />
-      ) : (
-        <div className="grid gap-5 lg:grid-cols-[190px_minmax(0,1fr)]">
-          <aside>
-            <h2 className="mb-3 text-xs font-semibold text-gray-500">
-              Conversations
-            </h2>
-            {state.chats.map((c) => (
-              <button
-                key={c.id}
-                className={
-                  "mb-1 block w-full rounded-md px-3 py-2 text-left text-sm " +
-                  (chat?.id === c.id
-                    ? "bg-gray-100 text-gray-900"
-                    : "text-gray-600 hover:bg-gray-50")
-                }
-                onClick={() => state.setActive(c.id)}
-              >
-                {c.title}
-                <span className="block truncate text-xs text-gray-400">
-                  {scopeLabel(c.scope)}
-                </span>
-              </button>
-            ))}
-          </aside>
-          <div className="mx-auto w-full max-w-3xl">
-            {chat ? (
-              <Conversation key={chat.id} chat={chat} />
-            ) : (
-              <div className="space-y-5 rounded-lg border border-gray-200 bg-white p-6">
-                <h2 className="text-xl font-semibold">
-                  What would you like to configure?
-                </h2>
-                <p className="text-sm text-gray-500">
-                  Start a general conversation, or select a template to discuss
-                  its form. For app-specific help, open the assistant on an app
-                  page.
-                </p>
-                <label className="block text-sm">
-                  Context
-                  <select
-                    className="mt-2 block w-full rounded-md border border-gray-300 p-2"
-                    aria-label="Context"
-                    value={scope.template ?? scope.page}
-                    onChange={(e) =>
-                      setScope(
-                        e.target.value === "workspace" ||
-                          e.target.value === "settings/platform"
-                          ? { page: e.target.value }
-                          : { page: "templates", template: e.target.value },
-                      )
-                    }
-                  >
-                    <option value="workspace">Workspace</option>
-                    <option value="settings/platform">Platform setup</option>
-                    <optgroup label="Templates">
-                      {templates.map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </label>
-                <button className={primary} onClick={() => state.create(scope)}>
-                  Start conversation
+      </header>
+      <div className="relative flex min-h-0 flex-1">
+        {history && (
+          <>
+            <button
+              tabIndex={-1}
+              aria-label="Dismiss history"
+              className="absolute inset-0 z-10 bg-slate-900/15 lg:hidden"
+              onClick={() => setHistory(false)}
+            />
+            <aside className="absolute inset-y-0 right-0 z-20 flex w-72 max-w-[90%] shrink-0 flex-col border-l border-slate-200 bg-slate-50 p-3 lg:static lg:order-last">
+              <div className="flex items-center justify-between p-2">
+                <h2 className="text-sm font-semibold">Conversations</h2>
+                <button
+                  aria-label="Close history"
+                  onClick={() => setHistory(false)}
+                >
+                  <X size={16} />
                 </button>
               </div>
-            )}
+              <p className="mb-3 px-2 text-xs text-slate-500">
+                Cleared on reload or sign out.
+              </p>
+              <div className="min-h-0 flex-1 overflow-auto">
+                {!state.chats.length && (
+                  <p className="p-2 text-sm text-slate-500">
+                    No conversations yet.
+                  </p>
+                )}
+                {state.chats.map((c) => (
+                  <button
+                    key={c.id}
+                    aria-current={chat?.id === c.id}
+                    className="mb-1 block w-full rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-100 aria-current:bg-blue-100 aria-current:text-blue-900"
+                    onClick={() => select(c.id)}
+                  >
+                    <span className="block truncate font-medium">
+                      {c.title}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-slate-500">
+                      {contextName(c.scope)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </aside>
+          </>
+        )}
+        {!state.providers.length ? (
+          <div className="m-auto p-4">
+            <Availability />
           </div>
-        </div>
-      )}
+        ) : (
+          <Conversation
+            key={chat?.id ?? revision}
+            chat={chat ?? { id: "", title: "", scope, messages: [] }}
+            choose={chat ? undefined : setScope}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -659,7 +926,7 @@ export function AssistantWidget() {
   if (location.pathname === "/assistant") return null;
   return (
     <div
-      className="fixed bottom-6 right-6 z-[80]"
+      className="fixed bottom-4 right-4 z-[80]"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           setOpen(false);
@@ -680,6 +947,7 @@ export function AssistantWidget() {
                 to="/assistant"
                 className="text-xs text-gray-500"
                 onClick={() => {
+                  setOpen(false);
                   if (chat) state.setActive(chat.id);
                 }}
               >
@@ -697,7 +965,7 @@ export function AssistantWidget() {
               </button>
             </div>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="flex min-h-0 flex-1 flex-col">
             {!state.providers.length ? (
               <Availability />
             ) : chat ? (

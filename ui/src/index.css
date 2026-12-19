@@ -1,1 +1,48 @@
 @import "tailwindcss";
+
+.assistant-reply {
+  & > * + * {
+    margin-top: 0.75rem;
+  }
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  & ul {
+    list-style: disc;
+    padding-left: 1.4rem;
+  }
+  & ol {
+    list-style: decimal;
+    padding-left: 1.4rem;
+  }
+  & li + li {
+    margin-top: 0.25rem;
+  }
+  & a {
+    color: var(--color-blue-700);
+    text-decoration: underline;
+  }
+  & :not(pre) > code {
+    background: var(--color-slate-100);
+    padding: 0.1rem 0.3rem;
+    border-radius: 0.3rem;
+    font-size: 0.9em;
+  }
+  & pre {
+    overflow: auto;
+    background: var(--color-slate-900);
+    color: white;
+    padding: 1rem;
+    border-radius: 0.75rem;
+    font-size: 0.8125rem;
+  }
+  & blockquote {
+    border-left: 3px solid var(--color-blue-200);
+    padding-left: 1rem;
+  }
+  & :is(td, th) {
+    padding: 0.4rem 0.7rem;
+    border: 1px solid var(--color-slate-200);
+  }
+}

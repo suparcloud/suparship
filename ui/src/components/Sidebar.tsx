@@ -35,7 +35,7 @@ export function Sidebar() {
   const isOrgAdmin = user?.role === "org_admin";
 
   return (
-    <aside className="flex w-56 flex-col border-r border-gray-200 bg-white py-4">
+    <aside className="flex w-56 flex-col overflow-y-auto border-r border-gray-200 bg-white py-4">
       <nav className="flex flex-1 flex-col gap-1 px-3">
         {mainNav.map((item) => (
           <NavLink
