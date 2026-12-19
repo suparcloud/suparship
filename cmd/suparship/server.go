@@ -165,7 +165,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		argoAppGate             server.ArgoAppGate
 		stuckAppManager         server.StuckAppManager
 		localUserStore          localuser.Store
-		adminAuthSecretName     string
+		adminSecretRef          auth.SecretRef
 		argoRefresh             argoRefresher // triggers ArgoCD refresh after publish
 		argoChainNudger         server.ArgoChainNudger
 
@@ -273,8 +273,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			logger.Info("argocd deployment history reader enabled")
 		}
 
-		adminSecretRef := adminSecretRefFromFlags(cmd)
-		adminAuthSecretName = adminSecretRef.Name
+		adminSecretRef = adminSecretRefFromFlags(cmd)
 		logger.Info("admin auth backend configured",
 			"secret_namespace", adminSecretRef.Namespace,
 			"secret_name", adminSecretRef.Name,
@@ -779,7 +778,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		CORSOrigins:           origins,
 		Authenticator:         authenticator,
 		LocalUserStore:        localUserStore,
-		AdminAuthSecretName:   adminAuthSecretName,
+		AdminAuthSecret:       adminSecretRef,
 		OrgProvider:           orgProvider,
 		Templates:             templates,
 		ClusterTemplateLoader: clusterTemplateLoaderFromClient(kubeClient),

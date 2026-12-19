@@ -274,7 +274,8 @@ func TestExportHandler_SealedSecrets(t *testing.T) {
 }
 
 func TestExportHandler_SealedSecretsControllerMissing(t *testing.T) {
-	mux, ah, _, eh := newSealedExportMux(t)
+	mux, ah, client, eh := newSealedExportMux(t)
+	seedSecret(t, client, "suparship-admin-auth", map[string][]byte{"password-hash": []byte("fixture")})
 	eh.fetchCert = func(_ context.Context, _ kubernetes.Interface) ([]byte, error) {
 		return nil, seal.ErrControllerNotFound
 	}
@@ -440,26 +441,13 @@ func TestExportHandler_Unauthenticated(t *testing.T) {
 	}
 }
 
-func TestYamlQ(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-	}{
-		{"", `""`},
-		{"simple", "simple"},
-		{"has:colon", `"has:colon"`},
-		{"has space", "has space"},
-		{"true", `"true"`},
-		{"false", `"false"`},
-		{"null", `"null"`},
-		{"https://github.com/org/repo", `"https://github.com/org/repo"`},
+func exportYAML(t *testing.T, v helmValues) string {
+	t.Helper()
+	raw, err := toYAML(v)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		got := yamlQ(tt.in)
-		if got != tt.want {
-			t.Errorf("yamlQ(%q) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
+	return raw
 }
 
 func TestToYAML_FullConfig(t *testing.T) {
@@ -501,7 +489,7 @@ func TestToYAML_FullConfig(t *testing.T) {
 		},
 	}
 
-	yaml := toYAML(vals)
+	yaml := exportYAML(t, vals)
 
 	checks := []string{
 		"org:", "name: myorg",
@@ -550,10 +538,10 @@ func TestExportMultipleRegistries(t *testing.T) {
 	if len(vals.Registries) != 2 || vals.Registries[0].URL != "ghcr.io" || vals.Registries[1].RoleARN != entries[1].RoleARN {
 		t.Fatalf("export lost registry settings: %+v", vals.Registries)
 	}
-	names := h.credentialSecretNames(ctx)
+	names := h.credentialTargets(&vals)
 	seen := map[string]bool{}
 	for _, name := range names {
-		seen[name] = true
+		seen[name.Name] = true
 	}
 	if !seen["first-secret"] || !seen["second-secret"] {
 		t.Fatal("sealed export omitted registry credential references")
@@ -561,7 +549,7 @@ func TestExportMultipleRegistries(t *testing.T) {
 	var decoded struct {
 		Registries []registry.Config `json:"registries"`
 	}
-	if err := sigyaml.Unmarshal([]byte(toYAML(vals)), &decoded); err != nil {
+	if err := sigyaml.Unmarshal([]byte(exportYAML(t, vals)), &decoded); err != nil {
 		t.Fatal(err)
 	}
 	if len(decoded.Registries) != 2 || !decoded.Registries[0].Insecure || decoded.Registries[1].RoleARN != entries[1].RoleARN {
@@ -571,10 +559,11 @@ func TestExportMultipleRegistries(t *testing.T) {
 
 func TestExportReviewAPIReference(t *testing.T) {
 	vals := helmValues{ChangeReviews: &helmChangeReviews{ArgoAPI: &changerequest.ArgoAPIReference{Server: "argo.example.org", ExistingSecret: "review-api", TokenKey: "access"}}}
-	if !strings.Contains(toYAML(vals), "changeReviews:\n  argoAPI:\n    server: \"argo.example.org\"\n    existingSecret: \"review-api\"\n    tokenKey: \"access\"\n") {
+	var got helmValues
+	if err := sigyaml.Unmarshal([]byte(exportYAML(t, vals)), &got); err != nil || got.ChangeReviews == nil || got.ChangeReviews.ArgoAPI == nil || *got.ChangeReviews.ArgoAPI != *vals.ChangeReviews.ArgoAPI {
 		t.Fatal("missing Helm reference")
 	}
-	if strings.Contains(toYAML(helmValues{}), "changeReviews:") {
+	if strings.Contains(exportYAML(t, helmValues{}), "changeReviews:") {
 		t.Fatal("unexpected default review override")
 	}
 }

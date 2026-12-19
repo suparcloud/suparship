@@ -645,7 +645,7 @@ type Config struct {
 	PreviewStore            preview.Store                   // optional: enables preview endpoints when set
 	TokenStore              token.Store                     // optional: enables project API tokens + bearer auth when set
 	LocalUserStore          localuser.Store                 // optional: enables invite-provisioned local users (basic-auth escape hatch)
-	AdminAuthSecretName     string                          // optional: the (possibly renamed) admin-auth Secret, for the sealed config export
+	AdminAuthSecret         auth.SecretRef                  // optional: the (possibly renamed) admin-auth Secret, for the sealed config export
 	AppStore                domain.AppStore                 // optional: enables app read endpoints when set
 	StackStore              domain.StackStore               // optional: enables stack grouping endpoints when set
 	ClusterStore            domain.ClusterStore             // optional: enables /api/v1/clusters endpoints when set
@@ -1186,6 +1186,7 @@ func New(cfg Config) *Server {
 
 	if ah != nil {
 		eh := &exportHandler{
+			dynClient:             cfg.DynClient,
 			reviewManager:         cfg.ChangeReviewManager,
 			auth:                  ah,
 			orgProvider:           cfg.OrgProvider,
@@ -1195,7 +1196,7 @@ func New(cfg Config) *Server {
 			templateRegistryStore: cfg.TemplateRegistryStore,
 			logger:                cfg.Logger,
 			kubeClient:            cfg.KubeClient,
-			adminSecretName:       cfg.AdminAuthSecretName,
+			adminSecret:           cfg.AdminAuthSecret,
 		}
 		eh.registerRoutes(mux)
 		cfg.Logger.Info("config export endpoint enabled")
