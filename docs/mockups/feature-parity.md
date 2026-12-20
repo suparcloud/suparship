@@ -1,0 +1,26 @@
+# Suparship workspace parity review
+
+This is a source-based review for the [interactive walkthrough](projects-services.html). Coverage refers to the mockup. A simulated operation does not verify the API, CLI, cluster or credentials.
+
+| Capability and source | Owner | Walkthrough coverage and remaining work |
+|---|---|---|
+| Git sources and chart imports · ui/src/pages/TemplateSources.tsx, TemplateImport.tsx, internal/tpl/chartimport | Platform | Web chart excerpt and separate OCI sample. Source sync, private credentials and import errors need real tests. |
+| Overrides and effective values · internal/server/template_overrides_handler.go, internal/tpl/model.go | Platform | Edit default, production and preview replicas. General nested overlays and arbitrary YAML remain outside the demo. |
+| Form · internal/tpl/model.go ValueField, ui/src/pages/TemplateDetail.tsx | Platform defines paths, developer supplies values | Number field, title, mirrored service port and optional replicas. String, enum, boolean and subtree editors need parity. |
+| Context · internal/platform/interpolate.go, ui/src/pages/PlatformSettings.tsx | Platform | Namespace, base domain, environment, REGION and illustrative managed envFrom names. Full token set, legacy delimiters and gateway settings need coverage. |
+| Service creation · ui/src/pages/NewService.tsx, ServiceDetail.tsx | Developer | Published Web snapshot to staging, configuration edits and inspection. Other sample charts have simplified forms. |
+| Variables and secrets · docs/secrets.md, cmd/suparship/secrets.go | Shared | Staging variables and scoped reference labels. No secret values, backend migration, rotation or actual injection. |
+| Registry storage and recovery · internal/tpl/registry_store.go, cmd/suparship/template_config_mirror.go | Platform | In-memory snapshots only. Kubernetes registry persistence and Git mirror recovery need separate tests. |
+| Projects and Services · cmd/suparship/product.go, ui/src/pages/NativeProjects.tsx | Developer | Project creation and catalog browsing. CLI and API round trips untested. |
+| Kargo and Argo CD · internal/tpl/model.go TemplateImage, docs/verified-release-promotion.md | Platform sets discovery, developer requests promotion | Repository, pattern and tag key displayed. Simulated approval and commit grouping. No registry polling, Freight verification or reconciliation. |
+| Versions · internal/server/app_template_upgrades.go, app_retemplate.go | Shared | Catalog snapshots keep prior instances pinned. Upgrade, retemplate and rollback compatibility need tests. |
+| Operations · ui/src/pages/Previews.tsx, ClusterSettings.tsx, RegistrySettings.tsx, TeamSettings.tsx | Shared | Sample preview pin and project grants. Cluster enrollment, registries and RBAC enforcement remain outside this prototype. |
+
+## Walkthrough
+
+1. In Platform settings change REGION. Open Web template builder. Inspect the excerpt from examples/charts/web/values.yaml. Save each step before leaving the builder.
+2. Set environment defaults and expose containerPort. In Preview compare inherited ports (8080 and 80) with an entered port (both 9020). Switch environments to inspect the resolved hostname.
+3. Publish, switch to Developer and use studio.web in Shipnotes. Leave replicas blank. Review staging values, deploy and inspect Infrastructure. Bind a fictional reference under Variables.
+4. Request promotion and approve as the simulated reviewer. Inspect production replicas and hostname. Compare with a Project release in GitOps.
+
+The example applies chart defaults, template defaults, the selected environment or preview overlay, then explicit developer values. Mirroring requires an explicit value. The prototype snapshots context at creation. The effective-values API should be authoritative for production. Role switching changes navigation only. Refresh resets the session.
