@@ -918,7 +918,10 @@ export function AppDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<TabId>(new URLSearchParams(window.location.search).get("tab") === "reviews" ? "reviews" : "overview");
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return TABS.find(item => item.id === tab)?.id ?? "overview";
+  });
   const [selectedEnvName, setSelectedEnvName] = useState<string | null>(null);
   useAssistantEnvironment(`/projects/${encodeURIComponent(project ?? "")}/apps/${encodeURIComponent(appName ?? "")}`, selectedEnvName);
   // Freshly-fetched detail for the selected environment; falls back to the
@@ -5311,7 +5314,8 @@ function ComponentsTable({
     if (!target || !envPanelEnv || !components.some(component => component.name === target) || focusedLink.current === location.key) return;
     focusedLink.current = location.key;
     visitEnvironment(target, envPanelEnv);
-    setCardSection(sections => ({...sections, [target]: "values"}));
+    const section = new URLSearchParams(location.search).get("section");
+    setCardSection(sections => ({...sections, [target]: section === "env" ? "env" : "values"}));
     setActiveComponent(target);
   }, [location.key, location.search, envPanelEnv, components]);
   const consumed = useRef("");
@@ -5328,7 +5332,21 @@ function ComponentsTable({
     beginManage(incoming);
   }, [location.key]);
 
-  function beginManage(add?: import("../lib/assistant").AppDraft) {
+  // A catalog handoff opens a draft only. The existing editor owns validation and publication.
+  useEffect(() => {
+    const next = location.state?.serviceDraft;
+    if (!next || next.app !== data.name || next.project !== project || consumed.current === location.key) return;
+    consumed.current = location.key;
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (manageInitialized.current) {
+      setManaging(true);
+      setManageError("Finish the current draft before adding a Service.");
+      return;
+    }
+    if (typeof next.component === "string" && /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(next.component)) beginManage(next);
+  }, [location.key, data.name, project]);
+
+  function beginManage(add?: Pick<import("../lib/assistant").AppDraft,"component"|"template"|"version">) {
     setActiveComponent(null);
     if (manageInitialized.current) {setManaging(true); return;}
     manageInitialized.current = true;

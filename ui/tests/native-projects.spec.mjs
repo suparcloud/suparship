@@ -112,3 +112,50 @@ test("catalog authorization errors do not fall back to legacy access",async({pag
   await expect(page.getByRole("alert")).toContainText("access denied");
   expect(reads.some(path=>path.includes("/projects/"))).toBe(false);
 });
+
+async function templateFixture(page, mode) {
+  const result = await mock(page, {mode});
+  const template = {
+    name: "studio.worker", title: "Queue worker", category: "worker", version: "1",
+    engine: "helm", secretInputs: [], inputs: [], advancedInputs: [], presets: [],
+    developerValues: [{path:"replicaCount", title:"Replicas", type:"number", mirrors:["secondary.count"]}],
+  };
+  await page.route("**/api/v1/templates**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("effective-values")) return route.fulfill({json:{
+      values:{replicaCount:2},layers:["chart"],chartDefaultsAvailable:true,
+    }});
+    if (route.request().method() !== "GET") result.writes.push(path);
+    return route.fulfill({json:path.endsWith("/templates") ? {templates:[template]} : template});
+  });
+  return result;
+}
+
+test("template preview and native handoff open an unpublished Service draft", async ({page}) => {
+  const {writes} = await templateFixture(page, "native");
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+  const main = page.locator("main");
+  await main.getByRole("link",{name:"Add Service"}).click();
+  await main.getByText("Queue worker",{exact:true}).first().click();
+  await main.getByRole("button",{name:"Preview",exact:true}).click();
+  await expect(main.getByText("Developer preview",{exact:true})).toBeVisible();
+  await main.getByRole("button",{name:"Override",exact:true}).click();
+  const replicas = main.getByPlaceholder("inherited: 2");
+  await replicas.fill("4");
+  await replicas.blur();
+  await expect(main.locator("pre").first()).toContainText("count: 4");
+  await expect(main.locator("pre").first()).toContainText("replicaCount: 4");
+  await expect(main.getByLabel("Target project")).toHaveValue(projectID);
+  await main.getByLabel("Service name").fill("queue");
+  await main.getByRole("link",{name:"Configure Service"}).click();
+  await expect(page.getByRole("dialog",{name:"Manage components"})).toBeVisible();
+  await expect(page.locator('input[value="queue"]').first()).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("changed template version requires a fresh choice", async ({page}) => {
+  const {writes} = await templateFixture(page,"legacy");
+  await page.goto("http://127.0.0.1:5188/projects/demo/services/new?template=studio.worker&version=0");
+  await expect(page.getByText(/template is unavailable or has changed/)).toBeVisible();
+  expect(writes).toEqual([]);
+});

@@ -51,6 +51,14 @@ export function NativeDashboard({projects, refresh}: {projects: NativeProject[];
   </div>;
 }
 
+function ProjectTools({path}: {path:string}) {
+  const tabs = [["variables","Variables & secrets"],["compare","Compare environments"],["deployments","Deployments"],["reviews","Change reviews"],["previews","Previews"]];
+  return <nav aria-label="Project operations" className="flex flex-wrap gap-2">
+    {tabs.map(([id,label])=><Link key={id} to={path+"?tab="+id}
+      className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:border-blue-400">{label}</Link>)}
+  </nav>;
+}
+
 export function NativeProjectDetail({project, refresh}: {project: NativeProject; refresh: () => void}) {
   const legacyPath = legacyAppPath(project);
   return <div className="space-y-6">
@@ -61,6 +69,10 @@ export function NativeProjectDetail({project, refresh}: {project: NativeProject;
         <div className="flex gap-2">{legacyPath && <Link to={legacyPath} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700">Open legacy app</Link>}<button onClick={refresh} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700">Refresh</button></div>
       </div>
     </header>
+    {legacyPath && <div className="flex flex-wrap gap-3">
+      <Link className="rounded-lg bg-gray-900 px-4 py-2 text-sm text-white" to={`/templates?target=${encodeURIComponent(project.id)}`}>Add Service</Link>
+      <ProjectTools path={legacyPath} />
+    </div>}
     {project.services.length ? <section aria-label="Services" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
       <table className="w-full text-left text-sm"><thead className="border-b border-gray-200 bg-gray-50 text-gray-600"><tr><th className="p-3">Service</th><th className="p-3">Kind</th><th className="p-3">Storage</th></tr></thead>
         <tbody className="divide-y divide-gray-100">{project.services.map(service => <tr key={service.id}><td className="p-3"><Link className="font-medium text-blue-700 hover:underline" to={nativeServicePath(project,service)}>{service.name}</Link></td><td className="p-3 capitalize text-gray-700">{service.kind || "Unknown"}</td><td className="p-3 text-gray-700">{service.stateful ? "Stateful" : "Stateless"}{service.enabled === false && " · Disabled"}</td></tr>)}</tbody>
@@ -113,13 +125,18 @@ function NativeServiceDetail({project, service}: {project: NativeProject; servic
         {scopedLegacyPath && <Link to={scopedLegacyPath} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700">Open legacy app</Link>}
       </div>
     </header>
+    {scopeKnown && scopedLegacyPath && <nav aria-label="Service configuration" className="flex flex-wrap gap-3">
+      <Link className="rounded-lg bg-gray-900 px-4 py-2 text-sm text-white" to={scopedLegacyPath}>Configure Service</Link>
+      {source && <Link className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm" to={scopedLegacyPath+"&section=env"}>Service variables</Link>}
+    </nav>}
     <section aria-label="Service identity" className="space-y-2 rounded-xl border border-gray-200 bg-white p-5">
       <h2 className="text-lg font-semibold text-gray-900">Service details</h2>
       <dl className="grid grid-cols-[8rem_1fr] gap-2 text-sm"><dt className="text-gray-500">Service ID</dt><dd className="break-all font-mono text-gray-800">{service.id}</dd>
         {template && <><dt className="text-gray-500">Template</dt><dd><Link to={`/templates/${encodeURIComponent(template)}`} className="text-blue-700 hover:underline">{template}</Link>{templateVersion && ` · ${templateVersion}`}</dd></>}
       </dl>
-      {scopedLegacyPath && <p className="text-xs text-gray-500">Legacy management opens the original app. App-wide operations may affect its other workloads.</p>}
+      {scopedLegacyPath && <p className="text-xs text-gray-500">Configuration opens the existing editor. Project operations below can affect other Services.</p>}
     </section>
+    {legacyPath && <ProjectTools path={legacyPath} />}
     <section aria-label="Environments" className="space-y-3 rounded-xl border border-gray-200 bg-white p-5">
       <div className="flex items-center justify-between gap-2"><h2 className="text-lg font-semibold text-gray-900">Environments</h2>{legacyPath && <button disabled={loading} onClick={() => setRevision(value=>value+1)} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm disabled:opacity-50">Refresh</button>}</div>
       {loading ? <p className="text-sm text-gray-500">Loading runtime status…</p> : error ? <p role="alert" className="text-sm text-red-700">{error}</p> : !legacyPath ? <p className="text-sm text-gray-500">Runtime information is unavailable for this service.</p> : !scopeKnown ? <p className="text-sm text-gray-500">The original workload mapping is unavailable; no aggregate status or logs are shown.</p> : app?.environments.length ? <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b border-gray-200 text-gray-500"><tr><th className="p-2">Environment</th><th className="p-2">Health</th><th className="p-2">Replicas</th><th className="p-2">Image</th><th className="p-2">Namespace</th><th className="p-2">Logs</th></tr></thead>

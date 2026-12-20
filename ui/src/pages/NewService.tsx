@@ -54,7 +54,12 @@ type Step = "template" | "configure";
 // Main page component
 // ---------------------------------------------------------------------------
 
+function useServiceRoute() {
+  return useLocation().pathname.endsWith("/services/new");
+}
+
 export function NewService() {
+  const serviceRoute = useServiceRoute();
   const { project } = useParams<{ project: string }>();
   const navigate = useNavigate();
   // When launched from a stack ("/apps/new?stack=voiceai"), the new app joins
@@ -81,6 +86,14 @@ export function NewService() {
         if (cancelled) return;
         const enabled = data.templates.filter(t => !t.disabled);
         setTemplates(enabled);
+        const requested = searchParams.get("template");
+        const version = searchParams.get("version");
+        if (!draft && requested) {
+          if (enabled.some(t => t.name === requested && (!version || t.version === version))) {
+            await handleSelectTemplate(requested, version);
+          } else setError("The template is unavailable or has changed. Choose a current template.");
+          return;
+        }
         if (draft && draft.project === project && !draft.app) {
           if (enabled.some(t => t.name === draft.template && t.version === draft.version)) {
             await handleSelectTemplate(draft.template);
@@ -96,11 +109,12 @@ export function NewService() {
     return () => { cancelled = true; };
   }, []);
 
-  async function handleSelectTemplate(name: string) {
+  async function handleSelectTemplate(name: string, expected?: string | null) {
     setLoadingDetail(true);
     setError(null);
     try {
       const detail = await fetchTemplate(name);
+      if (expected && detail.version !== expected) throw new Error("The template changed. Choose a current template.");
       setSelectedTemplate(detail);
       setStep("configure");
     } catch (err) {
@@ -139,10 +153,10 @@ export function NewService() {
       {/* Header */}
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">
-          Create a new app
+          {serviceRoute ? "Create a Service" : "Create a new app"}
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          Choose a template and configure your app for{" "}
+          Choose a template and configure your {serviceRoute ? "Service" : "app"} for{" "}
           <span className="font-medium text-gray-700">{project}</span>.
         </p>
       </div>
@@ -186,9 +200,10 @@ export function NewService() {
 // ---------------------------------------------------------------------------
 
 function StepIndicator({ current }: { current: Step }) {
+  const serviceRoute = useServiceRoute();
   const steps = [
     { key: "template", label: "Choose template" },
-    { key: "configure", label: "Configure app" },
+    { key: "configure", label: serviceRoute ? "Configure Service" : "Configure app" },
   ] as const;
 
   return (
@@ -359,6 +374,7 @@ function ConfigureStep({
 }) {
   // In a stack, default to the "{stack}-" prefix so member app names stay
   // distinct across stacks (app names are project-unique, not stack-scoped).
+  const serviceRoute = useServiceRoute();
   const [appName, setAppName] = useState(stack ? `${stack}-` : "");
   const [secretRefs, setSecretRefs] = useState<Record<string, string>>(() =>
     buildDefaultSecretRefs(template),
@@ -791,10 +807,10 @@ function ConfigureStep({
           htmlFor="app-name"
           className="block text-sm font-medium text-gray-700"
         >
-          App name
+          {serviceRoute ? "Service name" : "App name"}
         </label>
         <p className="mt-0.5 text-xs text-gray-400">
-          A unique name for this app within the project. Used in Kubernetes resource names.
+          Choose a unique name within the project. Used in Kubernetes resource names.
           {stack && (
             <>
               {" "}
@@ -1178,7 +1194,7 @@ function ConfigureStep({
                 : "Retry secrets"
               : submitting
                 ? "Creating…"
-                : "Create app"}
+                : serviceRoute ? "Create Service" : "Create app"}
           </button>
         </div>
       </div>

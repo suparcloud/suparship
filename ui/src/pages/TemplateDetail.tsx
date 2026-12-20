@@ -1,3 +1,4 @@
+import { DeveloperPreview, UseTemplate } from "../components/TemplateJourney";
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -53,6 +54,9 @@ function SecretInputCard({ input }: { input: TemplateSecretInput }) {
 }
 
 export function TemplateDetail() {
+  const { user: viewer } = useAuth();
+  const [panel, setPanel] = useState("Overview");
+  const admin = viewer?.role === "org_admin";
   const { name } = useParams<{ name: string }>();
   const navigate = useNavigate();
   const [template, setTemplate] = useState<TemplateDetailType | null>(null);
@@ -215,16 +219,14 @@ export function TemplateDetail() {
         </div>
       </div>
 
-      {/* Metadata — editable for org_admins on imported templates */}
+      {!template.disabled && <UseTemplate key={template.name} template={template} />}
+      <nav aria-label="Template builder" className="flex flex-wrap gap-2 border-b border-gray-200">
+        {(admin ? ["Overview", "Platform overrides", "Developer values", "Delivery", "Preview", "All sections"] : ["Overview", "Developer values", "Delivery", "Preview", "All sections"]).map(label =>
+          <button key={label} type="button" aria-pressed={panel===label} onClick={()=>setPanel(label)}
+            className={`border-b-2 px-3 py-3 text-sm font-medium ${panel===label?"border-blue-600 text-blue-700":"border-transparent text-gray-600 hover:text-gray-900"}`}>{label}</button>)}
+      </nav>
+      <div hidden={panel!=="Overview" && panel!=="All sections"} className="space-y-6">
       <MetadataSection template={template} onUpdated={setTemplate} />
-
-      {/* Image mappings — drive external-CD (Kargo) wiring */}
-      <ImagesSection template={template} onUpdated={setTemplate} />
-
-      {/* Developer values — the curated projection developers see in the app
-          editor. Without it, the component editor seeds the full platform base. */}
-      <DeveloperValuesSection template={template} onUpdated={setTemplate} />
-
       {/* Template inputs are deprecated and not shown — apps are configured via
           the values editor, and the effective-values preview is the real "what
           deploys" reference. */}
@@ -240,8 +242,17 @@ export function TemplateDetail() {
         </Section>
       )}
 
-      {/* Platform overrides — org_admin only */}
-      <PlatformOverridesEditor templateName={template.name} />
+      </div>
+      <div hidden={panel!=="Platform overrides" && panel!=="All sections"}>
+        <PlatformOverridesEditor templateName={template.name} />
+      </div>
+      <div hidden={panel!=="Developer values" && panel!=="All sections"}>
+        <DeveloperValuesSection template={template} onUpdated={setTemplate} />
+      </div>
+      <div hidden={panel!=="Delivery" && panel!=="All sections"}>
+        <ImagesSection template={template} onUpdated={setTemplate} />
+      </div>
+      {panel==="Preview" && <DeveloperPreview template={template} />}
     </div>
   );
 }

@@ -76,6 +76,8 @@ function CategoryBadge({ category }: { category: string }) {
 }
 
 export function Templates() {
+  const target = new URLSearchParams(window.location.search).get("target");
+  const [filter, setFilter] = useState("");
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -131,17 +133,21 @@ export function Templates() {
     );
   }
 
+  const query = filter.trim().toLowerCase();
+  const matches = templates.filter(t =>
+    [t.name, t.title, t.description, t.category, t.version, t.source].join(" ").toLowerCase().includes(query)
+  );
+
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Templates</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Golden paths for deploying apps. Pick a template to see what it
-            offers.
+            Choose a Helm template to configure a Service or manage its platform defaults.
           </p>
         </div>
-        <div className="flex shrink-0 gap-2">
+        <div className="flex flex-wrap gap-2">
           <Link
             to="/templates/sources"
             className="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
@@ -157,6 +163,8 @@ export function Templates() {
         </div>
       </div>
 
+      <input type="search" aria-label="Search templates" placeholder="Search names, descriptions and categories" className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm" value={filter} onChange={e=>setFilter(e.target.value)} />
+      {query && !matches.length && <p role="status" className="text-sm text-gray-600">No matching templates. <button className="text-blue-700" onClick={()=>setFilter("")}>Clear search</button></p>}
       {templates.length === 0 ? (
         <div className="rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100">
@@ -174,10 +182,10 @@ export function Templates() {
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {templates.map((t) => (
+          {matches.map((t) => (
             <Link
               key={t.name}
-              to={`/templates/${encodeURIComponent(t.name)}`}
+              to={`/templates/${encodeURIComponent(t.name)}${target ? "?target="+encodeURIComponent(target) : ""}`}
               className="group rounded-xl border border-gray-200 bg-white p-5 transition-all hover:border-gray-300 hover:shadow-md"
             >
               <div className="flex items-start justify-between">
