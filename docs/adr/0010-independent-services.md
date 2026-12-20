@@ -1,4 +1,4 @@
-# ADR 0010 — Team, Project and independently deployed Services
+# ADR 0010 — First-class Projects and independently deployed Services
 
 Proposed for 0.2. Implementation awaits review. Supersedes the workload hierarchy of ADRs 0001 and 0002.
 The verified production policy in ADR 0005 remains in force.
@@ -11,8 +11,15 @@ implementation also required empty charts to prevent early production traffic.
 
 ## Decision
 
-A Team owns an Argo CD AppProject and administers its Projects. A Project belongs to a Team
-and coordinates releases. Each Service owns its chart, configuration and
+The resource hierarchy is **Organization → Project → Service**. A Project
+can exist with zero Services and zero Teams. It owns its environments,
+configuration, secrets, delivery policy, release history and access grants.
+A Team is an optional organization-level group of people. A Project can
+grant different roles to multiple Teams, and a Team can work on multiple
+Projects. For example, VoiceAI can administer Telephony and have read-only
+access to Analytics. Removing its Telephony grant leaves Analytics untouched.
+
+Each Service owns its chart, configuration and
 deployment lifecycle. A standalone legacy App becomes a one-Service Project.
 A composed App becomes a Project with one Service per former component.
 Preserve the original coordinates for stable identity and compatibility.
@@ -20,7 +27,8 @@ Preserve the original coordinates for stable identity and compatibility.
 Use one Argo CD Application per Service, environment and cluster. Chart and
 values sources may coexist within that Service. Keep the environment-first
 layout under the configured Git root, with values in
-`envs/{environment}/{team}/{project}/{service}/values.yaml`. Retain cluster
+`envs/{environment}/{project}/{service}/values.yaml`. Use an organization-specific Git root when tenants share a repository.
+Retain cluster
 overrides, shared chart storage and existing release names and namespaces.
 Platform resources and retained volumes have separate owners.
 
@@ -52,9 +60,17 @@ must not require shared Applications in new Projects.
 
 ## Ownership, identity and authorization
 
-The organization remains the tenant. The existing Team is an access
-principal. A legacy Project is a source scope, not necessarily one Team.
-Migration requires a reviewed owner mapping when the owner is ambiguous.
+The organization remains the tenant. Create, list, administer and archive
+Projects directly within it. Organization administrators retain recovery
+access. Allow direct user and IdP grants independently of Team grants.
+Store each Project role binding by Project ID and principal type and ID.
+Adding, changing or removing a binding requires access administration
+rights and an audit record. Re-evaluate effective permissions on membership
+changes and revoke cached access. Removing a Team removes only its grants.
+A newly created Team with the same name inherits none of them.
+
+A legacy Project is a source scope. Import its permissions into each
+descendant Project without inventing a Team or choosing a primary owner.
 Assign an immutable Project ID per source scope and App. Preserve existing
 stable Service IDs where available, otherwise derive them from the original
 scope, App and component (empty for standalone). New objects receive opaque
@@ -62,8 +78,11 @@ IDs. Retain a unique source alias table and tombstones. Names are unique
 within their parent. Reject ambiguous legacy aliases, provisioned Kargo
 names, case-folded paths and shortened Kubernetes names before writing.
 Namespace Kargo and Argo identities by immutable IDs. Rename changes the
-display name only. Moving Teams or changing Git slugs requires an explicit
-transfer plan with permission review, writer fencing and path collision checks.
+display name only. Project slugs are unique in the organization and Service
+slugs within the Project. Resolve collisions explicitly before migration.
+Team changes never move Git paths, rotate Project credentials, rename
+namespaces, transfer workloads or change approval policy. Changing a Git
+slug requires a separate migration with fenced writers and collision checks.
 
 Copy the effective role matrix including wildcard roles, local Teams, IdP
 groups, administrator permissions and denials. Do not infer a grant from
@@ -71,13 +90,13 @@ ownership. Old tokens retain expiry, verb and source scope, limited to the
 original descendants. Reissue or revoke tokens that cannot be restricted.
 Check every v1 and v2 operation against the resolved target, including
 preview, secret reveal and assistant operations. Compare access before and
-after import. A Team AppProject permits only registered repos and exact
+after import. Each Project has its own Argo CD AppProject permitting only registered repos and exact
 cluster and namespace pairs. Use a separate platform owner for privileged
-resources. Fail the migration if a shared AppProject would broaden access.
+resources. Block cutover if the new AppProject would broaden access.
 
 ## Native storage and compatibility contract
 
-Persist separately versioned Team membership, Project, Service and target
+Persist separately versioned Project, Service, target, Team and access binding
 records with resource-version compare-and-swap. Store a migration receipt
 with input versions, stable aliases, per-target progress and the active
 writer generation. Switch authority only after validation. While importing,
@@ -97,24 +116,26 @@ member Projects, including shared namespace, clone, preview and pin semantics.
 Do not introduce a Stack or Component as a required Service parent.
 
 Expose Project and nested Service resources under
-`/api/v2/teams/{team}/projects/{project}/services/{service}`, with stable
+`/api/v2/projects/{project}/services/{service}`, with stable
 ID lookup and scoped slug resolution. Support Project previews, pins,
 deployments and releases plus individual Service configuration, runtime,
 logs, deployment, promotion, history and rollback. Preserve v1 App,
 component and legacy Service DTOs and deep links through scoped adapters.
-Keep archived `/api/v2/projects/{project}/...` endpoints and corresponding
-`/projects/{project}/...` deep links as scoped adapters. Resolve only unique
-source aliases, reauthorize the target, preserve response shapes and reject
-ambiguous requests with migration guidance.
+Use `/api/v2/projects` for the Project collection and
+`/api/v2/projects/{project}/access` for role bindings. Preserve archived
+v2 response shapes and `/projects/{project}/...` deep links on the same
+routes. Reserve legacy aliases before allocating slugs. Resolve only unique
+aliases, reauthorize the target and reject ambiguity with migration guidance.
 Route unambiguous writes through the same authorization, review and writer
 checks. Reject operations that would silently widen scope or lose fields
 with a conflict and actionable migration guidance. Preserve old CLI commands.
 Require native Project and Service commands and matching UI flows, including
 change reviews, assistant drafts, secret controls and preview navigation.
 
-Use the same Team and Project hierarchy for UI URLs without the API prefix.
-Offer `suparship project` and `suparship service` with explicit Team and
-Project selectors, stable IDs and JSON output. Authorize before reading
+Open Projects directly at `/projects/{project}`. Team filters are optional.
+Offer `suparship project` and `suparship service` with Project selectors,
+stable IDs and JSON output. No request requires an active Team.
+Authorize before reading
 ADR 0008 projections and re-read authoritative state for mutation. Drain
 or explicitly cancel pending ADR 0009 reviews and preserve branch protections.
 
@@ -158,10 +179,10 @@ identity and expected tree before pushing. After an interrupted push compare
 parent, tree and all refs before resuming observation. Never replay a stale
 write. Hold conflicting operations until reconciliation or explicit recovery.
 
-Cluster overrides use `envs/{environment}/_clusters/{cluster}/{team}/{project}/{service}/values.yaml`.
-Keep Application definitions under `_applications/{environment}/{cluster}/{team}/{project}/{service}.yaml`,
+Cluster overrides use `envs/{environment}/_clusters/{cluster}/{project}/{service}/values.yaml`.
+Keep Application definitions under `_applications/{environment}/{cluster}/{project}/{service}.yaml`,
 platform resources under `_infra/` and isolated previews under
-`previews/{team}/{project}/{preview}/{service}/`. Store only secret references.
+`previews/{project}/{preview}/{service}/`. Store only secret references.
 Pin chart content in the repository and verify its digest before rendering.
 
 A platform-owned parent discovers Application definitions from the canonical
@@ -203,6 +224,11 @@ Never reset shared branches. After new writes, reverse-map the current state
 and dry-run it against the old version. If mixed releases or new topology
 cannot be represented, keep writers frozen and repair forward. Database
 backups are for disaster recovery, not routine downgrade.
+
+Test creating and deploying a Project without Teams, attaching two Teams
+with different roles, revoking one grant, deleting and recreating a Team,
+and removing the last Team. Verify permissions, unrelated grants and stable
+Project URLs, Git refs, Argo and Kargo identities, credentials and workloads.
 
 Release gates include fresh install, both upgrade paths, repeated import,
 interrupted handoff and push recovery, token and RBAC equivalence, duplicate

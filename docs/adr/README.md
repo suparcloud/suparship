@@ -21,7 +21,7 @@ ADRs document significant decisions that shaped the system's design, API surface
 | [ADR-0008](0008-shared-read-projections.md) | Shared background UI read projections | Accepted |
 
 | [ADR-0009](0009-optional-app-change-reviews.md) | Optional app/environment change reviews | Proposed |
-| [ADR-0010](0010-independent-services.md) | Team, Project and independently deployed Services | Proposed |
+| [ADR-0010](0010-independent-services.md) | First-class Projects and independently deployed Services | Proposed |
 
 ## Related docs
 
