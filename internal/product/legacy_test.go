@@ -36,7 +36,20 @@ func TestArchivedCanonicalImport(t *testing.T) {
 	if len(plan.Services) != 1 || plan.Services[0].ID != LegacyServiceID("demo", "notes", "api") {
 		t.Fatal("one remaining composed Service lost identity")
 	}
+	baseline := cm.Data["app.json"]
+	overlay := func(original string) string {
+		raw, _ := json.Marshal(map[string]any{"version": "suparship.io/v1alpha1", "resourceVersion": "2", "mirror": original, "hash": hashRaw(original), "mappingMirror": original, "mappingHash": hashRaw(original)})
+		return string(raw)
+	}
+	validOverlay := cm.DeepCopy()
+	validOverlay.Data[overlayKey] = overlay(baseline)
+	if _, _, err := canonicalApp(validOverlay, "demo"); err != nil {
+		t.Fatalf("valid overlay rejected: %v", err)
+	}
 	for _, mutation := range []func(*corev1.ConfigMap){
+		func(cm *corev1.ConfigMap) {
+			cm.Data[overlayKey] = overlay(strings.Replace(baseline, `"previewsEnabled":false`, `"previewsEnabled":true`, 1))
+		},
 		func(cm *corev1.ConfigMap) {
 			cm.Data[canonicalKey] = strings.Replace(cm.Data[canonicalKey], LegacyServiceID("demo", "notes", "api"), "bad-id", 1)
 		},

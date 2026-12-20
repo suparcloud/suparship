@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/product"
+	"github.com/suparcloud/suparship/internal/token"
 )
 
 func TestProductCatalog(t *testing.T) {
@@ -39,4 +41,26 @@ func TestProductCatalog(t *testing.T) {
 	}
 	call("bob", "/"+product.LegacyProjectID("api", "notes")+"/services/"+id, 200)
 	call("bob", "/notes/services/missing", 404)
+	var services struct{ Services []product.CatalogService }
+	if err := json.Unmarshal([]byte(call("bob", "/notes/services", 200)), &services); err != nil || len(services.Services) != 2 {
+		t.Fatalf("service collection: %+v, %v", services, err)
+	}
+	auth.tokenStore = token.NewMemStore()
+	for _, test := range []struct {
+		scope  string
+		status int
+	}{{"api", 200}, {"other", 404}} {
+		bearer, _, err := auth.tokenStore.Issue(context.Background(), token.Metadata{Project: test.scope, Role: "viewer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "/api/v2/projects/notes/services/worker", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != test.status {
+			t.Fatalf("token for %s: %d %s", test.scope, rec.Code, rec.Body.String())
+		}
+	}
+
 }

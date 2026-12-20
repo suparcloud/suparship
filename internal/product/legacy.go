@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/suparcloud/suparship/internal/domain"
@@ -154,14 +156,17 @@ func canonicalApp(cm *corev1.ConfigMap, scope string) (*domain.App, bool, error)
 			return fail("overlay has no canonical record")
 		}
 		var source struct {
-			Version           string   `json:"version"`
-			ResourceVersion   string   `json:"resourceVersion"`
-			Mirror            string   `json:"mirror"`
-			Hash              string   `json:"hash"`
-			MappingMirror     string   `json:"mappingMirror"`
-			MappingHash       string   `json:"mappingHash"`
-			PendingEnrollment []string `json:"pendingEnrollment"`
-			PreviousPending   []string `json:"previousPending"`
+			Version              string   `json:"version"`
+			ResourceVersion      string   `json:"resourceVersion"`
+			Mirror               string   `json:"mirror"`
+			Hash                 string   `json:"hash"`
+			MappingMirror        string   `json:"mappingMirror"`
+			MappingHash          string   `json:"mappingHash"`
+			PendingEnrollment    []string `json:"pendingEnrollment"`
+			Invalidated          bool     `json:"invalidated"`
+			Enrolled             []string `json:"enrolled"`
+			EnrollmentGeneration string   `json:"enrollmentGeneration"`
+			PreviousPending      []string `json:"previousPending"`
 		}
 		if json.Unmarshal([]byte(overlay), &source) != nil || source.Version != "suparship.io/v1alpha1" || source.ResourceVersion == "" || hashRaw(source.Mirror) != source.Hash || hashRaw(source.MappingMirror) != source.MappingHash || len(source.PendingEnrollment) > 0 {
 			return fail("invalid or pending mapped service overlay")
@@ -170,6 +175,27 @@ func canonicalApp(cm *corev1.ConfigMap, scope string) (*domain.App, bool, error)
 			var previous domain.App
 			if json.Unmarshal([]byte(original), &previous) != nil || previous.ProjectName != scope || previous.Name != app.Name {
 				return fail("invalid overlay source identity")
+			}
+		}
+		if !source.Invalidated {
+			var baseline domain.App
+			if json.Unmarshal([]byte(source.Mirror), &baseline) != nil || !composed || !validMappedOverlay(&baseline, &app) {
+				return fail("mapped service overlay contradicts original deployment")
+			}
+			eligible := map[string]bool{}
+			for _, component := range app.Spec.Components {
+				if component.Enabled && !component.Stateful && len(component.Images) == 1 {
+					eligible[LegacyServiceID(scope, app.Name, component.Name)] = true
+				}
+			}
+			if len(source.Enrolled) > 0 && source.EnrollmentGeneration == "" {
+				return fail("mapped enrollment has no generation")
+			}
+			for _, id := range source.Enrolled {
+				if !eligible[id] {
+					return fail("stale mapped enrollment")
+				}
+				delete(eligible, id)
 			}
 		}
 	}
@@ -333,4 +359,122 @@ func loadLegacyScope(ctx context.Context, client kubernetes.Interface, scope str
 		}
 	}
 	return input, nil
+}
+
+// A mapped-service CRUD overlay may change independent configuration and
+// membership, but shared settings and surviving bound chart/image identity
+// must match the original deployment generation.
+func validMappedOverlay(before, after *domain.App) bool {
+	before.Spec.BackfillComponentTemplates()
+	after.Spec.BackfillComponentTemplates()
+	validation := append([]domain.ComponentSpec(nil), after.Spec.Components...)
+	for i := range validation {
+		if validation[i].Type == "" {
+			validation[i].Type = domain.ComponentWeb
+		}
+	}
+	if domain.ValidateComponents(validation) != nil || domain.ValidateEnvComponentEnvVars(validation, after.Spec.EnvironmentDefaults) != nil {
+		return false
+	}
+	if !reflect.DeepEqual(sharedApp(before), sharedApp(after)) {
+		return false
+	}
+	original := map[string]domain.ComponentSpec{}
+	for _, c := range before.Spec.Components {
+		original[c.Name] = c
+	}
+	for _, c := range after.Spec.Components {
+		if c.Template == nil || c.Template.Name == "" {
+			return false
+		}
+		old, exists := original[c.Name]
+		if !exists {
+			continue
+		}
+		if !reflect.DeepEqual(old.Template, c.Template) || !slices.Equal(old.Images, c.Images) || old.Stateful != c.Stateful || !sameBoundImages(old.Values, c.Values, old.Images) {
+			return false
+		}
+		for env, prior := range before.Spec.EnvironmentDefaults {
+			next := after.Spec.EnvironmentDefaults[env]
+			if prior.TemplateVersions[c.Name] != next.TemplateVersions[c.Name] || !sameBoundImages(prior.ComponentValues[c.Name], next.ComponentValues[c.Name], old.Images) {
+				return false
+			}
+		}
+		for env, next := range after.Spec.EnvironmentDefaults {
+			if _, exists := before.Spec.EnvironmentDefaults[env]; !exists {
+				if next.TemplateVersions[c.Name] != "" || !sameBoundImages(nil, next.ComponentValues[c.Name], old.Images) {
+					return false
+				}
+			}
+		}
+		delete(original, c.Name)
+	}
+	for _, next := range after.Spec.EnvironmentDefaults {
+		for name := range original {
+			if _, exists := next.ComponentValues[name]; exists {
+				return false
+			}
+			if _, exists := next.ComponentEnvVars[name]; exists {
+				return false
+			}
+			if _, exists := next.TemplateVersions[name]; exists {
+				return false
+			}
+		}
+	}
+	return true
+}
+func sharedApp(a *domain.App) domain.AppSpec {
+	out := a.Spec
+	out.Components = nil
+	out.Template = domain.AppTemplateRef{}
+	out.EnvironmentDefaults = nil
+	for env, o := range a.Spec.EnvironmentDefaults {
+		o.ComponentValues = nil
+		o.ComponentEnvVars = nil
+		if pin := o.TemplateVersions[""]; pin != "" {
+			o.TemplateVersions = map[string]string{"": pin}
+		} else {
+			o.TemplateVersions = nil
+		}
+		raw, _ := json.Marshal(o)
+		zero, _ := json.Marshal(domain.EnvironmentOverride{})
+		if bytes.Equal(raw, zero) {
+			continue
+		}
+		if out.EnvironmentDefaults == nil {
+			out.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
+		}
+		out.EnvironmentDefaults[env] = o
+	}
+	return out
+}
+func sameBoundImages(before, after map[string]any, bindings []domain.ComponentImage) bool {
+	for _, b := range bindings {
+		parts := strings.Split(b.TagKey, ".")
+		for _, key := range []string{parts[len(parts)-1], "repository", "digest"} {
+			path := append(append([]string(nil), parts[:len(parts)-1]...), key)
+			if !reflect.DeepEqual(imageValue(before, path), imageValue(after, path)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+func imageValue(value any, path []string) any {
+	for _, key := range path {
+		switch node := value.(type) {
+		case map[string]any:
+			value = node[key]
+		case []any:
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(node) {
+				return nil
+			}
+			value = node[i]
+		default:
+			return nil
+		}
+	}
+	return value
 }
