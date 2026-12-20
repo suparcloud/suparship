@@ -175,6 +175,21 @@ func planRecords(plan ImportPlan) ([]Record, error) {
 			return nil, err
 		}
 	}
+	for _, scope := range plan.LegacyScopes {
+		if err := add("legacy-scope", scope.ID, scope); err != nil {
+			return nil, err
+		}
+	}
+	for _, stack := range plan.LegacyStacks {
+		if err := add("legacy-stack", stack.ID, stack); err != nil {
+			return nil, err
+		}
+	}
+	for _, token := range plan.TokenScopes {
+		if err := add("legacy-token-scope", token.Metadata.ID, token); err != nil {
+			return nil, err
+		}
+	}
 	// A reviewed plan receipt makes retries deterministic and prevents another
 	// import from silently replacing the inventory after partial completion.
 	raw, err := json.Marshal(plan)
@@ -188,7 +203,11 @@ func planRecords(plan ImportPlan) ([]Record, error) {
 		SourceVersions map[string]string `json:"sourceVersions"`
 		Authoritative  bool              `json:"authoritative"`
 	}{Version: 1, Generation: hex.EncodeToString(digest[:]), SourceVersions: plan.SourceVersions}
-	if err := add("import", plan.Organization.ID, receipt); err != nil {
+	receiptID := plan.Organization.ID
+	if len(plan.LegacyScopes) == 1 {
+		receiptID = plan.LegacyScopes[0].ID
+	}
+	if err := add("import", receiptID, receipt); err != nil {
 		return nil, err
 	}
 	return records, nil

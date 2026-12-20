@@ -31,12 +31,15 @@ type Project struct {
 	PreviewConfiguration Configuration `json:"previewConfiguration,omitempty"`
 	PreviewsEnabled      bool          `json:"previewsEnabled"`
 	Archived             bool          `json:"archived,omitempty"`
+	LegacyScopeID        string        `json:"legacyScopeId,omitempty"`
+	LegacyStackID        string        `json:"legacyStackId,omitempty"`
 }
 type Configuration struct {
-	EnvConfig  envconfig.EnvConfig   `json:"envConfig,omitempty"`
-	Values     map[string]any        `json:"values,omitempty"`
-	RawValues  map[string]any        `json:"rawValues,omitempty"`
-	SecretRefs []domain.AppSecretRef `json:"secretRefs,omitempty"`
+	EnvConfig        envconfig.EnvConfig                    `json:"envConfig,omitempty"`
+	Values           map[string]any                         `json:"values,omitempty"`
+	RawValues        map[string]any                         `json:"rawValues,omitempty"`
+	SecretRefs       []domain.AppSecretRef                  `json:"secretRefs,omitempty"`
+	ClusterOverrides map[string]domain.ClusterValueOverride `json:"clusterOverrides,omitempty"`
 }
 type Service struct {
 	ID          string      `json:"id"`

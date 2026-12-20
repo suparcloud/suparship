@@ -7,7 +7,10 @@ import (
 	"sort"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/envconfig"
+	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/token"
 )
 
 type LegacyImportInput struct {
@@ -17,7 +20,12 @@ type LegacyImportInput struct {
 	ServiceIDs   map[string]string
 	Environments []domain.AppEnvironment
 	// Composed preserves archived composed topology when zero or one service remains.
-	Composed map[string]bool
+	Composed                 map[string]bool
+	Scopes                   []*project.Project
+	Stacks                   []*domain.Stack
+	Tokens                   []token.Metadata
+	InputVersions            map[string]string
+	LegacyEnvironmentSecrets map[string]map[string][]domain.AppSecretRef
 }
 type SourceAlias struct {
 	Scope     string `json:"scope"`
@@ -26,15 +34,39 @@ type SourceAlias struct {
 	ProjectID string `json:"projectId"`
 	ServiceID string `json:"serviceId,omitempty"`
 }
+
+// LegacyScope and LegacyStack preserve the separate configuration layer of
+// each physical source. Native Projects have independent lifecycles.
+type LegacyScope struct {
+	ID             string                         `json:"id"`
+	OrganizationID string                         `json:"organizationId"`
+	Name           string                         `json:"name"`
+	Configuration  Configuration                  `json:"configuration"`
+	EnvConfigByEnv map[string]envconfig.EnvConfig `json:"envConfigByEnv,omitempty"`
+	Environments   []project.Environment          `json:"environments,omitempty"`
+}
+type LegacyStack struct {
+	ID            string           `json:"id"`
+	ScopeID       string           `json:"scopeId"`
+	Name          string           `json:"name"`
+	Configuration domain.StackSpec `json:"configuration"`
+}
+type LegacyTokenScope struct {
+	Metadata   token.Metadata `json:"metadata"`
+	ProjectIDs []string       `json:"projectIds"`
+}
 type ImportPlan struct {
-	Organization   Organization      `json:"organization"`
-	Projects       []Project         `json:"projects"`
-	Services       []Service         `json:"services"`
-	Environments   []Environment     `json:"environments"`
-	Teams          []Team            `json:"teams"`
-	AccessBindings []AccessBinding   `json:"accessBindings"`
-	Aliases        []SourceAlias     `json:"aliases"`
-	SourceVersions map[string]string `json:"sourceVersions"`
+	Organization   Organization       `json:"organization"`
+	Projects       []Project          `json:"projects"`
+	Services       []Service          `json:"services"`
+	Environments   []Environment      `json:"environments"`
+	Teams          []Team             `json:"teams"`
+	AccessBindings []AccessBinding    `json:"accessBindings"`
+	Aliases        []SourceAlias      `json:"aliases"`
+	SourceVersions map[string]string  `json:"sourceVersions"`
+	LegacyScopes   []LegacyScope      `json:"legacyScopes,omitempty"`
+	LegacyStacks   []LegacyStack      `json:"legacyStacks,omitempty"`
+	TokenScopes    []LegacyTokenScope `json:"tokenScopes,omitempty"`
 }
 
 // PlanLegacyImport builds a non-authoritative native inventory. It copies role
@@ -46,6 +78,31 @@ func PlanLegacyImport(input LegacyImportInput) (ImportPlan, error) {
 		return ImportPlan{}, fmt.Errorf("organization required")
 	}
 	plan := ImportPlan{Organization: Organization{ID: legacyID("organization", org.Name), Slug: org.Name, DisplayName: org.DisplayName, Configuration: Configuration{EnvConfig: org.EnvConfig}}, SourceVersions: map[string]string{}}
+	for key, version := range input.InputVersions {
+		plan.SourceVersions["source/"+key] = version
+	}
+	scopeRecords := map[string]LegacyScope{}
+	for _, scope := range input.Scopes {
+		if scope == nil || scope.Metadata.Name == "" || scopeRecords[scope.Metadata.Name].ID != "" {
+			return ImportPlan{}, fmt.Errorf("invalid or duplicate legacy scope")
+		}
+		record := LegacyScope{ID: legacyID("scope", org.Name, scope.Metadata.Name), OrganizationID: plan.Organization.ID, Name: scope.Metadata.Name, Configuration: Configuration{EnvConfig: scope.Spec.EnvConfig}, EnvConfigByEnv: scope.Spec.EnvConfigByEnv, Environments: scope.Spec.Environments}
+		scopeRecords[record.Name] = record
+		plan.LegacyScopes = append(plan.LegacyScopes, record)
+	}
+	stackRecords := map[string]LegacyStack{}
+	for _, stack := range input.Stacks {
+		if stack == nil || stack.Name == "" || scopeRecords[stack.ProjectName].ID == "" {
+			return ImportPlan{}, fmt.Errorf("invalid legacy stack")
+		}
+		key := legacyID("stack", stack.ProjectName, stack.Name)
+		if stackRecords[key].ID != "" {
+			return ImportPlan{}, fmt.Errorf("duplicate legacy stack")
+		}
+		record := LegacyStack{ID: key, ScopeID: scopeRecords[stack.ProjectName].ID, Name: stack.Name, Configuration: stack.Spec}
+		stackRecords[key] = record
+		plan.LegacyStacks = append(plan.LegacyStacks, record)
+	}
 	teams := map[string]string{}
 	for _, old := range org.Teams {
 		if old.Name == "" || teams[old.Name] != "" {
@@ -92,6 +149,14 @@ func PlanLegacyImport(input LegacyImportInput) (ImportPlan, error) {
 		spec := app.Spec
 		project := Project{ID: id, OrganizationID: plan.Organization.ID, Slug: slug, DisplayName: spec.DisplayName, Description: spec.Description, PreviewsEnabled: spec.PreviewsEnabled,
 			Configuration: Configuration{EnvConfig: spec.EnvConfig, Values: spec.Values, RawValues: spec.RawValues, SecretRefs: spec.SecretRefs}}
+		project.LegacyScopeID = scopeRecords[app.ProjectName].ID
+		if spec.Stack != "" {
+			key := legacyID("stack", app.ProjectName, spec.Stack)
+			if stackRecords[key].ID == "" && len(input.Scopes) > 0 {
+				return ImportPlan{}, fmt.Errorf("missing stack %q for App %q", spec.Stack, app.Name)
+			}
+			project.LegacyStackID = stackRecords[key].ID
+		}
 		if project.DisplayName == "" {
 			project.DisplayName = app.Name
 		}
@@ -206,6 +271,20 @@ func PlanLegacyImport(input LegacyImportInput) (ImportPlan, error) {
 			appEnvs[old.EnvName] = old
 		}
 		names := map[string]bool{}
+		for _, old := range scopeRecords[app.ProjectName].Environments {
+			if err := ValidateSlug(old.Name); err != nil {
+				return ImportPlan{}, err
+			}
+			inherited := orgEnvs[old.Name]
+			inherited.Name = old.Name
+			if old.DisplayName != "" {
+				inherited.DisplayName = old.DisplayName
+			}
+			if old.Order != 0 {
+				inherited.Order = old.Order
+			}
+			orgEnvs[old.Name] = inherited
+		}
 		for name := range orgEnvs {
 			names[name] = true
 		}
@@ -228,9 +307,27 @@ func PlanLegacyImport(input LegacyImportInput) (ImportPlan, error) {
 			if instance.EnvName != "" {
 				order = instance.Order
 			}
-			plan.Environments = append(plan.Environments, Environment{ID: legacyID("environment", id, name), ProjectID: id, Slug: name, DisplayName: old.DisplayName, Order: order, Type: instance.EnvType, BaseEnvironment: instance.BaseEnv, InheritedConfiguration: Configuration{EnvConfig: old.EnvConfig}, Configuration: Configuration{EnvConfig: override.EnvConfig, Values: override.Values, RawValues: override.RawValues}, PreviewConfiguration: Configuration{EnvConfig: override.PreviewEnvConfig}})
+			plan.Environments = append(plan.Environments, Environment{ID: legacyID("environment", id, name), ProjectID: id, Slug: name, DisplayName: old.DisplayName, Order: order, Type: instance.EnvType, BaseEnvironment: instance.BaseEnv, InheritedConfiguration: Configuration{EnvConfig: old.EnvConfig}, Configuration: Configuration{EnvConfig: override.EnvConfig, Values: override.Values, RawValues: override.RawValues, ClusterOverrides: override.ClusterOverrides, SecretRefs: input.LegacyEnvironmentSecrets[id][name]}, PreviewConfiguration: Configuration{EnvConfig: override.PreviewEnvConfig}})
 		}
 	}
+	for key := range input.ProjectSlugs {
+		if _, ok := plan.SourceVersions[key]; !ok {
+			return ImportPlan{}, fmt.Errorf("unknown project slug mapping %q", key)
+		}
+	}
+	for _, meta := range input.Tokens {
+		record := LegacyTokenScope{Metadata: meta}
+		for _, alias := range plan.Aliases {
+			if alias.Scope == meta.Project && alias.ServiceID == "" {
+				record.ProjectIDs = append(record.ProjectIDs, alias.ProjectID)
+			}
+		}
+		sort.Strings(record.ProjectIDs)
+		plan.TokenScopes = append(plan.TokenScopes, record)
+	}
+	sort.Slice(plan.LegacyScopes, func(i, j int) bool { return plan.LegacyScopes[i].ID < plan.LegacyScopes[j].ID })
+	sort.Slice(plan.LegacyStacks, func(i, j int) bool { return plan.LegacyStacks[i].ID < plan.LegacyStacks[j].ID })
+	sort.Slice(plan.TokenScopes, func(i, j int) bool { return plan.TokenScopes[i].Metadata.ID < plan.TokenScopes[j].Metadata.ID })
 	// Normalize order and clone the inventory, so later source edits cannot
 	// mutate a reviewed plan.
 	sort.Slice(plan.Projects, func(i, j int) bool { return plan.Projects[i].ID < plan.Projects[j].ID })
