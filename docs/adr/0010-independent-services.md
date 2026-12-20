@@ -1,6 +1,6 @@
 # ADR 0010 — Team, Project and independently deployed Services
 
-Accepted for 0.2. Supersedes the workload hierarchy of ADRs 0001 and 0002.
+Proposed for 0.2. Implementation awaits review. Supersedes the workload hierarchy of ADRs 0001 and 0002.
 The verified production policy in ADR 0005 remains in force.
 
 ## Context
@@ -11,7 +11,7 @@ implementation also required empty charts to prevent early production traffic.
 
 ## Decision
 
-A Team owns access and an Argo CD AppProject. A Project belongs to a Team
+A Team owns an Argo CD AppProject and administers its Projects. A Project belongs to a Team
 and coordinates releases. Each Service owns its chart, configuration and
 deployment lifecycle. A standalone legacy App becomes a one-Service Project.
 A composed App becomes a Project with one Service per former component.
@@ -38,15 +38,150 @@ only on promotion. Do not manufacture an approval or rewrite Kargo status.
 1. Inventory v1 data and archived installations. Back up configuration, Git
    and persistent data. Reject ambiguous ownership before writing.
 2. Persist versioned native Projects and Services with a repeatable import.
-   Authorize against the owning Team. Keep v1 endpoints at the boundary.
+   Preserve effective Project permissions. Keep v1 endpoints at the boundary.
 3. Render independent Applications. Compare resource identities and pins,
    freeze old writers, and transfer ownership without cascading deletion.
 4. Enable Service and Project delivery, UI and CLI. Test both a fresh
    install and an upgrade, including initial production rejection.
 5. Verify exact Git diffs, health and retained data before retiring old
-   resources. On failure freeze writes, restore Git refs and prior owners,
-   then restore the earlier binary. Never run both writers on the same path.
+   resources. On failure freeze writes and follow the reversal rules below. Never run both writers on the same path.
 
 The cost is more Application objects and explicit release coordination.
 The benefits are independent health, rollout and removal. Compatibility
 must not require shared Applications in new Projects.
+
+## Ownership, identity and authorization
+
+The organization remains the tenant. The existing Team is an access
+principal. A legacy Project is a source scope, not necessarily one Team.
+Migration requires a reviewed owner mapping when the owner is ambiguous.
+Assign an immutable Project ID per source scope and App. Preserve existing
+stable Service IDs where available, otherwise derive them from the original
+scope, App and component (empty for standalone). New objects receive opaque
+IDs. Retain a unique source alias table and tombstones. Names are unique
+within their parent. Reject ambiguous legacy aliases, provisioned Kargo
+names, case-folded paths and shortened Kubernetes names before writing.
+Namespace Kargo and Argo identities by immutable IDs. Rename changes the
+display name only. Moving Teams or changing Git slugs requires an explicit
+transfer plan with permission review, writer fencing and path collision checks.
+
+Copy the effective role matrix including wildcard roles, local Teams, IdP
+groups, administrator permissions and denials. Do not infer a grant from
+ownership. Old tokens retain expiry, verb and source scope, limited to the
+original descendants. Reissue or revoke tokens that cannot be restricted.
+Check every v1 and v2 operation against the resolved target, including
+preview, secret reveal and assistant operations. Compare access before and
+after import. A Team AppProject permits only registered repos and exact
+cluster and namespace pairs. Use a separate platform owner for privileged
+resources. Fail the migration if a shared AppProject would broaden access.
+
+## Native storage and compatibility contract
+
+Persist separately versioned Team membership, Project, Service and target
+records with resource-version compare-and-swap. Store a migration receipt
+with input versions, stable aliases, per-target progress and the active
+writer generation. Switch authority only after validation. While importing,
+the original generation is authoritative. After cutover v1 becomes a
+projection over native records. Never fall back to stale data on read errors.
+
+Inventory legacy project.yaml, App, AppEnvironment and Stack records plus
+archived services.v1.json, mirrors, overlays, mappings, shadow generations,
+ownership markers, tombstones, approvals and operations. Prefer validated
+canonical records over matching mirrors and legacy-only records when no
+canonical record exists. Contradictions block import. Preserve the resolved
+variable and secret-reference precedence at every organization, environment,
+legacy scope, stack, App, Service and cluster layer. Compare effective
+renders, including pins and preview overrides, without printing secrets.
+Keep a Stack as a compatibility batch and configuration scope across its
+member Projects, including shared namespace, clone, preview and pin semantics.
+Do not introduce a Stack or Component as a required Service parent.
+
+Expose Project and nested Service resources under
+`/api/v2/teams/{team}/projects/{project}/services/{service}`, with stable
+ID lookup and scoped slug resolution. Support Project previews, pins,
+deployments and releases plus individual Service configuration, runtime,
+logs, deployment, promotion, history and rollback. Preserve v1 App,
+component and legacy Service DTOs and deep links through scoped adapters.
+Route unambiguous writes through the same authorization, review and writer
+checks. Reject operations that would silently widen scope or lose fields
+with a conflict and actionable migration guidance. Preserve old CLI commands.
+Require native Project and Service commands and matching UI flows, including
+change reviews, assistant drafts, secret controls and preview navigation.
+
+## Delivery and health
+
+Use one Kargo Project per native Project. Use one ordered release Stage per
+destination and a Git Warehouse for immutable Project snapshot Freight.
+Service operations select one stable ID through the same release pipeline.
+Avoid two competing sets of Stages for the same desired state. The Stage
+records the latest operation. Maintain separate per-Service target evidence
+for desired, synced, healthy and verified revisions. A Stage is not an
+inventory of everything currently running.
+
+Build a complete candidate by applying the approved selection to the exact
+destination baseline. Preserve unselected pins and exclude never-deployed
+siblings. Bind approval to immutable candidate digest, IDs, destination,
+generation, base commit and expiry. The candidate records image digests,
+chart and configuration revisions and target inputs. Require verified
+upstream Freight for the exact candidate. If staging has a different mix,
+validate the exact candidate in an isolated environment per ADRs 0006–0007
+or block. Never combine unrelated verification results into new evidence.
+Rollbacks are new approved operations against the current base.
+
+Take a cross-process destination lease shared by Service, Project, review,
+configuration and migration writers. Use a canonical destination branch
+and one fast-forward tracking ref per Service and destination. All of the
+Service's Git sources track that ref. Produce one commit containing the
+snapshot, selected values and changed Application definitions. Atomically
+advance the canonical ref and only affected Service refs to that commit,
+checking every prior tip. Require atomic push support, protected refs and
+one repository. Reject stale bases and partial publication. Record operation
+identity and expected tree before pushing. After an interrupted push compare
+parent, tree and all refs before resuming observation. Never replay a stale
+write. Hold conflicting operations until reconciliation or explicit recovery.
+
+A platform-owned parent discovers Application definitions from the canonical
+branch. Stage checks cover only the affected Applications for that operation,
+with the exact published commit for all their Git sources. Build the target
+list from the authorized selection under the lease. Verify every target
+before accepting success. Do not mutate earlier Promotion status or add
+health-only Promotions. Applying a Service ref must never activate a sibling.
+Prove this behavior with real Kargo and Argo CD before adopting the design.
+
+Use configured environment roles and ordering. Staging means the first
+eligible validation destination. Block new deployment without one. Honor
+holds, preview pins and archived production deployments. Existing direct
+delivery stays under its previous owner until explicitly migrated. New
+direct or stateful dependencies without verification stay out of production.
+ADR 0010 replaces inactive production preparation in ADR 0005 only for new
+production targets. Ephemeral validation remains separate. On first approved
+promotion create the production Application definition, values and ref in
+the same transaction. Wait for discovery, authorization, exact sync and
+health before marking delivery successful. No placeholder chart is needed.
+
+## Handoff, reversal and release gates
+
+Freeze every old writer, drain pending operations, retain historical
+evidence and invalidate outstanding approvals at generation change. Preserve
+holds. Inventory rendered resources by cluster, group, kind, namespace and
+name. Reject duplicate owners. Preserve release names, selectors, hooks,
+service DNS, Secrets, PVC UIDs and namespaces. Separate platform objects,
+disable prune and cascading deletion, inspect owner references and
+finalizers, and prevent namespace reclamation while any consumer remains.
+Move tracking ownership with automated sync suspended. Compare pins and
+live resources for each target before removing the old Application.
+Migrate paths separately when a combined move cannot prove equivalence.
+
+Before new writes, use a compensating commit limited to the migration diff
+and restore old ownership and writer generation after draining new writers.
+Never reset shared branches. After new writes, reverse-map the current state
+and dry-run it against the old version. If mixed releases or new topology
+cannot be represented, keep writers frozen and repair forward. Database
+backups are for disaster recovery, not routine downgrade.
+
+Release gates include fresh install, both upgrade paths, repeated import,
+interrupted handoff and push recovery, token and RBAC equivalence, duplicate
+names, retained volumes, independent CRUD and rollback, first production
+denial and approval, single-commit Project release, unchanged sibling refs,
+unrelated enrollment health, pinned staging, previews, v1 compatibility,
+and a tested reversal or explicit refusal when reversal would lose data.
