@@ -33,3 +33,17 @@ The following updates supersede the earlier coverage notes.
 - **Values** follows the scopes in `TemplateDetail.tsx` and `internal/server/template_overrides_handler.go`. Try changing the CPU request in the shared YAML and compare it with production in Preview. Additional mappings are merged recursively. Dedicated form fields reserve some keys. The output is an illustrative subset of effective values, without Helm rendering.
 - **Delivery** follows the pipeline and direct defaults in TemplateDetail and the image strategies in `internal/tpl/validate.go`. Publish a Direct version, create a Service, switch to production and deploy values. Compare the independent ports with staging. Direct Services are excluded from Project promotions. The staging-first creation flow is a mockup design choice.
 - **Variables** uses the reference fields from `ui/src/lib/envconfig.ts`. Bind a sample environment key, provider, secret name and key. The demo never reads secret contents. The Compare screen shows versions, replicas, variables and sample chart values.
+
+## Shared chart builder
+
+This workflow supersedes the Web-only walkthrough. Open **Template builder** from the platform sidebar. The example charts start with the repository values. Catalog snapshots exist in the current tab until reload.
+
+| Journey | Platform engineer | Developer |
+|---|---|---|
+| Worker | Keep Pipeline delivery, check the image tag path, set production replicaCount to 3 and expose command, args and autoscaling.enabled. Preview each scope and publish. | Use studio.worker in Shipnotes. Enter a YAML command list and inherit replicas. Review staging, inspect the resolved values, request promotion and approve as demo reviewer. Compare the production command and replica count. |
+| PostgreSQL | Keep Direct delivery. Set production persistence.size to 10Gi. Keep auth.password empty and preserve the managed envFrom Secret. Publish. | Use studio.postgres, set auth.database and review staging. Inspect Variables, Connect and Storage. Select production, set its own database and deploy values. Create a simulated backup. Direct deployments are excluded from Project promotion. |
+| Other charts | Choose Import chart. Select a local Helm package or values file, or paste a values mapping. Choose paths in Form, edit developerValues and test environment overlays before publishing. | Choose the published template, fill exposed fields, review effective values and deploy. Direct is the default. Pipeline requires an image repository and dotted tag path. |
+
+Use only sanitized examples. Import reads standard gzip tar packages with a top-level chart folder, up to 8 MB compressed and 24 MB unpacked. Import does not run templates, load dependencies, verify signatures, enforce values.schema.json or access remote sources. Developer fields support strings, numbers, booleans, enum options and YAML subtrees. Use a parent subtree for arrays or literal dotted keys. Environment overrides and form validation model a subset of backend behavior. Infrastructure, Secret bindings, volume usage, backups and delivery events are simulated. Release numbers identify demo deployments.
+
+From the repository root run `node docs/mockups/check-journeys.cjs` with UI dependencies and Playwright Chromium installed. It exercises Worker promotion, PostgreSQL configuration and backup, and import of a packaged Gateway chart.

@@ -1,0 +1,81 @@
+// Run from the repository root after installing UI dependencies and Playwright Chromium.
+const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
+const { pathToFileURL } = require('node:url')
+const { resolve } = require('node:path')
+const { chromium } = require(require.resolve('playwright', { paths: [resolve('ui')] }))
+
+async function run() {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.setDefaultTimeout(4000)
+    const click = name => page.getByRole('button', { name, exact: true }).first().click()
+    const url = pathToFileURL(resolve(__dirname, 'projects-services.html')).href
+    for (const chart of ['worker', 'postgres', 'gateway']) {
+      await page.goto(url + '#-1/-1/Builder/0')
+      if (chart === 'gateway') {
+        await click('Import chart')
+        await page.setInputFiles('input[type=file]', {
+          name: 'sample.tgz', mimeType: 'application/gzip',
+          buffer: require('node:zlib').gzipSync(execFileSync('tar', ['-cf', '-', '-C', 'examples/charts', chart])),
+        })
+        await page.waitForFunction(() => document.querySelector('#warn').textContent.length > 0)
+        assert.equal(await page.innerText('#warn'), 'Loaded sample.tgz')
+      } else {
+        await click('Configure ' + chart)
+      }
+      await click('Continue')
+      if (chart === 'postgres') {
+        const original = await page.inputValue('#ov0')
+        await page.fill('#ov0', original + '\nauth:\n  password: dummy')
+        await click('Continue')
+        assert.match(await page.innerText('#warn'), /auth.password/)
+        await page.fill('#ov0', original)
+      }
+      await click('Continue')
+      if (chart === 'gateway') await click('Add field')
+      await click('Continue')
+      await click('Continue')
+      await click('Publish template')
+      await click('Use template')
+      await page.locator('dialog button').filter({ hasText: 'Shipnotes' }).click()
+      await page.fill('#entry', 'test-' + chart)
+      if (chart === 'worker') await page.fill('#input1', '["run", "tasks"]')
+      if (chart === 'postgres') await page.fill('#input0', 'notes')
+      await click('Review GitOps changes')
+      await click('Deploy to staging')
+      await page.getByRole('heading', { name: 'test-' + chart }).waitFor()
+      assert.equal(await page.evaluate(() => s.chart[0].name), 'studio.' + chart)
+      if (chart === 'worker') {
+        await click('Promote')
+        await click('Request approval')
+        await click('Approve and promote')
+        await page.waitForFunction(() => projects[0].services.at(-1).resolved[1].replicaCount === 3)
+        assert.deepEqual(await page.evaluate(() => projects[0].services.at(-1).resolved[1].command), ['run', 'tasks'])
+      }
+      if (chart === 'postgres') {
+        assert.equal(await page.evaluate(() => s.resolved[0].auth.database), 'notes')
+        await page.selectOption('[aria-label=Environment]', '1')
+        await page.getByText(/No deployment here yet/).waitFor()
+        await click('Deploy values')
+        await click('Review GitOps changes')
+        await click('Deploy to production')
+        await click('Storage')
+        await click('Create backup')
+        assert.equal(await page.evaluate(() => s.resolved[1].persistence.size), '10Gi')
+        assert.equal(await page.evaluate(() => s.backups[1].length), 1)
+        await click('Connect')
+        assert.match(await page.innerText('dialog'), /5432/)
+        await page.keyboard.press('Escape')
+      }
+      console.log(chart, 'passed')
+    }
+    assert.deepEqual(errors, [])
+  } finally {
+    await browser.close()
+  }
+}
+run().catch(error => { console.error(error); process.exitCode = 1 })
