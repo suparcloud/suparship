@@ -55,3 +55,14 @@ Start at [Organization](projects-services.html#-1/-1/Operator/0). Edit environme
 Open **Template builder → Configure worker → Overrides**. Select production, compare eu-west and us-east, and add a cluster YAML override. The preview merges chart defaults, shared, environment and cluster overrides, preview defaults when applicable, then developer fields. Use **Insert variable** for managed resource names and context. Secret contents are never fetched. In Form, select a Helm path and use **Edit** to label it, select a control and add mirrors. The advanced YAML editor remains available.
 
 Settings and source sync are browser-local examples. The order editor controls the displayed topology and builder targets. The release simulation still uses staging and prod. Slack, AI, registries, auth and backend screens demonstrate configuration only. No credentials are needed. Reload resets all changes.
+
+## Unified creation and editing
+
+Open [Manage templates](projects-services.html#-1/-1/Manage/0). Choose **New template** to import a chart or start from a repository example. **Edit** opens the same builder with the current template configuration. The old simplified examples use synthetic chart values for this demo.
+
+1. Edit studio.worker, choose Form, edit a display label and save the draft. Visit the developer catalog to see the unchanged published revision.
+2. Open External sources and sync the studio source. The simulation stages an upstream patch version and description change. Locally overridden sections remain intact. Resume from Manage templates. Overview shows configuration ownership and section-level reversion.
+3. Test the developer form in Preview. Review changes shows the differences and the staging and production pins for affected Services. Enter release notes and publish. New Services use the latest revision.
+4. Open History, compare a revision to the draft and restore it as a draft. Review and publish again to create a new revision. Existing Services retain their previous configurations. This demo does not execute upgrades.
+
+Helm versions identify chart releases. Template revision numbers increase independently. Drafts, simulated source updates and revision history live only in the current tab until refresh.
