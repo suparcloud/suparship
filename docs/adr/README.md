@@ -21,6 +21,7 @@ ADRs document significant decisions that shaped the system's design, API surface
 | [ADR-0008](0008-shared-read-projections.md) | Shared background UI read projections | Accepted |
 
 | [ADR-0009](0009-optional-app-change-reviews.md) | Optional app/environment change reviews | Proposed |
+| [ADR-0010](0010-independent-services.md) | Team, Project and independently deployed Services | Proposed |
 
 ## Related docs
 
@@ -36,7 +37,6 @@ Each ADR follows the structure:
 - **Consequences** — Impact on subsystems and developer/user experience
 - **Migration strategy** — How existing code and behaviour transitions
 
-| [ADR-0010](0010-independent-services.md) | Team, Project and independently deployed Services | Proposed |
 ## Contributing
 
 When a decision meaningfully changes the product model, API shape, UX hierarchy, or GitOps layout, add a new ADR rather than editing an existing one. Reference the superseded ADR and update the table above.

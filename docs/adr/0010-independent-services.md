@@ -108,6 +108,12 @@ with a conflict and actionable migration guidance. Preserve old CLI commands.
 Require native Project and Service commands and matching UI flows, including
 change reviews, assistant drafts, secret controls and preview navigation.
 
+Use the same Team and Project hierarchy for UI URLs without the API prefix.
+Offer `suparship project` and `suparship service` with explicit Team and
+Project selectors, stable IDs and JSON output. Authorize before reading
+ADR 0008 projections and re-read authoritative state for mutation. Drain
+or explicitly cancel pending ADR 0009 reviews and preserve branch protections.
+
 ## Delivery and health
 
 Use one Kargo Project per native Project. Use one ordered release Stage per
@@ -126,7 +132,13 @@ chart and configuration revisions and target inputs. Require verified
 upstream Freight for the exact candidate. If staging has a different mix,
 validate the exact candidate in an isolated environment per ADRs 0006–0007
 or block. Never combine unrelated verification results into new evidence.
-Rollbacks are new approved operations against the current base.
+For example, promoting A2 alone into A1/B1 requires evidence for A2/B1.
+A2/B2 Freight cannot authorize that result. Verify the complete snapshot
+across all targets, including unchanged members, before treating it as
+upstream evidence. Persist the input Freight, selected IDs, base, result
+digest and commit together. This strengthens ADR 0005 by requiring immutable
+image and chart content even for historical releases. Rollbacks are new
+approved operations against the current base.
 
 Take a cross-process destination lease shared by Service, Project, review,
 configuration and migration writers. Use a canonical destination branch
@@ -139,6 +151,12 @@ one repository. Reject stale bases and partial publication. Record operation
 identity and expected tree before pushing. After an interrupted push compare
 parent, tree and all refs before resuming observation. Never replay a stale
 write. Hold conflicting operations until reconciliation or explicit recovery.
+
+Cluster overrides use `envs/{environment}/_clusters/{cluster}/{team}/{project}/{service}/values.yaml`.
+Keep Application definitions under `_applications/{environment}/{cluster}/{team}/{project}/{service}.yaml`,
+platform resources under `_infra/` and isolated previews under
+`previews/{team}/{project}/{preview}/{service}/`. Store only secret references.
+Pin chart content in the repository and verify its digest before rendering.
 
 A platform-owned parent discovers Application definitions from the canonical
 branch. Stage checks cover only the affected Applications for that operation,
@@ -166,9 +184,10 @@ evidence and invalidate outstanding approvals at generation change. Preserve
 holds. Inventory rendered resources by cluster, group, kind, namespace and
 name. Reject duplicate owners. Preserve release names, selectors, hooks,
 service DNS, Secrets, PVC UIDs and namespaces. Separate platform objects,
-disable prune and cascading deletion, inspect owner references and
+pause parent generators and old sync, disable prune and cascading deletion, inspect owner references and
 finalizers, and prevent namespace reclamation while any consumer remains.
-Move tracking ownership with automated sync suspended. Compare pins and
+Confirm the old controller has stopped reconciling before transferring
+tracking ownership. Remove cascading finalizers only under the freeze. Compare pins and
 live resources for each target before removing the old Application.
 Migrate paths separately when a combined move cannot prove equivalence.
 
