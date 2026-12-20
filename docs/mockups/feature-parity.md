@@ -47,3 +47,11 @@ This workflow supersedes the Web-only walkthrough. Open **Template builder** fro
 Use only sanitized examples. Import reads standard gzip tar packages with a top-level chart folder, up to 8 MB compressed and 24 MB unpacked. Import does not run templates, load dependencies, verify signatures, enforce values.schema.json or access remote sources. Developer fields support strings, numbers, booleans, enum options and YAML subtrees. Use a parent subtree for arrays or literal dotted keys. Environment overrides and form validation model a subset of backend behavior. Infrastructure, Secret bindings, volume usage, backups and delivery events are simulated. Release numbers identify demo deployments.
 
 From the repository root run `node docs/mockups/check-journeys.cjs` with UI dependencies and Playwright Chromium installed. It exercises Worker promotion, PostgreSQL configuration and backup, and import of a packaged Gateway chart.
+
+## Platform operations
+
+Start at [Organization](projects-services.html#-1/-1/Operator/0). Edit environment order, register a cluster and assign it to an environment. Scope non-secret variables and runtime reference names to the organization, an environment or a cluster. A cluster value wins over an environment value, which wins over an organization value.
+
+Open **Template builder → Configure worker → Overrides**. Select production, compare eu-west and us-east, and add a cluster YAML override. The preview merges chart defaults, shared, environment and cluster overrides, preview defaults when applicable, then developer fields. Use **Insert variable** for managed resource names and context. Secret contents are never fetched. In Form, select a Helm path and use **Edit** to label it, select a control and add mirrors. The advanced YAML editor remains available.
+
+Settings and source sync are browser-local examples. The order editor controls the displayed topology and builder targets. The release simulation still uses staging and prod. Slack, AI, registries, auth and backend screens demonstrate configuration only. No credentials are needed. Reload resets all changes.
