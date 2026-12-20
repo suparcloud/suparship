@@ -36,6 +36,7 @@ Each ADR follows the structure:
 - **Consequences** — Impact on subsystems and developer/user experience
 - **Migration strategy** — How existing code and behaviour transitions
 
+| [ADR-0010](0010-independent-services.md) | Team, Project and independently deployed Services | Accepted for 0.2 |
 ## Contributing
 
 When a decision meaningfully changes the product model, API shape, UX hierarchy, or GitOps layout, add a new ADR rather than editing an existing one. Reference the superseded ADR and update the table above.
