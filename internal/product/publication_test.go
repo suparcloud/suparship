@@ -34,12 +34,12 @@ func TestAtomicPublication(t *testing.T) {
 	ok := func(context.Context, Publication) error { return nil }
 	run := func() {
 		t.Helper()
-		if err := p.Advance(context.Background(), dir, ok); err != nil {
+		if err := p.advance(context.Background(), dir, ok); err != nil {
 			t.Fatal(err)
 		}
 	}
 	denied := errors.New("unapproved")
-	if err := p.Advance(context.Background(), dir, func(context.Context, Publication) error { return denied }); !errors.Is(err, denied) {
+	if err := p.advance(context.Background(), dir, func(context.Context, Publication) error { return denied }); !errors.Is(err, denied) {
 		t.Fatal(err)
 	}
 	run()
@@ -56,7 +56,7 @@ func TestAtomicPublication(t *testing.T) {
 	}
 	p.Base = p.Commit
 	p.Commit = commit()
-	if p.Advance(context.Background(), dir, ok) == nil {
+	if p.advance(context.Background(), dir, ok) == nil {
 		t.Fatal("stale Service tip accepted")
 	}
 }

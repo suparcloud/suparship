@@ -36,9 +36,9 @@ func (p Publication) refs() (map[string]string, error) {
 	return refs, nil
 }
 
-// Advance atomically advances the destination and precisely the selected
+// advance atomically advances the destination and precisely the selected
 // Service refs. Rechecking a successful push never writes a second commit.
-func (p Publication) Advance(ctx context.Context, dir string, authorize func(context.Context, Publication) error) error {
+func (p Publication) advance(ctx context.Context, dir string, authorize func(context.Context, Publication) error) error {
 	refs, err := p.refs()
 	if err != nil {
 		return err
