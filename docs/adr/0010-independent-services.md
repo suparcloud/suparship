@@ -102,6 +102,10 @@ ID lookup and scoped slug resolution. Support Project previews, pins,
 deployments and releases plus individual Service configuration, runtime,
 logs, deployment, promotion, history and rollback. Preserve v1 App,
 component and legacy Service DTOs and deep links through scoped adapters.
+Keep archived `/api/v2/projects/{project}/...` endpoints and corresponding
+`/projects/{project}/...` deep links as scoped adapters. Resolve only unique
+source aliases, reauthorize the target, preserve response shapes and reject
+ambiguous requests with migration guidance.
 Route unambiguous writes through the same authorization, review and writer
 checks. Reject operations that would silently widen scope or lose fields
 with a conflict and actionable migration guidance. Preserve old CLI commands.
@@ -135,7 +139,9 @@ or block. Never combine unrelated verification results into new evidence.
 For example, promoting A2 alone into A1/B1 requires evidence for A2/B1.
 A2/B2 Freight cannot authorize that result. Verify the complete snapshot
 across all targets, including unchanged members, before treating it as
-upstream evidence. Persist the input Freight, selected IDs, base, result
+upstream evidence. Test that an unchanged sibling retains its old ref
+and validate that ref against its own recorded artifact. Success on the
+affected Applications alone is insufficient. Persist the input Freight, selected IDs, base, result
 digest and commit together. This strengthens ADR 0005 by requiring immutable
 image and chart content even for historical releases. Rollbacks are new
 approved operations against the current base.
