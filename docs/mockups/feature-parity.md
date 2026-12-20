@@ -24,3 +24,12 @@ This is a source-based review for the [interactive walkthrough](projects-service
 4. Request promotion and approve as the simulated reviewer. Inspect production replicas and hostname. Compare with a Project release in GitOps.
 
 The example applies chart defaults, template defaults, the selected environment or preview overlay, then explicit developer values. Mirroring requires an explicit value. The prototype snapshots context at creation. The effective-values API should be authoritative for production. Role switching changes navigation only. Refresh resets the session.
+
+## Expanded source and delivery walkthrough
+
+The following updates supersede the earlier coverage notes.
+
+- **Template sources** follows the five source types in `ui/src/pages/TemplateSources.tsx`. Inspect the bundled Web, Worker and PostgreSQL values from `examples/charts`. Preview import opens the Web example for every source. No network fetch or credential check occurs.
+- **Values** follows the scopes in `TemplateDetail.tsx` and `internal/server/template_overrides_handler.go`. Try changing the CPU request in the shared YAML and compare it with production in Preview. Additional mappings are merged recursively. Dedicated form fields reserve some keys. The output is an illustrative subset of effective values, without Helm rendering.
+- **Delivery** follows the pipeline and direct defaults in TemplateDetail and the image strategies in `internal/tpl/validate.go`. Publish a Direct version, create a Service, switch to production and deploy values. Compare the independent ports with staging. Direct Services are excluded from Project promotions. The staging-first creation flow is a mockup design choice.
+- **Variables** uses the reference fields from `ui/src/lib/envconfig.ts`. Bind a sample environment key, provider, secret name and key. The demo never reads secret contents. The Compare screen shows versions, replicas, variables and sample chart values.
