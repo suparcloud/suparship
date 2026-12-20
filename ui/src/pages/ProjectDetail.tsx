@@ -1,4 +1,6 @@
 import { useReadView } from "../lib/readViews";
+import { useNativeProjects } from "../lib/nativeProjects";
+import { CatalogProblem, NativeProjectDetail } from "./NativeProjects";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -13,6 +15,15 @@ import type { AppSummary } from "../types";
 // --- Component ---
 
 export function ProjectDetail() {
+  const { project } = useParams<{project: string}>();
+  const catalog = useNativeProjects();
+  if (catalog.mode === "loading") return <AppTableSkeleton />;
+  if (catalog.mode === "error") return <CatalogProblem message={catalog.message} refresh={catalog.refresh} />;
+  const nativeProject = catalog.mode === "native" ? catalog.projects.find(item => item.id === project) : undefined;
+  return nativeProject ? <NativeProjectDetail project={nativeProject} refresh={catalog.refresh} /> : <LegacyProjectDetail />;
+}
+
+export function LegacyProjectDetail() {
   const { project } = useParams<{ project: string }>();
   const navigate = useNavigate();
   const [apps, setApps] = useState<AppSummary[]>([]);

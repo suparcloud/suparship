@@ -19,6 +19,7 @@ const AuthSettings = lazy(() => named(import("./pages/AuthSettings"), "AuthSetti
 const InviteAccept = lazy(() => named(import("./pages/InviteAccept"), "InviteAccept"));
 const ClusterSettings = lazy(() => named(import("./pages/ClusterSettings"), "ClusterSettings"));
 const Dashboard = lazy(() => named(import("./pages/Dashboard"), "Dashboard"));
+const LegacyDashboard = lazy(() => named(import("./pages/Dashboard"), "LegacyDashboard"));
 const GitOpsSettings = lazy(() => named(import("./pages/GitOpsSettings"), "GitOpsSettings"));
 const PlatformSettings = lazy(() => named(import("./pages/PlatformSettings"), "PlatformSettings"));
 const RegistrySettings = lazy(() => named(import("./pages/RegistrySettings"), "RegistrySettings"));
@@ -59,11 +60,13 @@ export function App() {
               <Route path="/onboarding" element={<Onboarding />} />
               <Route element={<AppShell />}>
                 <Route index element={<Dashboard />} />
+                <Route path="/legacy-projects" element={<LegacyDashboard />} />
                 <Route path="/assistant" element={<AssistantPage />} />
                 <Route
                   path="/projects/:project"
                   element={<ProjectDetail />}
                 />
+                <Route path="/projects/:project/services" element={<ProjectDetail />} />
                 <Route
                   path="/projects/:project/settings"
                   element={<ProjectSettings />}

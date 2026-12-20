@@ -1,4 +1,6 @@
 import { useReadView } from "../lib/readViews";
+import { useNativeProjects } from "../lib/nativeProjects";
+import { CatalogProblem, NativeDashboard } from "./NativeProjects";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
@@ -185,6 +187,14 @@ async function loadApps(
 // --- Component ---
 
 export function Dashboard() {
+  const catalog = useNativeProjects();
+  if (catalog.mode === "loading") return <DashboardSkeleton />;
+  if (catalog.mode === "error") return <CatalogProblem message={catalog.message} refresh={catalog.refresh} />;
+  if (catalog.mode === "native") return <NativeDashboard projects={catalog.projects} refresh={catalog.refresh} />;
+  return <LegacyDashboard />;
+}
+
+export function LegacyDashboard() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [base, setBase] = useState<BaseData | null>(null);

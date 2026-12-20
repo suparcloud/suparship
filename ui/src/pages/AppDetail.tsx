@@ -5305,6 +5305,15 @@ function ComponentsTable({
   const location = useLocation();
   const navigate = useNavigate();
   const incoming = location.state?.assistantDraft as import("../lib/assistant").AppDraft | undefined;
+  const focusedLink = useRef("");
+  useEffect(() => {
+    const target = new URLSearchParams(location.search).get("component");
+    if (!target || !envPanelEnv || !components.some(component => component.name === target) || focusedLink.current === location.key) return;
+    focusedLink.current = location.key;
+    visitEnvironment(target, envPanelEnv);
+    setCardSection(sections => ({...sections, [target]: "values"}));
+    setActiveComponent(target);
+  }, [location.key, location.search, envPanelEnv, components]);
   const consumed = useRef("");
   useEffect(() => {
     if (!incoming || incoming.app !== data.name || incoming.project !== project || consumed.current === location.key) return;

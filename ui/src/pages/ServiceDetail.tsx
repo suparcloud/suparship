@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { NativeServiceRoute } from "./NativeProjects";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { LogsDrawer } from "../components/LogsDrawer";
@@ -175,6 +176,10 @@ const icons = {
 // ---------------------------------------------------------------------------
 
 export function ServiceDetail() {
+  return <NativeServiceRoute legacy={<LegacyServiceDetail />} />;
+}
+
+export function LegacyServiceDetail() {
   const { project, service } = useParams<{
     project: string;
     service: string;

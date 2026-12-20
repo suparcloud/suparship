@@ -5,12 +5,14 @@ import { Outlet, useLocation } from "react-router-dom";
 import { ReadFreshness } from "./ReadFreshness";
 import { Header } from "./Header";
 import { Sidebar } from "./Sidebar";
+import { NativeProjectsProvider } from "../lib/nativeProjects";
 
 export function AppShell() {
   const { user } = useAuth();
   const assistant = useLocation().pathname === "/assistant";
   const [nav, setNav] = useState(false);
   return (
+    <NativeProjectsProvider key={user?.username}>
     <AssistantProvider key={user?.username}>
       <div className="flex h-dvh flex-col">
         <Header toggleNav={assistant ? () => setNav(!nav) : undefined} />
@@ -48,5 +50,6 @@ export function AppShell() {
         </div>
       </div>
     </AssistantProvider>
+    </NativeProjectsProvider>
   );
 }
