@@ -141,31 +141,42 @@ or explicitly cancel pending ADR 0009 reviews and preserve branch protections.
 
 ## Delivery and health
 
-Use one Kargo Project per native Project. Use one ordered release Stage per
-destination and a Git Warehouse for immutable Project snapshot Freight.
-Service operations select one stable ID through the same release pipeline.
-Avoid two competing sets of Stages for the same desired state. The Stage
-records the latest operation. Maintain separate per-Service target evidence
-for desired, synced, healthy and verified revisions. A Stage is not an
-inventory of everything currently running.
+A Service Release is a content-addressed record of the Project and Service
+IDs, image digest, chart digest and portable configuration digest. A Project
+Release is the immutable composition of Service IDs and Service Release IDs.
+Environment bindings and live observations are separate. Record desired,
+synced, healthy and verified revisions for each Service and cluster.
 
-Build a complete candidate by applying the approved selection to the exact
-destination baseline. Preserve unselected pins and exclude never-deployed
-siblings. Bind approval to immutable candidate digest, IDs, destination,
-generation, base commit and expiry. The candidate records image digests,
-chart and configuration revisions and target inputs. Require verified
-upstream Freight for the exact candidate. If staging has a different mix,
-validate the exact candidate in an isolated environment per ADRs 0006–0007
-or block. Never combine unrelated verification results into new evidence.
-For example, promoting A2 alone into A1/B1 requires evidence for A2/B1.
-A2/B2 Freight cannot authorize that result. Verify the complete snapshot
-across all targets, including unchanged members, before treating it as
-upstream evidence. Test that an unchanged sibling retains its old ref
-and validate that ref against its own recorded artifact. Success on the
-affected Applications alone is insufficient. Persist the input Freight, selected IDs, base, result
-digest and commit together. This strengthens ADR 0005 by requiring immutable
-image and chart content even for historical releases. Rollbacks are new
-approved operations against the current base.
+Choose one Kargo Project per native Project and a Stage per Service and
+destination. Each Application authorizes one Stage. Use a Git Warehouse
+for immutable release Freight. A coordinated operation publishes once,
+then each affected Stage observes its part of that same commit. Stage
+steps must never each publish another Git commit. Retry failed observation
+against the persisted operation. Show partial rollout until every target
+has succeeded. Preserve existing aggregate Stages until explicit cutover.
+
+The [kind comparison](../evidence/independent-kargo-delivery.md) showed
+that aggregate Stage health tracked only the latest selection. Independent
+Stages preserved sibling health with dedicated refs. A shared branch moved
+the sibling revision and broke its exact Kargo check. Accept one additional
+ref per Service and destination. Reclaim a ref only after retiring all
+consumers and recording its last revision for rollback.
+
+Compose the result against the exact destination baseline. Keep unselected
+pins and exclude never-deployed siblings. Bind explicit approval to the
+selection, candidate, base, result, generation, destination and expiry.
+Require verified upstream Freight for each selected immutable Service Release
+and its target inputs. A2 verified in A2/B2 can update A1/B1 to A2/B1 under
+Service verification. This does not establish verification of A2/B1 as a
+whole. For strict Projects require separate evidence for the complete
+result including unchanged members. Validate that mix in isolation under
+ADRs 0006–0007 or block. Never weaken existing verification on import.
+Rollbacks require fresh approval against the current base. Stateful version
+changes require explicit review and never imply restoring stored data.
+
+The comparison used direct validation Stages and a test coordinator.
+Production cutover still requires an end-to-end approved first deployment,
+revocation, durable recovery and ownership-transfer tests.
 
 Take a cross-process destination lease shared by Service, Project, review,
 configuration and migration writers. Use a canonical destination branch
