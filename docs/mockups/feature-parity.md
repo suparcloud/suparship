@@ -99,3 +99,9 @@ Use **Add variables or secrets** in the shared configuration table. Paste litera
 Open [Shipnotes](projects-services.html#0/-1/Variables/0) and select **All environments** to set a Project default. Override REGION for staging, then visit [frontend](projects-services.html#0/0/Variables/0). Override it again and compare with [api](projects-services.html#0/1/Variables/0). Select a scope in the table to inspect the full path. Revert the frontend override to restore the Project value.
 
 The selected cluster supplies the platform values. Project defaults and then Project environment overrides take precedence. Service defaults and then Service environment overrides apply last. **All environments** edits defaults and leaves more specific entries in place. **Compare** shows effective variables for each environment’s active cluster. The workload demo models staging and production. Configuration is in memory and saving does not deploy workloads.
+
+### GitOps repository
+
+Open [GitOps repository](projects-services.html#-1/-1/Repo/0). Change provider to see token or username and password fields. Test a draft with fictional credentials, then save. Blank fields retain the saved credential status for the same provider. Switching providers clears draft credentials. The demo discards submitted credentials and simulates connection results locally.
+
+Set a folder such as `delivery/` to preview `delivery/envs/staging/shipnotes/frontend/values.yaml`. New demo commits retain the author, repository, branch and paths used at deployment time. The Argo CD UI URL controls Service links. Advanced settings cover the in-cluster repository address and a simulated registration delay. Clear the delay and save again to demonstrate recovery.

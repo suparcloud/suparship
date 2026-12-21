@@ -22,6 +22,12 @@ textarea{width:100%;background:#14213a;color:#def1ff;border:0;border-radius:8px;
 .draftRow input[type=checkbox]{height:36px}
 #sharedError{color:#934410;margin-top:14px}
 @media(max-width:660px){.draftRow{grid-template-columns:1fr 1fr}.draftRow label:nth-child(-n+2){grid-column:1/-1}}
+#repoConfig .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:0 20px}
+#repoConfig label{min-width:0}
+#repoConfig input:not([type=checkbox]),#repoConfig select{width:100%;min-width:0}
+#gitPath,#gitResult{display:block;overflow-wrap:anywhere;margin-top:10px}
+#gitExpiry{color:#975506}
+#gitResult:not(:empty){background:white;border-left:3px solid #168797;padding:12px}
 </style>
 <aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><dialog id="configDrawer" aria-labelledby="drawerTitle"></dialog><div role="status" class="toast" id="toast"></div>
 <script>/* yaml — Copyright Eemeli Aro <eemeli@gmail.com>
@@ -175,7 +181,7 @@ const nav=(l,a,ic,on)=>btn(l,a,'nav '+(on?'active':''),ic)
 $('rail').innerHTML=`<img alt="suparship" src="${logo}"><div class="org">${icon(7,'sm')}<b>${esc(ops.General[0][0])}</b></div>${nav('Projects','go()','LayoutGrid',!p&&tab==='Overview')}${nav('Deployments',"go(-1,-1,'Deployments')",'Rocket',!p&&tab==='Deployments')}${nav('Approvals',"go(-1,-1,'Approvals')",'ListChecks',!p&&tab==='Approvals')}${nav('Templates',"go(-1,-1,'Templates')",'Boxes',tab==='Templates')}<div style="display:${developer?'none':'block'}"><div class="label">Platform</div>${[['Operator','Organization','Cog'],['Manage','Manage templates','Boxes'],['Platform','Delivery policies','ListChecks'],['GitOps','GitOps','GitCompare']].map(([id,l,ic])=>nav(l,`go(-1,-1,'${id}')`,ic,!p&&tab===id)).join('')}</div><div class="label">Projects</div>${projects.map((x,i)=>nav(icon(x.m,'sm')+x.name,'go('+i+')','',pi===i)).join('')}<div class="push"></div>${nav('Switch role','switchPerspective()','Cog',false)}${nav('Demo guide','guide()','CircleHelp',false)}<div class="divider"></div><div class="row" style="padding:0 8px"><span class="icon avatar">AM</span><div><b>Alex Morgan</b><small>${developer?'Developer':'Platform engineer'}</small></div></div>`
 $('bar').innerHTML=btn('',"$('rail').classList.toggle('show')",'menu flat','Menu')+btn('Projects','go()','flat','Layers')+(p?`<span class="sep">/</span>${btn(p.name,'go('+pi+')','flat')}`:'')+(s?`<span class="sep">/</span><b>${s.name}</b>`:'')+`<div class="push"></div>`+btn('Interactive demo','guide()','demo flat','CirclePlay')+btn('','guide()','flat','CircleHelp')
 document.title=(s?.name||p?.name||'Projects')+' • Suparship'
-$('main').innerHTML='<section>'+(!p?dashboard():workspace())+'</section>';if($('origins'))resolvePane();if($('fieldList'))fieldList();if($('identity')&&model){$('identity').readOnly=!!model.rev||savedDrafts.has(model.name)||upstreams.has(model.name);$('cv').readOnly=upstreams.has(model.name)}
+$('main').innerHTML='<section>'+(!p?dashboard():workspace())+'</section>';if($('repoConfig'))previewRepo();if($('origins'))resolvePane();if($('fieldList'))fieldList();if($('identity')&&model){$('identity').readOnly=!!model.rev||savedDrafts.has(model.name)||upstreams.has(model.name);$('cv').readOnly=upstreams.has(model.name)}
 $('bar').lastElementChild.setAttribute('aria-label','Demo guide');$('bar').firstElementChild.setAttribute('aria-label','Navigation')
 }
 function activity(rows){return rows.length?table(['Service','Environment','Release','Status','Time',''],rows.map(([a,b,e,v,time])=>{let x=projects[a],y=x.services[b];return [`<div class="row">${icon(y.k,'sm')}<div><b>${y.name}</b><small>${x.name}</small></div></div>`,envName(e),`<code>${y.resolved?'Release ':y.k===3?'PostgreSQL ':'v'}${v}</code>`,ok('Deployed'),time,btn('Details',`detail(${a},${b},${e},'${v}')`,'flat link')]})):'<div class="panel pad">No deployments in this environment yet.</div>'}
@@ -299,7 +305,7 @@ projects.forEach(x=>x.services.forEach(y=>bind(y,catalog[y.k])))
 function record(x,ids,e){
  const hash=(0xadfe70a+commits.length).toString(16)
  ids.forEach(i=>{let y=x.services[i];y.revision[e]=hash;y.freight[e]=e?y.freight[0]:hash})
- commits.unshift({hash,x,e,files:ids.map(i=>pathFor(x,x.services[i],e))})
+ commits.unshift({hash,x,e,author:gitIdentity(),source:gitSettings.url+' · '+gitSettings.branch,files:ids.map(i=>pathFor(x,x.services[i],e))})
 }
 function switchPerspective(){
  modal('Demo perspective',`<p>Explore the same workspace from either role. This changes navigation only.</p>${btn('Platform engineer',"developer=false;go(-1,-1,'Operator')",'nav','Layers')}${btn('Developer',"developer=true;go()",'nav','Rocket')}`)
@@ -364,7 +370,7 @@ function infra(){
  const t=s.chart[env],app=appFor(p,s,env),kind=s.k===3&&!t.generic?'StatefulSet':'Deployment'
  return `<div class="grid">
  <div class="panel pad"><div class="between"><h2>Helm</h2>${icon(7,'sm')}</div><p>${t.name} · ${t.version}</p><small>${esc(t.owner)} · ${revision(t)}</small></div>
- <div class="panel pad"><div class="between"><h2>Argo CD</h2>${ok('Synced')}</div><p>${app}</p><small>Application · Healthy</small></div>
+ <div class="panel pad"><div class="between"><h2>Argo CD</h2>${ok('Synced')}</div><p><a href="${esc((gitSettings.ui||gitDefaults.ui).replace(/\/$/,'')+'/applications/'+encodeURIComponent(app))}" target="_blank" rel="noopener noreferrer">${app} ↗</a></p><small>Application · Healthy</small></div>
  ${t.mode==='Direct'?'<div class="panel pad"><h2>Direct delivery</h2><p>Independent environment values</p></div>':`<div class="panel pad"><div class="between"><h2>Kargo</h2>${ok('Verified')}</div><p>Stage · ${app}</p><small>Freight · ${s.freight[env]}</small>${t.generic?'<p>'+esc(t.strategy+' · '+t.repo+' · '+t.tagKey+' · '+t.pattern)+'</p>':t.web?'<p>'+ (t.auto?t.strategy+' · Watching '+esc(t.repo)+' · image.tag · '+esc(t.pattern):'Manual image updates')+'</p>':''}</div>`}</div>
  ${targetHistory()}${title('GitOps source',btn('Commit history',"go(-1,-1,'GitOps')",'','GitCompare'))}
  <div class="panel pad"><b>${esc(ops.Repo[0].slice(0,2).join(" · "))} · ${s.revision[env]}</b><p>${pathFor(p,s,env)}</p><p>Chart · ${t.ref}</p></div>
@@ -384,14 +390,14 @@ function platform(){
  ${title('Environment pipeline')}
  ${table(['Environment','Cluster','Argo CD','Kargo'],[['Staging','kind-demo','Automatic sync','Verify health'],['Production','kind-demo','Automatic sync','Approval required']])}
  ${title('Release controls')}
- <div class="panel pad"><h3>One Application per Service and environment</h3><p>Each Application follows its own environment path in acme/platform-gitops.</p><div class="divider"></div>
+ <div class="panel pad"><h3>One Application per Service and environment</h3><p>Each Application follows its own environment path in ${esc(gitSettings.url)}.</p><div class="divider"></div>
  <h3>Promotion scope</h3><p>Promote one Service or all changed Services in a single Project commit. Each Application reconciles independently.</p><div class="divider"></div>
  <h3>Helm configuration</h3><p>Template owners set replica limits and expose chart values per version.</p>${btn('Manage templates',"go(-1,-1,'Manage')")}</div>`
 }
 function gitops(){
- return `<h1>GitOps</h1><p>${esc(ops.Repo[0].slice(0,2).join(" · "))} · Simulated session history</p>
+ return `<div class="between"><h1>GitOps</h1>${btn('Repository settings',"go(-1,-1,'Repo')")}</div><p>${esc(ops.Repo[0].slice(0,2).join(" · "))} · Simulated session history</p>
  ${title('Commits',btn('Inspect Shipnotes',"go(0,1,'Infrastructure')"))}
- ${commits.map(c=>`<div class="panel pad title"><div class="between"><b>${c.x.name} · ${envName(c.e)}</b>${ok('Synced')}</div><p>${c.hash} · ${c.direct?'Direct deployment':c.e?'Kargo promotion':'Staging deployment'} · ${c.files.length} files</p><pre>${c.files.join(String.fromCharCode(10))}</pre></div>`).join('')||'<div class="panel pad">Deploy or promote a Service to see its commit here.</div>'}`
+ ${commits.map(c=>`<div class="panel pad title"><div class="between"><b>${c.x.name} · ${envName(c.e)}</b>${ok('Synced')}</div><p>${c.hash} · ${c.direct?'Direct deployment':c.e?'Kargo promotion':'Staging deployment'} · ${c.files.length} files</p><small>${esc(c.source)} · ${esc(c.author)}</small><pre>${c.files.join(String.fromCharCode(10))}</pre></div>`).join('')||'<div class="panel pad">Deploy or promote a Service to see its commit here.</div>'}`
 }
 
 
@@ -663,7 +669,7 @@ const ops={
  Variables:[['LOG_LEVEL','env/prod','warn'],['LOG_LEVEL','cluster/us-east/env/prod','debug'],['REGION','Organization','eu-west'],['REGION','env/staging','local'],['REGION','cluster/us-east','us-east'],['LOG_LEVEL','Organization','info']],
  Secrets:[['POSTGRES_PASSWORD','Organization','shipnotes-db.password'],['CACHE_TOKEN','env/prod','demo-cache.token']],
  Backend:[['Kubernetes','suparship-system','secret-reader']],
- Repo:[['acme/platform-gitops','main','envs','gitops-auth']],
+ Repo:[['https://github.com/acme/platform-gitops.git','main','envs','gitops-auth']],
  Registries:[['ghcr.io','acme','registry-pull']],
  Slack:[['#deployments','Releases','slack-webhook']],
  AI:[['OpenAI','gpt-4.1','assistant-key']],
@@ -699,6 +705,7 @@ function operator(){
  if(key==='Environments')return header+environmentsPage()
  if(key==='Clusters')return header+clustersPage()
  if(key==='Variables')return header+sharedPanel()
+ if(key==='Repo')return header+repositoryPage()
  if(key==='Backend')return header+backendPage()
  if(key==='Operator')return header+pipeline+`<div class="grid title">${groupsOps.map(([label,...keys],i)=>`<div class="panel pad">${icon([7,2,4,5][i])}<h2 style="margin:12px 0">${label}</h2>${keys.map(opLink).join('')}</div>`).join('')}</div>`
  let [heading,...cols]=pagesOps[key]
@@ -1643,6 +1650,103 @@ function removeInfra(kind,n){
  ops[kind]=ops[kind].filter(r=>r[0]!==n)
  if(kind==='Clusters')for(const d of [backendDemo.vault,backendDemo.onepassword])d.tokens.delete(n)
  doneInfra('Removed '+n)
+}
+
+
+const gitProviders=['GitHub','GitLab','Bitbucket','Gitea','Generic Git']
+const gitDefaults={author:'suparship',email:'suparship@suparcloud.io',ui:'https://argocd.example.com'}
+let gitSettings={provider:'GitHub',url:'https://github.com/acme/platform-gitops.git',branch:'main',folder:'',ui:'',author:'',email:'',expiry:'',internal:'',credentials:true,pending:false}
+const gitRoot=folder=>folder?folder+'/envs':'envs'
+const gitIdentity=()=>`${gitSettings.author||gitDefaults.author} <${gitSettings.email||gitDefaults.email}>`
+function repositoryPage(){
+ const g=gitSettings
+ const field=(key,label,hint='',type='text')=>`<label>${label}<input id="git-${key}" type="${type}" value="${esc(g[key])}" placeholder="${hint}"></label>`
+ return title('GitOps repository',btn('Commit history',"go(-1,-1,'GitOps')"))+`
+ <div class="panel pad between"><div class="wrap"><b>${esc(g.url)}</b><p>${esc(g.branch)} · ${esc(gitRoot(g.folder))}/</p></div>
+ ${g.pending?'<span class="secretBadge">Saved · Argo CD registration pending</span>':ok('Connected')}</div>
+ <form id="repoConfig" novalidate onsubmit="event.preventDefault();applyRepo(true)" oninput="previewRepo()">
+ <section class="panel pad title"><h2>Repository</h2>
+ <p>Use fictional credentials only. This demo simulates Git and Argo CD without making network requests.</p>
+ <div class="grid">
+ <label>Git provider<select id="git-provider" onchange="changeGitProvider()">${gitProviders.map(v=>`<option ${g.provider===v?'selected':''}>${v}</option>`).join('')}</select></label>
+ ${field('url','Repository URL','https://github.com/org/manifests.git','url')}
+ ${field('branch','Branch','main')+field('folder','Folder','Optional subdirectory, e.g. gitops/')}
+ </div>
+ <small>Example manifest path</small><code id="gitPath"></code></section>
+ <section class="panel pad title"><h2>Authentication</h2><div id="gitFields">${gitAuth(g.provider)}</div>
+ ${field('expiry','Token expiry','','date')}<p id="gitExpiry" role="status"></p></section>
+ <section class="panel pad title"><h2>Commit author</h2>
+ <div class="grid">${field('author','Commit author name',gitDefaults.author)+field('email','Commit author email',gitDefaults.email,'email')}</div>
+ <p>Leave blank to use Suparship’s defaults.</p></section>
+ <section class="panel pad title"><h2>Argo CD</h2>
+ ${field('ui','Argo CD UI URL',gitDefaults.ui,'url')}<p>Service links use the configured hostname when this is blank.</p>
+ <details class="title"><summary>Advanced settings</summary>
+ ${field('internal','Argo CD repo URL','http://gitea-http.gitea.svc:3000/org/repo','url')}
+ <p>Set this when Argo CD reaches the repository through a different in-cluster address.</p>
+ <label style="display:block"><input type="checkbox" id="gitPending" ${g.pending?'checked':''}> Simulate Argo CD registration delay</label></details></section>
+ <div id="gitResult" role="status" aria-live="polite"></div>
+ <div class="group title">${btn('Save','','primary')+btn('Test connection','applyRepo(false)')+btn('Discard changes','render()','flat')}</div>
+ </form>`
+}
+function gitAuth(provider){
+ const pair=['Bitbucket','Generic Git'].includes(provider),generic=provider==='Generic Git'
+ const saved=gitSettings.credentials&&provider===gitSettings.provider
+ const label=pair?(generic?'Password':'App password'):provider==='GitHub'?'Personal access token':'Access token'
+ return `${saved?'<p>Credentials saved · Leave blank to keep existing credentials.</p>':''}
+ <div class="grid">
+ ${pair?'<label>Username<input id="gitUser" autocomplete="off"></label>':''}
+ <label>${label}<input type="password" autocomplete="new-password" id="gitPassword" placeholder="${saved?'Leave blank to keep existing':'Fictional value only'}"></label></div>
+ <p>${generic?'Username and password are optional for public or SSH access.':provider==='GitLab'?'Use a personal or project token with repository write access.':'Use '+provider+' credentials with repository read and write access.'}</p>
+ ${provider==='GitHub'?'<details><summary>GitHub App</summary><label>GitHub App ID<input disabled placeholder="123456"></label><p>GitHub App authentication is unavailable. Use a personal access token.</p></details>':''}`
+}
+function changeGitProvider(){
+ $('gitFields').innerHTML=gitAuth($('git-provider').value)
+ $('git-expiry').value=$('git-provider').value===gitSettings.provider?gitSettings.expiry:''
+ previewRepo()
+}
+function readRepo(){
+ const data={}
+ for(const k of ['provider','url','branch','folder','author','email','expiry','ui','internal'])data[k]=infraValue('git-'+k)
+ data.folder=data.folder.replace(/\/+$/,'')
+ data.pending=$('gitPending').checked
+ return data
+}
+function previewRepo(){
+ const g=readRepo()
+ for(const button of $('repoConfig').querySelectorAll('.group.title button:not(.flat)'))button.disabled=!g.url
+ $('gitPath').textContent=gitRoot(g.folder)+'/staging/shipnotes/frontend/values.yaml'
+ $('gitResult').textContent=''
+ const days=(Date.parse(g.expiry)-Date.parse(new Date().toISOString().slice(0,10)))/86400000
+ $('gitExpiry').textContent=days<0?'Token expired. Replace the credential.':days===0?'Token expires today.':days<=14?'Token expires in '+days+' days.':''
+}
+
+function validGitURL(value,clone=false){
+ try{
+ const u=new URL(value)
+ return (u.protocol==='https:'||u.protocol==='http:')&&!u.username&&!u.password&&!u.search&&!u.hash&&(!clone||u.pathname!=='/')
+ }catch{return false}
+}
+function applyRepo(save){
+ const g=readRepo()
+ const report=t=>{ $('gitResult').textContent=t; $('gitResult').scrollIntoView({block:'nearest'}) }
+ if(!validGitURL(g.url,true))return report('Enter an HTTP or HTTPS repository URL without embedded credentials, query or fragment.')
+ const user=!!$('gitUser')?.value.trim(),password=!!$('gitPassword').value
+ const keep=g.provider===gitSettings.provider&&gitSettings.credentials&&!user&&!password
+ if($('gitUser')&&user!==password)return report('Provide both username and password, or leave both blank.')
+ g.credentials=keep||password
+ if(!g.credentials&&g.provider!=='Generic Git')return report('Supply fictional credentials for this provider.')
+ if(!save){
+ if(g.expiry&&Date.parse(g.expiry)+86400000<Date.now())return report('Connection failed · Demo token expired.')
+ return report('Simulated connection successful · '+(keep?'Saved credentials':password?'Draft credentials':'Public access')+' · 42 ms')
+ }
+ if(!g.branch||/[^a-zA-Z0-9_./-]/.test(g.branch)||g.branch.includes('..')||g.branch.startsWith('/')||g.branch.endsWith('/'))return report('Enter a valid branch name.')
+ if(g.folder&&g.folder.split('/').some(part=>!/^[-a-zA-Z0-9_.]+$/.test(part)||part==='.'||part==='..'))return report('Use a relative repository folder without traversal segments.')
+ if(!$('git-email').validity.valid)return report('Check the commit author email.')
+ if((g.ui&&!validGitURL(g.ui))||(g.internal&&!validGitURL(g.internal,true)))return report('Check the Argo CD URLs, including advanced settings.')
+ gitSettings=g
+ ops.Repo[0]=[g.url,g.branch,gitRoot(g.folder),g.credentials?'gitops-auth':'']
+ render()
+ report(g.pending?'Configuration saved. Argo CD will pick up the repository Secret when available.':'GitOps configuration saved and applied in this demo.')
 }
 
 navigate()
