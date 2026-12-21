@@ -20,7 +20,12 @@ type Stage = {
   message: string;
 };
 type Operation = { id: string; phase: string; message: string };
-type Status = { enrolled: boolean; stages: Stage[]; operation?: Operation };
+type Status = {
+  enrolled: boolean;
+  stages: Stage[];
+  pending?: Plan;
+  operation?: Operation;
+};
 type Plan = {
   id: string;
   environment: string;
@@ -31,6 +36,7 @@ type Plan = {
   base: string;
   revision: string;
   releaseId: string;
+  expires?: string;
 };
 
 export function useRunner(app?: AppDetail) {
@@ -97,6 +103,10 @@ export function RunnerRelease({
   const [submitted, record] = useState<Operation>();
   const { path, status } = runner;
   const stages = status?.stages ?? [];
+  const pending = status?.pending;
+  const pendingService = stages
+    .find((s) => s.environment === pending?.environment)
+    ?.services.find((s) => s.id === pending?.serviceId);
   const stage = stages.find((s) => s.environment === target) ?? stages[0];
   const source = stages.find((s) => s.environment === "staging") ?? stages[0];
   const production = stage !== source;
@@ -113,8 +123,10 @@ export function RunnerRelease({
       : (submitted ?? status?.operation);
   useEffect(() => {
     if (!operation || plan || busy) return;
-    if (["Failed", "Errored", "Aborted", "Expired"].includes(operation.phase)) return;
-    if (operation.phase === "Succeeded" && status?.stages.every((s) => s.ready)) return;
+    if (["Failed", "Errored", "Aborted", "Expired"].includes(operation.phase))
+      return;
+    if (operation.phase === "Succeeded" && status?.stages.every((s) => s.ready))
+      return;
     const timer = window.setTimeout(runner.refresh, 10000);
     return () => window.clearTimeout(timer);
   }, [operation, plan, busy, status, runner.refresh]);
@@ -167,6 +179,31 @@ export function RunnerRelease({
         </button>
       </div>
       {runner.error && <p role="alert">{runner.error}</p>}
+      {!plan &&
+        pending &&
+        pendingService &&
+        (!serviceId || serviceId === pending.serviceId) &&
+        submitted?.id !== pending.id && (
+          <div className="rounded-lg bg-blue-50 p-3 break-all">
+            Pending {pending.rollback ? "rollback" : "release"} ·{" "}
+            {pendingService.name} → {pending.environment} · {pending.tag}
+            <button
+              className="ml-3 text-blue-700"
+              disabled={busy}
+              onClick={() => {
+                choose(pending.environment);
+                select(pending.serviceId);
+                setTag(pending.tag);
+                setDigest(pending.digest);
+                toggle(pending.rollback);
+                review(pending);
+                fail("");
+              }}
+            >
+              Resume review
+            </button>
+          </div>
+        )}
       {operation && (
         <p role="status" className="break-all">
           {operation.phase} · {operation.id} {operation.message}
@@ -285,6 +322,11 @@ export function RunnerRelease({
             {plan.tag}@{plan.digest}
           </p>
           <p>Release {plan.releaseId}</p>
+          {plan.expires && (
+            <p>
+              Review expires at {new Date(plan.expires).toLocaleTimeString()}
+            </p>
+          )}
           <p>
             Base {plan.base} {plan.revision && <>· Revision {plan.revision}</>}
           </p>
@@ -301,6 +343,10 @@ export function RunnerRelease({
           className={button}
           disabled={
             busy ||
+            (!!plan &&
+              (plan.serviceId !== service.id ||
+                plan.environment !== stage?.environment ||
+                (!!plan.expires && Date.parse(plan.expires) <= Date.now()))) ||
             !imageTag ||
             !/^sha256:[0-9a-f]{64}$/.test(hash ?? "") ||
             (production && !source?.ready)
@@ -314,9 +360,12 @@ export function RunnerRelease({
         <button
           disabled={busy}
           className="ml-3"
-          onClick={() => review(undefined)}
+          onClick={() => {
+            review(undefined);
+            runner.refresh();
+          }}
         >
-          Cancel
+          Close review
         </button>
       )}
     </section>

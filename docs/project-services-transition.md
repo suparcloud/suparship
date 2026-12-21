@@ -121,9 +121,22 @@ suparship project-release runner --auto-submit \
 
 Open Deployments in the project or service workspace. Project admins can
 review the exact image tag and digest for a single service. The server keeps
-the most recent review per project in memory for ten minutes. Reopen the
-review after a restart or if approval reaches a different server replica.
-An organization admin approves the reviewed ID. Approval expires after
+the most recent review per project for ten minutes in the shared
+`suparship-release-approvals` ConfigMap. Choose **Resume review** after
+reloading or switching replicas. Closing the review leaves it pending.
+A new review supersedes the previous one. Expired entries are ignored
+and overwritten on the next review.
+
+Browser login sessions still live in each server process. Use session
+affinity for browser traffic across replicas and sign in again after a
+restart. A fresh authenticated session can resume the same review.
+
+An organization admin approves the reviewed ID. The server revalidates
+the release and claims the review using the ConfigMap resource version.
+If the server stops during approval, wait up to one minute for the claim
+to expire before refreshing. The runner ignores `.pending` keys. A single
+update replaces the pending review with an executable approval, so the
+same review cannot be approved again. The approval expires after
 15 minutes. ConfigMap projection and discovery can take more than a minute.
 
 The runner discovers the exact Git commit and creates a single Promotion

@@ -326,13 +326,16 @@ test("runner deployment approves the reviewed service and hides Classic release 
   const digest="sha256:"+"1".repeat(64);
   const service={id:apiID,name:"api",image:"registry/api",tag:"one",digest};
   const stages=["staging","prod"].map(environment=>({environment,stage:"release-"+environment,ready:true,clusters:["east","west"],services:[service]}));
+  let pending;
   await page.route("**/shipnotes/runner", route=>{
-    if(route.request().method()==="GET") return route.fulfill({json:{enrolled:true,stages}});
+    if(route.request().method()==="GET") return route.fulfill({json:{enrolled:true,stages,pending}});
     const payload=route.request().postDataJSON();
     payloads.push(payload);
-    return route.fulfill({json:{...payload,id:"reviewed-operation",releaseId:"reviewed-release"}});
+    pending={...payload,id:"reviewed-operation",releaseId:"reviewed-release"};
+    return route.fulfill({json:pending});
   });
   await page.route("**/shipnotes/runner/approve",route=>{
+    pending=undefined;
     payloads.push(route.request().postDataJSON());
     return route.fulfill({json:{id:"reviewed-operation",phase:"Submitted"}});
   });
@@ -340,6 +343,10 @@ test("runner deployment approves the reviewed service and hides Classic release 
   await page.getByLabel("Image tag").fill("two");
   await page.getByLabel("Image digest").fill(digest);
   await page.getByRole("button",{name:"Review release"}).click();
+  await expect(page.getByText("Release reviewed-release")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button",{name:"Resume review"}).click();
+  await expect(page.getByLabel("Image tag")).toHaveValue("two");
   await expect(page.getByText("Release reviewed-release")).toBeVisible();
   await page.getByRole("button",{name:"Approve release"}).click();
   await expect(page.getByText(/Submitted · reviewed-operation/)).toBeVisible();

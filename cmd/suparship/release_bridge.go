@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/suparcloud/suparship/internal/gitops"
@@ -34,11 +33,11 @@ type runnerInput struct {
 }
 type runnerReview struct {
 	runnerInput
-	ID        string `json:"id"`
-	Base      string `json:"base"`
-	Revision  string `json:"revision"`
-	ReleaseID string `json:"releaseId"`
-	expires   time.Time
+	ID        string    `json:"id"`
+	Base      string    `json:"base"`
+	Revision  string    `json:"revision"`
+	ReleaseID string    `json:"releaseId"`
+	Expires   time.Time `json:"expires"`
 }
 type runnerStage struct {
 	retryable                        bool
@@ -58,8 +57,6 @@ type releaseBridge struct {
 	client          dynamic.Interface
 	repo, namespace string
 	projects        []string
-	mu              sync.Mutex
-	reviews         map[string]runnerReview
 }
 type runnerInventory struct {
 	Generation string
@@ -70,7 +67,7 @@ type runnerInventory struct {
 }
 
 func newReleaseBridge(client dynamic.Interface) http.HandlerFunc {
-	b := &releaseBridge{client: client, repo: os.Getenv("SUPARSHIP_RELEASE_REPOSITORY"), namespace: os.Getenv("SUPARSHIP_RELEASE_NAMESPACE"), projects: strings.Split(os.Getenv("SUPARSHIP_RELEASE_PROJECTS"), ","), reviews: map[string]runnerReview{}}
+	b := &releaseBridge{client: client, repo: os.Getenv("SUPARSHIP_RELEASE_REPOSITORY"), namespace: os.Getenv("SUPARSHIP_RELEASE_NAMESPACE"), projects: strings.Split(os.Getenv("SUPARSHIP_RELEASE_PROJECTS"), ",")}
 	if b.namespace == "" {
 		b.namespace = "suparship-system"
 	}
@@ -172,9 +169,16 @@ func (b *releaseBridge) enrolled(ctx context.Context, r *http.Request, p string,
 	sort.SliceStable(stages, func(i, j int) bool { return stages[i].source == "" && stages[j].source != "" })
 	if r.Method == "GET" {
 		result := map[string]any{"enrolled": true, "stages": stages}
-		cm, e := b.cm().Get(ctx, "suparship-release-approvals", metav1.GetOptions{})
+		cm, e := b.cm().Get(ctx, approvalConfig, metav1.GetOptions{})
 		if e != nil {
 			return nil, e
+		}
+		pending, err := readReview(cm, p)
+		if err != nil {
+			return nil, err
+		}
+		if pending.active(time.Now()) && !pending.busy(time.Now()) {
+			result["pending"] = pending.Plan
 		}
 		raw, _, _ := u.NestedString(cm.Object, "data", "workspace-"+p+".json")
 		if raw != "" {
@@ -190,21 +194,28 @@ func (b *releaseBridge) enrolled(ctx context.Context, r *http.Request, p string,
 		}
 		return result, nil
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	approve := strings.HasSuffix(r.URL.Path, "/approve")
-	review := b.reviews[p]
+	var review runnerReview
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8192))
 	dec.DisallowUnknownFields()
 	if approve {
 		var input struct {
 			ID string `json:"id"`
 		}
-		if dec.Decode(&input) != nil || input.ID == "" || input.ID != review.ID || !time.Now().Before(review.expires) {
+		cm, e := b.cm().Get(ctx, approvalConfig, metav1.GetOptions{})
+		if e != nil {
+			return nil, e
+		}
+		pending, e := readReview(cm, p)
+		if e != nil {
+			return nil, e
+		}
+		review = pending.Plan
+		if dec.Decode(&input) != nil || input.ID == "" || input.ID != review.ID || !pending.active(time.Now()) {
 			return nil, runnerRejection("Review expired or superseded. Review this release again.")
 		}
 	} else {
-		review = runnerReview{ID: fmt.Sprintf("web-%x", randomReleaseBytes()), expires: time.Now().Add(10 * time.Minute)}
+		review = runnerReview{ID: fmt.Sprintf("web-%x", randomReleaseBytes()), Expires: time.Now().UTC().Add(10 * time.Minute)}
 		if dec.Decode(&review.runnerInput) != nil || review.ServiceID == "" || review.Tag == "" {
 			return nil, runnerRejection("Select a service, image tag and digest.")
 		}
@@ -454,13 +465,15 @@ func (b *releaseBridge) plan(ctx context.Context, git runnerGit, s *runnerStage,
 		if upstream != nil {
 			v.Revision = upstream.releaseCommit
 		}
-		b.reviews[o.Project] = v
+		if err = b.saveReview(ctx, s, v); err != nil {
+			return nil, err
+		}
 		return v, nil
 	}
 	if q.ID != v.ReleaseID || upstream != nil && v.Revision != upstream.releaseCommit {
 		return nil, runnerRejection("Release changed. Review again.")
 	}
-	cm, err := b.cm().Get(ctx, "suparship-release-approvals", metav1.GetOptions{})
+	cm, err := b.cm().Get(ctx, approvalConfig, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +494,10 @@ func (b *releaseBridge) plan(ctx context.Context, git runnerGit, s *runnerStage,
 			return nil, runnerRejection("Another release is still in progress.")
 		}
 	}
+	claim, err := b.claimReview(ctx, cm, s, v)
+	if err != nil {
+		return nil, err
+	}
 	a := releaseops.Approval{AutoSubmit: true, Rollback: v.Rollback, Request: q, Stage: o.Stage, Generation: o.Generation, Environment: o.Environment, Destination: o.Destination, Warehouse: s.warehouse, SourceStage: s.source, ValidationOnly: s.source == "", Expires: time.Now().UTC().Add(15 * time.Minute)}
 	if upstream != nil {
 		a.Request.Revision = upstream.releaseCommit
@@ -497,12 +514,8 @@ func (b *releaseBridge) plan(ctx context.Context, git runnerGit, s *runnerStage,
 	if err != nil {
 		return nil, err
 	}
-	if err = u.SetNestedField(cm.Object, string(encoded), "data", key); err != nil {
+	if err = b.publishApproval(ctx, o.Project, claim, string(encoded)); err != nil {
 		return nil, err
 	}
-	if _, err = b.cm().Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
-		return nil, err
-	}
-	delete(b.reviews, o.Project)
 	return map[string]string{"id": v.ID, "phase": "Pending", "message": "Waiting for release runner"}, nil
 }
