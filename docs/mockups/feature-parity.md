@@ -66,3 +66,12 @@ Open [Manage templates](projects-services.html#-1/-1/Manage/0). Choose **New tem
 4. Open History, compare a revision to the draft and restore it as a draft. Review and publish again to create a new revision. Existing Services retain their previous configurations. This demo does not execute upgrades.
 
 Helm versions identify chart releases. Template revision numbers increase independently. Drafts, simulated source updates and revision history live only in the current tab until refresh.
+
+## Secrets backend configuration
+
+[Secrets backend](projects-services.html#-1/-1/Backend/0) starts with a legacy Kubernetes Secrets installation. Select Vault or 1Password to leave the deprecated backend. Settings for both external providers survive switching within the same demo session. The ExternalSecret refresh interval is shared and defaults to 1m.
+
+- **HashiCorp Vault** — Choose the example address, save the KV v2 connection, then use the sample write token and select **Save & test**. Inspect each cluster’s scoped token command and the generated policy examples. Use a sample read token to seal or rotate it.
+- **1Password** — Follow the setup guide, save the sample Service Account token, list vaults, choose a global vault and save the Connect endpoint. Register a vault per environment. Seal each cluster token, then change a binding to see the rotation warning.
+
+All status, validation and sealing results are simulations. Use **Use sample** instead of entering real credentials. Token inputs are cleared on submission. No external calls, migration or GitOps writes occur. Reload resets the demo.
