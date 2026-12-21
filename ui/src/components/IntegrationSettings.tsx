@@ -1,3 +1,4 @@
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { Link } from "react-router-dom";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -53,7 +54,7 @@ export function OrgIntegrationSettings() {
   }
   return <form onSubmit={save} className="settings-integration space-y-6 rounded-lg border border-gray-200 bg-white p-6">
     <div><h2 className="text-sm font-semibold text-gray-900">Deployment notifications</h2>
-      <p className="mt-1 text-sm text-gray-500">Configure organization defaults. Each app can override the alert delay, Slack channel, and GitHub repository.</p></div>
+      <p className="mt-1 text-sm text-gray-500">Configure organization defaults. <WorkspaceCopy workspace="Each project can override" classic="Each app can override" /> the alert delay, Slack channel, and GitHub repository.</p></div>
     <p className="text-xs text-gray-500">Slack and GitHub credentials use the <Link to="/settings/org?tab=secrets" className="text-blue-600 underline">organization secrets backend</Link>, separate from application secrets.</p>
     <IntegrationDeliveryStatus />
     <fieldset disabled={busy} className="space-y-4">
@@ -102,7 +103,7 @@ export function AppIntegrationSettings({ data, project, onSaved }: { data: AppDe
     <label className="block text-sm">Slack channel override<input className={inputClass} value={channel} onChange={e => setChannel(e.target.value)} placeholder="Inherit organization channel" disabled={busy} /></label>
     <label className="block text-sm">Deployment alert delay override (minutes)<input type="number" min="1" max="1440" step="1" className={inputClass} value={alertDelay} onChange={e => setAlertDelay(e.target.value)} placeholder="Inherit organization delay" disabled={busy} /></label>
     <p className="text-xs text-gray-500">Leave blank to inherit the organization delay (10 minutes unless changed). Explicit failed promotions alert immediately.</p>
-    <label className="block text-sm">App GitHub repository<input className={inputClass} value={repository} onChange={e => setRepository(e.target.value)} placeholder="owner/repository" disabled={busy} /></label>
+    <label className="block text-sm"><WorkspaceCopy workspace="Project GitHub repository" classic="App GitHub repository" /><input className={inputClass} value={repository} onChange={e => setRepository(e.target.value)} placeholder="owner/repository" disabled={busy} /></label>
     {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
     <button className={buttonClass} disabled={busy}>{busy ? "Working…" : "Save notifications"}</button>
     <IntegrationTest key={`slack:${project}:${data.name}:${channel}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="slack" disabled={busy || dirty} onBusy={setBusy} />

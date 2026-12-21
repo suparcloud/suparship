@@ -1,3 +1,4 @@
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { useSettingsFilter } from "../components/SettingsFilter";
 import {Link} from "react-router-dom";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -917,7 +918,7 @@ export function ClusterSettings() {
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Clusters</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Workload clusters that suparship deploys apps to via ArgoCD.
+            <WorkspaceCopy workspace="Clusters where ArgoCD deploys your services." classic="Workload clusters that suparship deploys apps to via ArgoCD." />
           </p>
         </div>
         <div className="flex gap-3">

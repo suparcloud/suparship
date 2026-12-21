@@ -1,3 +1,4 @@
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
@@ -51,7 +52,7 @@ export function OrgChangeReviewSettings() {
         ...(window.location.protocol === "https:" ? { publicURL: window.location.origin } : {}),
       });
       setSettings({ ...result, savedAPI: !!result.argoAPI });
-      if (result.configured && !result.connectionError) setMessage("Existing connections verified. Enable reviews in each app’s settings.");
+      if (result.configured && !result.connectionError) setMessage("Existing connections verified. Enable reviews in the delivery settings for each deployment.");
     } catch (err) { setError(err instanceof Error ? err.message : "Could not verify review connections"); }
     finally { setBusy(false); }
   }
@@ -101,7 +102,7 @@ export function AppChangeReviewSettings({ data, project, currentEnvironment }: {
   const [environment, setEnvironment] = useState(currentEnvironment && environments.some(env => env.envName === currentEnvironment) ? currentEnvironment : environments[0]?.envName ?? "");
   return <section className={panelClass} id="change-review-settings">
     <h3 className="font-semibold text-gray-900">Change reviews</h3>
-    <p className="text-sm text-gray-600">Choose the component and values path for each environment. Combined requests can include sibling components used by the same ArgoCD application. Direct save stays available.</p>
+    <p className="text-sm text-gray-600"><WorkspaceCopy workspace="Choose a service and values path for each environment. Combined requests can include other services in the same ArgoCD application." classic="Choose the component and values path for each environment. Combined requests can include sibling components used by the same ArgoCD application." /> Direct save stays available.</p>
     <label className="block text-sm">Review environment<select className={inputClass} value={environment} onChange={e => setEnvironment(e.target.value)}>{environments.map(env => <option key={env.envName}>{env.envName}</option>)}</select></label>
     {environment ? <ScopeForm key={`${project}/${data.name}/${environment}`} data={data} project={project} environment={environment} /> : <p className="text-sm text-gray-600">Add a stable app environment before enabling reviews.</p>}
   </section>;
@@ -135,7 +136,7 @@ function ScopeForm({ data, project, environment }: { data: AppDetail; project: s
       <fieldset disabled={busy || !settings.organizationConfigured || settings.canEdit === false} className="space-y-4">
         <label className="flex gap-2 text-sm"><input type="checkbox" checked={settings.enabled} onChange={e => setSettings({ ...settings, enabled: e.target.checked })} />Enable peer reviews for {environment}</label>
         {settings.enabled && <>
-          {data.components.length > 0 && <label className="block text-sm">Review component<select required className={inputClass} value={settings.scope.component ?? ""} onChange={e => setSettings({ ...settings, scope: { ...settings.scope, component: e.target.value } })}><option value="">Select a component</option>{data.components.map(component => <option key={component.name}>{component.name}</option>)}</select></label>}
+          {data.components.length > 0 && <label className="block text-sm"><WorkspaceCopy workspace="Review service" classic="Review component" /><select required className={inputClass} value={settings.scope.component ?? ""} onChange={e => setSettings({ ...settings, scope: { ...settings.scope, component: e.target.value } })}><option value="">Select a component</option>{data.components.map(component => <option key={component.name}>{component.name}</option>)}</select></label>}
           <label className="block text-sm">GitOps values path<input required className={inputClass} value={settings.scope.valuesPath} placeholder={`gitops-output/envs/${environment}/${project}/${data.name}/${settings.scope.component ? `components/${settings.scope.component}/` : ""}values.yaml`} onChange={e => setSettings({ ...settings, scope: { ...settings.scope, valuesPath: e.target.value } })} /></label>
           <label className="block text-sm">ArgoCD application name<input required className={inputClass} value={settings.scope.argoApplication} onChange={e => setSettings({ ...settings, scope: { ...settings.scope, argoApplication: e.target.value } })} /></label>
           <label className="block text-sm">ArgoCD source position<input type="number" min="0" step="1" className={inputClass} value={settings.scope.sourcePosition ?? 0} onChange={e => setSettings({ ...settings, scope: { ...settings.scope, sourcePosition: Number(e.target.value) } })} /></label>

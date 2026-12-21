@@ -1,3 +1,5 @@
+import {WorkspaceProfile} from "../components/WorkspaceProfile";
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { useSettingsFilter } from "../components/SettingsFilter";
 import { OrgChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { OrgIntegrationSettings } from "../components/IntegrationSettings";
@@ -678,14 +680,14 @@ function EnvironmentTypeEnvConfigSection({
           <EnvConfigEditor
             key={selectedEnvType}
             title={`Variables for "${selectedEnvType}" environments`}
-            description="Applied to every app running in this environment type across all projects."
+            description="Applies across all projects using this environment type."
             fetchFn={fetchFn}
             saveFn={saveFn}
           />
           <SecretEditor
             key={`secrets-${selectedEnvType}`}
             title={`Shared secrets for "${selectedEnvType}"`}
-            description="Shared secrets applied to every app in this environment (env scope). App-level env secrets override these."
+            description="Shared environment secrets can be overridden for individual deployments."
             fetchFn={() => listSharedEnvSecretKeys(selectedEnvType)}
             upsertFn={(entries) => upsertSharedEnvSecrets(selectedEnvType, entries)}
             deleteFn={(key) => deleteSharedEnvSecretKey(selectedEnvType, key)}
@@ -782,7 +784,7 @@ function NamespaceNamingSection() {
               <p className="text-xs text-gray-400">
                 Tokens: <code className="font-mono">{"{org}"}</code>,{" "}
                 <code className="font-mono">{"{project}"}</code>,{" "}
-                <code className="font-mono">{"{env}"}</code>. Used when an app
+                <code className="font-mono">{"{env}"}</code>. <WorkspaceCopy workspace="Used when a project" classic="Used when an app" />
                 has{" "}
                 <code className="font-mono">namespaceScope: project</code>.
               </p>
@@ -825,10 +827,10 @@ function NamespaceNamingSection() {
               )}
             </div>
 
-            {/* App namespace pattern */}
+            {/* Namespace pattern */}
             <div className="space-y-2">
               <label className="block text-xs font-medium text-gray-700">
-                App namespace pattern
+                <WorkspaceCopy workspace="Project namespace pattern" classic="App namespace pattern" />
               </label>
               <p className="text-xs text-gray-400">
                 Tokens: <code className="font-mono">{"{org}"}</code>,{" "}
@@ -887,7 +889,7 @@ function NamespaceNamingSection() {
                 <code className="font-mono">{"{env}"}</code>,{" "}
                 <code className="font-mono">{"{cluster}"}</code>. Must include{" "}
                 <code className="font-mono">{"{app}"}</code> and{" "}
-                <code className="font-mono">{"{cluster}"}</code> so each app's
+                <code className="font-mono">{"{cluster}"}</code> <WorkspaceCopy workspace="so each project's" classic="so each app's" />
                 per-cluster Application stays uniquely named.
               </p>
               <div className="flex flex-wrap gap-1.5 mb-1">
@@ -1066,13 +1068,13 @@ const ROUTING_TIERS: Array<{
     name: "internal",
     title: "Internal tier",
     description:
-      "For components reachable only from inside the cluster network (e.g. internal nginx, private CA). Components opt in by setting exposeMode: internal.",
+      "For workloads reachable only from inside the cluster network (e.g. internal nginx, private CA). Set exposeMode: internal.",
   },
   {
     name: "external",
     title: "External tier",
     description:
-      "For components reachable from the public internet. Typically points at the public ingress class and a public-facing cert-manager ClusterIssuer like letsencrypt-prod.",
+      "For workloads reachable from the public internet. Typically points at the public ingress class and a public-facing cert-manager ClusterIssuer like letsencrypt-prod.",
   },
 ];
 
@@ -1123,7 +1125,7 @@ function RoutingProfilesSection() {
         <h2 className="text-sm font-medium text-gray-900">Ingress &amp; TLS routing profiles</h2>
         <p className="mt-0.5 text-xs text-gray-500">
           Two named tiers (<code className="font-mono">internal</code>,{" "}
-          <code className="font-mono">external</code>) map components to an
+          <code className="font-mono">external</code>) <WorkspaceCopy workspace="map services to an" classic="map components to an" />
           IngressClass and an optional cert-manager ClusterIssuer. Per-environment
           overrides live on the env record.
         </p>
@@ -1535,7 +1537,7 @@ function SecretsBackendSection() {
       <div className="border-b border-gray-100 px-6 py-4">
         <h2 className="text-sm font-medium text-gray-900">Secrets Backend</h2>
         <p className="mt-0.5 text-xs text-gray-500">
-          Configure how app secrets are stored and delivered to clusters.
+          <WorkspaceCopy workspace="Configure how project secrets are stored and delivered to clusters." classic="Configure how app secrets are stored and delivered to clusters." />
         </p>
       </div>
 
@@ -1586,7 +1588,7 @@ function SecretsBackendSection() {
               </label>
               <p className="text-xs text-gray-500">
                 How often External Secrets Operator re-pulls secret values into
-                app namespaces (<code className="font-mono">spec.refreshInterval</code>
+                <WorkspaceCopy workspace="project namespaces (" classic="app namespaces (" /><code className="font-mono">spec.refreshInterval</code>
                 on every generated ExternalSecret). Go duration, e.g.{" "}
                 <code className="font-mono">1m</code>,{" "}
                 <code className="font-mono">30s</code>,{" "}
@@ -1672,9 +1674,9 @@ function SecretsBackendSection() {
                         <strong>items inside the env vault</strong> (e.g.{" "}
                         <code>myapp-cluster-eu-1</code>), so clusters need no
                         vault of their own. Each scope holds both org-admin (
-                        <strong>shared</strong>) and per-app secrets; precedence
+                        <strong>shared</strong>) <WorkspaceCopy workspace="and per-project secrets" classic="and per-app secrets" />; precedence
                         is <code>cluster &gt; env &gt; global</code> and{" "}
-                        <code>app &gt; shared</code>. Each cluster runs{" "}
+                        <code><WorkspaceCopy workspace="project" classic="app" /> &gt; shared</code>. Each cluster runs{" "}
                         <strong>one ClusterSecretStore</strong> (
                         <code>suparship-store</code>) listing every vault it
                         reads, authenticated by{" "}
@@ -2688,9 +2690,10 @@ function isOrgTab(v: string | null): v is OrgTab {
   return ORG_TABS.some((t) => t.id === v);
 }
 
-// GeneralTab — the read-only org identity card. Owns its own fetch so the
+// GeneralTab — the organization identity card. Owns its own fetch so the
 // page shell never blocks on it.
 function GeneralTab() {
+  const preview = useOutletContext<boolean>();
   const [org, setOrg] = useState<OrgInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -2720,6 +2723,7 @@ function GeneralTab() {
       </div>
     );
   }
+  if (preview) return <WorkspaceProfile org={org} onSaved={setOrg} />;
   return (
     <div className="settings-identity rounded-lg border border-gray-200 bg-white">
       <div className="border-b border-gray-100 px-6 py-4">
@@ -2892,13 +2896,13 @@ export function OrgSettings() {
           <>
             <EnvConfigEditor
               title="Org-wide variables"
-              description="Applied to every app in the org. Lower hierarchy levels override these."
+              description="Organization defaults can be overridden at more specific scopes."
               fetchFn={getOrgEnvConfig}
               saveFn={updateOrgEnvConfig}
             />
             <SecretEditor
               title="Shared global secrets"
-              description="Shared secrets applied to every app in every environment (global scope). App-level global secrets override these."
+              description="Shared across all environments. More specific secret definitions take precedence."
               fetchFn={listSharedGlobalSecretKeys}
               upsertFn={upsertSharedGlobalSecrets}
               deleteFn={deleteSharedGlobalSecretKey}

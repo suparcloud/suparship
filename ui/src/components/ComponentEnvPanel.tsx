@@ -1,3 +1,4 @@
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -237,7 +238,7 @@ export function ComponentEnvPanel({
             <> — select an environment at the top of the page first.</>
           )}{" "}
           A name matching an inherited key <strong>overrides</strong> it
-          (variables, not secrets — secret values are added at app/env scope;
+          (variables, not secrets — secret values are added at <WorkspaceCopy workspace="project or environment scope" classic="app/env scope" />;
           map inherited secrets below).
         </p>
         <div className="mt-2 space-y-1.5">
@@ -288,7 +289,7 @@ export function ComponentEnvPanel({
             className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-gray-600 hover:bg-gray-50"
           >
             <span className={`transition-transform ${inheritedOpen ? "rotate-90" : ""}`}>▸</span>
-            Inherited from the app
+<WorkspaceCopy workspace="Inherited from the project" classic="Inherited from the app" />
             <span className="font-normal text-gray-400">
               ({nVars} variable{nVars === 1 ? "" : "s"}, {nSecrets} secret
               {nSecrets === 1 ? "" : "s"}
@@ -300,20 +301,20 @@ export function ComponentEnvPanel({
             <div className="border-t border-gray-100 px-3 py-2">
               {curated && (
                 <div className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  Excluding or renaming keys switches this component to an{" "}
-                  <strong>explicit list</strong> — new app variables stop
+                  <WorkspaceCopy workspace="Excluding or renaming keys switches this service to an" classic="Excluding or renaming keys switches this component to an" />{" "}
+                  <strong>explicit list</strong> — <WorkspaceCopy workspace="new project variables stop" classic="new app variables stop" />
                   flowing in automatically until everything is included again.
                 </div>
               )}
               <p className="mb-2 text-xs text-gray-500">
-                Uncheck a key to hide it from this component; rename to expose
+                <WorkspaceCopy workspace="Uncheck a key to hide it from this service" classic="Uncheck a key to hide it from this component" />; rename to expose
                 it under a different variable name.
               </p>
               {loadingKeys ? (
                 <p className="text-xs text-gray-400">Loading keys…</p>
               ) : rows.length === 0 ? (
                 <p className="text-xs italic text-gray-400">
-                  The app defines no variables or secrets yet.
+                  <WorkspaceCopy workspace="The project defines no variables or secrets yet." classic="The app defines no variables or secrets yet." />
                 </p>
               ) : (
                 <ul className="divide-y divide-gray-50 rounded-lg border border-gray-100">
@@ -379,7 +380,7 @@ export function ComponentEnvPanel({
               )}
               {staleMappings.length > 0 && (
                 <p className="mt-2 text-xs text-amber-700">
-                  {staleMappings.length} stored mapping(s) reference keys the app
+                  {staleMappings.length} stored mapping(s) reference keys the <WorkspaceCopy classic="app" workspace="project" />
                   no longer defines (
                   {staleMappings.map((m) => m.fromConfig || m.fromSecret).join(", ")}
                   ) — kept as-is; remove them by re-including everything.

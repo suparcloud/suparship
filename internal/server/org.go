@@ -1,8 +1,13 @@
 package server
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"sort"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
@@ -16,6 +21,7 @@ import (
 
 // OrgResponse is the JSON body for GET /api/v1/org.
 type OrgResponse struct {
+	BaseDomain  string `json:"baseDomain,omitempty"`
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	CreatedAt   string `json:"createdAt,omitempty"`
@@ -81,6 +87,7 @@ func (rh *rbacHandler) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, OrgResponse{
 		Name:        org.Name,
+		BaseDomain:  org.BaseDomain,
 		DisplayName: org.DisplayName,
 		CreatedAt:   org.CreatedAt,
 	})
@@ -234,6 +241,7 @@ func (rh *rbacHandler) handleGetProjectRBAC(w http.ResponseWriter, r *http.Reque
 		dtos[i] = RoleBindingDTO{
 			Project: string(rb.Project),
 			Team:    rb.Team,
+			Group:   rb.Group,
 			Role:    string(rb.Role),
 		}
 	}
@@ -274,4 +282,42 @@ func bindingsForProject(bindings []rbac.RoleBinding, project string) []rbac.Role
 		}
 	}
 	return result
+}
+
+func (rh *rbacHandler) updateProfile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		BaseDomain  *string `json:"baseDomain"`
+		DisplayName string  `json:"displayName"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(body.DisplayName) == "" || len([]rune(body.DisplayName)) > 100 || strings.ContainsAny(body.DisplayName, "\r\n") {
+		writeJSON(w, 400, errorResponse{Error: "Enter a display name of 1–100 characters."})
+		return
+	}
+	if body.BaseDomain != nil {
+		*body.BaseDomain = strings.ToLower(strings.TrimSpace(*body.BaseDomain))
+		if *body.BaseDomain != "" {
+			for _, label := range strings.Split(*body.BaseDomain, ".") {
+				if len(*body.BaseDomain) > 253 || len(validation.IsDNS1123Label(label)) > 0 {
+					writeJSON(w, 400, errorResponse{Error: "Enter a valid base domain."})
+					return
+				}
+			}
+		}
+	}
+	var result OrgResponse
+	err := rbac.MutateOrg(r.Context(), rh.orgStore, func(org *rbac.Org) error {
+		org.DisplayName = strings.TrimSpace(body.DisplayName)
+		if body.BaseDomain != nil {
+			org.BaseDomain = *body.BaseDomain
+		}
+		result = OrgResponse{BaseDomain: org.BaseDomain, Name: org.Name, DisplayName: org.DisplayName, CreatedAt: org.CreatedAt}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, 500, errorResponse{Error: "Unable to save organization profile"})
+		return
+	}
+	writeJSON(w, 200, result)
 }

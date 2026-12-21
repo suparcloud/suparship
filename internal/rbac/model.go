@@ -196,6 +196,7 @@ func (e OrgEnvironment) EffectiveProjectNamespacePattern() string {
 
 // Org represents a single organization.
 type Org struct {
+	BaseDomain   string          `yaml:"baseDomain,omitempty"` // Default for newly created environments.
 	Integrations OrgIntegrations `yaml:"integrations,omitempty"`
 	Name         string          `yaml:"name"`
 	DisplayName  string          `yaml:"displayName"`

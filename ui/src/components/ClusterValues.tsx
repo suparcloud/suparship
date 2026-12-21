@@ -80,7 +80,7 @@ export function ClusterValues({
     }
   }
   return (
-    <ComponentDrawer
+    <ComponentDrawer service
       open
       title={environment + " · " + cluster}
       context={

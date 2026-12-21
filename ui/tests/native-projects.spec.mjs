@@ -211,7 +211,13 @@ test("service workspace isolates cluster runtime and opens management in place",
   await expect(east).not.toContainText("worker:two");
   await expect(main.locator("article").filter({hasText:"west"})).toContainText("No replica data");
   await main.getByRole("link",{name:"Configure Service"}).click();
-  await page.getByRole("dialog").getByRole("button",{name:"Compare environments"}).click();
+  const configuration=page.getByRole("dialog");
+  await expect(configuration.getByText("Service configuration",{exact:true})).toBeVisible();
+  await expect(configuration.getByText("Component settings",{exact:true})).toHaveCount(0);
+  await configuration.getByRole("combobox",{name:"Cluster",exact:true}).selectOption("east");
+  await expect(page.getByLabel("Cluster values.yaml")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await configuration.getByRole("button",{name:"Compare environments"}).click();
   await expect(page.getByRole("dialog",{name:"Compare environments"})).toBeVisible();
   await page.keyboard.press("Escape");
   await main.getByRole("button",{name:"Manage deployment"}).click();
@@ -281,7 +287,7 @@ test("workspace template handoff opens an unpublished draft inside the project",
   await expect(main.getByLabel("Target project")).toHaveValue(projectID);
   await main.getByLabel("Service name").fill("queue");
   await main.getByRole("link",{name:"Configure Service"}).click();
-  await expect(page.getByRole("dialog",{name:"Manage components"})).toBeVisible();
+  await expect(page.getByRole("dialog",{name:"Add service"})).toBeVisible();
   await expect(page.locator('input[value="queue"]').first()).toBeVisible();
   expect(new URL(page.url()).pathname).toBe(path);
   expect(writes).toEqual([]);
@@ -354,4 +360,85 @@ test("runner deployment approves the reviewed service and hides Classic release 
   await page.getByLabel("Release environment").selectOption("prod");
   await expect(page.getByLabel("Image tag")).toHaveCount(0);
   await expect(page.getByText(/Verified in staging/)).toBeVisible();
+});
+
+test("workspace preview links resolve the source pair and Classic keeps app routes",async({page})=>{
+  const {writes}=await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  await page.route("**/preview-groups",route=>route.fulfill({json:{previews:[
+    {project:"demo",name:"pr-42",health:"healthy",apps:[
+      {appName:"shipnotes",status:{phase:"healthy"}},
+      {appName:"unmapped",status:{phase:"healthy"}}
+    ]}
+  ]}}));
+  await page.goto("http://127.0.0.1:5188/previews");
+  const main=page.locator("main");
+  await expect(main.getByRole("link",{name:"shipnotes"})).toHaveAttribute("href","/projects/"+projectID+"?tab=previews");
+  await expect(main.locator('a[href*="/apps/"]')).toHaveCount(0);
+  await expect(main.getByText("unmapped")).toBeVisible();
+  await page.getByRole("button",{name:"Classic UI"}).click();
+  await expect(main.getByRole("link",{name:"shipnotes"})).toHaveAttribute("href","/projects/demo/apps/shipnotes");
+  expect(writes).toEqual([]);
+});
+
+test("workspace manages services without rendering Classic component inventory",async({page})=>{
+  const {writes}=await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=add");
+  const drawer=page.getByRole("dialog",{name:"Manage services"});
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole("button",{name:"Publish services"})).toBeVisible();
+  await expect(page.locator(".component-table-row")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Resume service draft"}).click();
+  await expect(drawer).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("project previews isolate creation from release actions", async ({page}) => {
+  const {writes} = await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview", "on"));
+  await page.goto("http://127.0.0.1:5188/projects/" + projectID + "?tab=previews");
+  const main = page.locator("main");
+  await expect(main.getByRole("heading", {name:"Preview environments"})).toBeVisible();
+  await expect(main.getByRole("button", {name:/Sync to Git|Promote|Suspend/})).toHaveCount(0);
+  await main.getByRole("button", {name:"Create preview", exact:true}).click();
+  await expect(main.getByRole("heading", {name:"Create preview environment"})).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("service metrics distinguish missing usage from measured zero", async ({page}) => {
+  const {writes} = await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview","on"));
+  await page.route("**/apps/shipnotes/resources?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("component")).toBe("api");
+    expect(params.get("environment")).toBe("staging");
+    const requests = {cpuMilli:100,memoryBytes:134217728};
+    return route.fulfill({json:[
+      {cluster:"east",pods:2,requests,usage:{cpuMilli:0,memoryBytes:1048576}},
+      {cluster:"west",pods:2,requests},
+    ]});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=metrics");
+  const charts=page.getByRole("region",{name:"Resource charts"});
+  await expect(charts.getByText("0 mCPU",{exact:true})).toBeVisible();
+  await expect(charts.getByText("128 MiB",{exact:true})).toHaveCount(2);
+  await expect(charts.getByText("Unavailable",{exact:true})).toHaveCount(2);
+  expect(writes).toEqual([]);
+});
+
+test("project settings disclose source access and isolate release controls", async ({page}) => {
+  const {writes} = await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview","on"));
+  await page.route("**/projects/demo/rbac", route => route.fulfill({json:{
+    project:"demo",roleBindings:[{group:"operations",role:"viewer",project:"demo"}],
+  }}));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=settings");
+  const main=page.locator("main");
+  await main.locator("summary").filter({hasText:"Access"}).first().click();
+  await expect(main.getByText("operations",{exact:true})).toBeVisible();
+  await main.getByText("Deployments",{exact:true}).first().click();
+  await expect(main.getByRole("table",{name:"Service releases"})).toBeVisible();
+  expect(writes).toEqual([]);
 });

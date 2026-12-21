@@ -1,3 +1,5 @@
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
+import { ServiceScope, type ServiceScopeOptions } from "../components/ServiceScope";
 import { ReleaseTargets } from "../components/ReleaseTargets";
 import { useAssistantEnvironment } from "../components/Assistant";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
@@ -1357,6 +1359,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
       </>}
       {/* App header */}
       <div className="app-details-heading flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        {release?.previewsOnly && <h2>Preview environments</h2>}
         {!release && <div className="min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="truncate text-2xl font-semibold text-gray-900">
@@ -1431,6 +1434,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
 
         {/* Quick actions */}
         <div className="flex flex-shrink-0 flex-wrap gap-2">
+          {!release?.previewsOnly && <>
           {release && upgradeRows.length > 0 && (
             <button className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium" onClick={() => setShowUpgradeDialog(true)}>Manage template versions</button>
           )}
@@ -1442,10 +1446,11 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
             >
               {icons.externalLink}
-              Open app
+              {release ? "Open endpoint" : "Open app"}
             </a>
           )}
           <ArgoLink />
+          </>}
           {/* No Logs button here — the Logs tab is the one way to logs. */}
           <button
             onClick={() => {
@@ -1454,16 +1459,17 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
               setPreviewError(null);
             }}
             disabled={data?.previewsEnabled === false}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className={release?.previewsOnly ? "pw-btn pw-main disabled:opacity-50" : "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"}
             title={
               data?.previewsEnabled === false
-                ? "Previews are disabled for this app (enable them in the values/settings tab)"
+                ? release ? "Enable previews in project settings" : "Previews are disabled for this app (enable them in the values/settings tab)"
                 : "Create preview environment"
             }
           >
             {icons.branch}
-            Preview
+            {release?.previewsOnly ? "Create preview" : "Preview"}
           </button>
+          {!release?.previewsOnly && <>
           <button
             onClick={async () => {
               if (!project || !appName || syncState === "syncing") return;
@@ -1558,6 +1564,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
               </button>
             );
           })()}
+          </>}
           {/* Rename/Delete live in Settings → General's danger zone — the
               header keeps only operational actions. */}
         </div>
@@ -1593,7 +1600,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
         </div>
       )}
 
-      {release && <PinControls project={data.project} app={data.name} currentEnv={currentEnv} environments={data.environments} isDirect={data.deliveryMode === "direct"} onChanged={async () => release.onChanged()} />}
+      {release && !release.previewsOnly && <PinControls project={data.project} app={data.name} currentEnv={currentEnv} environments={data.environments} isDirect={data.deliveryMode === "direct"} onChanged={async () => release.onChanged()} />}
       {/* Preview form */}
       {showPreviewForm && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-5">
@@ -1606,10 +1613,10 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                 Create preview environment
               </h3>
               <p className="mt-0.5 text-xs text-gray-500">
-                Deploy <span className="font-medium">{appName}</span> to an
+                {release ? "Create an isolated namespace using the base environment’s cluster, configuration and secrets, then apply preview overrides." : <>Deploy <span className="font-medium">{appName}</span> to an
                 isolated preview namespace. It clones the base env's cluster,
                 config and secrets, then applies this app's preview overrides
-                (Values dropdown + Variables → "Preview band").
+                (Values dropdown + Variables → "Preview band").</>}
               </p>
               <form
                 className="mt-3 flex items-end gap-2"
@@ -1755,7 +1762,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                   Promote {appName}
                 </h3>
                 <p className="mt-1 text-sm text-gray-500">
-                  Promote this app from{" "}
+                  <WorkspaceCopy workspace="Promote this project from" classic="Promote this app from" />{" "}
                   <span className="font-medium capitalize">{promoteSource}</span>{" "}
                   to{" "}
                   <span className="font-medium capitalize">{promoteTarget}</span>
@@ -3480,7 +3487,7 @@ export function AppValuesEditor({
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-gray-700">Environments</p>
               <p className="mt-1 text-xs text-gray-400">
-                Remove an app from an environment above the base to take it out
+                <WorkspaceCopy workspace="Remove this project from an environment" classic="Remove an app from an environment" /> above the base to take it out
                 of the promotion pipeline — its workload is pruned and its Kargo
                 stage is dropped, re-linking the chain. The base env can't be
                 removed. Re-deploy to add it back, then promote.
@@ -3537,8 +3544,7 @@ export function AppValuesEditor({
                   Target clusters
                 </p>
                 <p className="mt-1 text-xs text-gray-400">
-                  Choose which of each environment's clusters this app deploys
-                  to. Leave the default (the environment's active cluster) to
+                  <WorkspaceCopy workspace="Choose the target clusters for this project in each environment." classic="Choose which of each environment's clusters this app deploys to." /> Leave the default (the environment's active cluster) to
                   inherit, pick a specific subset, or select “All clusters” to
                   follow every cluster the environment has.
                 </p>
@@ -3722,7 +3728,7 @@ export function AppValuesEditor({
                   Images (CD pull)
                 </p>
                 <p className="mb-3 mt-1 text-xs text-gray-400">
-                  Detected from this app's effective values. One rule per unique
+                  <WorkspaceCopy workspace="Detected from this project's effective values." classic="Detected from this app's effective values." /> One rule per unique
                   image — pick which Kargo watches and how it selects tags.
                 </p>
                 {missingImageBindings.length > 0 && (
@@ -3762,9 +3768,9 @@ export function AppValuesEditor({
                 Previews enabled
               </label>
               <p className="mt-1 text-xs text-gray-400">
-                When enabled, this app can be deployed to ephemeral preview
+                <WorkspaceCopy workspace="When enabled, this project can be deployed" classic="When enabled, this app can be deployed" /> to ephemeral preview
                 (PR) environments. A preview clones a base env (default staging)
-                and deploys all the app's enabled components.
+                and deploys <WorkspaceCopy workspace="all enabled services." classic="all the app's enabled components." />
               </p>
             </div>
             <button
@@ -4355,6 +4361,7 @@ export function SettingsTab({
   project,
   onSaved,
   onRename,
+  hideDanger = false,
   onDelete,
 }: {
   data: AppDetailType;
@@ -4363,6 +4370,7 @@ export function SettingsTab({
   onSaved: () => Promise<void>;
   // Open the rename / delete dialogs (owned by the page). Rare management
   // actions live here in the danger zone, not as always-visible header buttons.
+  hideDanger?: boolean;
   onRename: () => void;
   onDelete: () => void;
 }) {
@@ -4384,6 +4392,7 @@ export function SettingsTab({
           <Disclosure title="Per-cluster overrides (advanced)">
             <ClusterOverridesEditor data={data} project={project} onSaved={onSaved} />
           </Disclosure>
+          {!hideDanger && <>
           {/* Danger zone — the GitHub/Vercel convention for rare, high-impact
               management actions. */}
           <div className="rounded-xl border border-red-200 bg-white p-5">
@@ -4392,10 +4401,10 @@ export function SettingsTab({
               <div className="flex items-center justify-between gap-4 pb-3">
                 <div>
                   <p className="text-sm font-medium text-gray-900">
-                    Rename this app
+                    <WorkspaceCopy workspace="Rename this project" classic="Rename this app" />
                   </p>
                   <p className="text-xs text-gray-500">
-                    Renames the app everywhere, including its gitops manifests.
+                    <WorkspaceCopy workspace="Renames the project and updates its GitOps manifests." classic="Renames the app everywhere, including its gitops manifests." />
                   </p>
                 </div>
                 <button
@@ -4408,10 +4417,10 @@ export function SettingsTab({
               <div className="flex items-center justify-between gap-4 pt-3">
                 <div>
                   <p className="text-sm font-medium text-red-700">
-                    Delete this app
+                    <WorkspaceCopy workspace="Delete this project" classic="Delete this app" />
                   </p>
                   <p className="text-xs text-gray-500">
-                    Removes the app and its gitops manifests. This cannot be
+                    <WorkspaceCopy workspace="Removes the project and its GitOps manifests." classic="Removes the app and its gitops manifests." /> This cannot be
                     undone.
                   </p>
                 </div>
@@ -4424,6 +4433,7 @@ export function SettingsTab({
               </div>
             </div>
           </div>
+          </>}
         </>
     </div>
   );
@@ -4799,11 +4809,10 @@ export function PreviewsTab({
           No preview environments{baseEnv ? ` for ${baseEnv}` : ""}
         </p>
         <p className="mx-auto mt-1 max-w-lg text-xs text-gray-400">
-          A preview is an ephemeral copy of this app — typically one per pull
+          <WorkspaceCopy workspace="Create an isolated environment to test a branch before release." classic={`A preview is an ephemeral copy of this app — typically one per pull
           request. It clones a base env (default: staging) plus the app's
           preview overrides, runs in its own namespace, and is torn down when you
-          delete it. Use the <span className="font-medium">Preview</span> button
-          above to create one, or automate it from CI (see docs/previews.md).
+          delete it. Use the Preview button above to create one, or automate it from CI (see docs/previews.md).`} />
         </p>
       </div>
     );
@@ -5258,7 +5267,11 @@ export function ComponentsTable({
   onSaved,
   onUpgrade,
   onCompare,
+  serviceScope,
+  manageServices = false,
 }: {
+  manageServices?: boolean;
+  serviceScope?: ServiceScopeOptions;
   onCompare?: () => void;
   data: AppDetailType;
   components: ComponentSummary[];
@@ -5351,7 +5364,7 @@ export function ComponentsTable({
   const focusedLink = useRef("");
   useEffect(() => {
     const target = new URLSearchParams(location.search).get("component");
-    if (!target || !envPanelEnv || !components.some(component => component.name === target) || focusedLink.current === location.key) return;
+    if (!target || (serviceScope && target !== serviceScope.component) || !envPanelEnv || !components.some(component => component.name === target) || focusedLink.current === location.key) return;
     focusedLink.current = location.key;
     visitEnvironment(target, envPanelEnv);
     const section = new URLSearchParams(location.search).get("section");
@@ -5394,6 +5407,7 @@ export function ComponentsTable({
   function beginManage(add?: Pick<import("../lib/assistant").AppDraft,"component"|"template"|"version">) {
     setActiveComponent(null);
     if (manageInitialized.current) {setManaging(true); return;}
+    if (add && manageServices) setFocusedManageIndex(data.components.length);
     manageInitialized.current = true;
     manageBaseline.current = JSON.stringify(data.components.map(draftFromSummary));
     setDrafts(data.components.map(draftFromSummary));
@@ -5406,11 +5420,15 @@ export function ComponentsTable({
     if (add || templates.length === 0) {
       fetchTemplates()
         .then(({ templates }) => {
+          if (!Array.isArray(templates)) {
+            setManageError("Template catalog unavailable. Reopen the draft to retry.");
+            return;
+          }
           setTemplates(templates);
           if (!add || !manageInitialized.current) return;
           const template = templates.find(t => !t.disabled && t.name === add.template && t.version === add.version);
           if (!template || data.components.some(c => c.name === add.component)) {
-            setManageError("The template changed or this component already exists. Request a fresh draft.");
+            setManageError(nativeEditor ? "The template changed or this service already exists. Choose a new template or service name." : "The template changed or this component already exists. Request a fresh draft.");
             return;
           }
           const next = newComponentDraft(template, add.component);
@@ -5535,11 +5553,11 @@ export function ComponentsTable({
     for (const d of drafts) {
       const nm = d.name.trim();
       if (!nm) {
-        setManageError("Every component needs a name.");
+        setManageError(nativeEditor ? "Every service needs a name." : "Every component needs a name.");
         return;
       }
       if (names.has(nm)) {
-        setManageError(`Duplicate component name "${nm}".`);
+        setManageError(`Duplicate ${nativeEditor ? "service" : "component"} name "${nm}".`);
         return;
       }
       names.add(nm);
@@ -5549,7 +5567,7 @@ export function ComponentsTable({
       }
     }
     if (drafts.some((d) => Object.values(d.envValuesError).some(Boolean))) {
-      setManageError("Fix the component values YAML before saving.");
+      setManageError(nativeEditor ? "Fix the service values YAML before publishing." : "Fix the component values YAML before saving.");
       return;
     }
     setManageSaving(true);
@@ -5651,10 +5669,24 @@ export function ComponentsTable({
   }
 
   const [focusedManageIndex, setFocusedManageIndex] = useState<number | null>(null);
+  const nativeEditor = manageServices || !!serviceScope;
+  const addingService = manageServices && focusedManageIndex === components.length;
   const headerTitle = "Components";
+  const openedManager = useRef(false);
+  useEffect(() => {
+    if (!manageServices || openedManager.current) return;
+    openedManager.current = true;
+    if (!location.state?.serviceDraft && !incoming) beginManage();
+  }, [manageServices]);
 
   return (
-    <div className="app-details-components rounded-xl border border-gray-200 bg-white">
+    <div className={nativeEditor ? "contents" : "app-details-components rounded-xl border border-gray-200 bg-white"}>
+      {manageServices && <section className="pw-panel pw-pad">
+        <h2>Services</h2>
+        <p className="my-3 text-sm text-slate-600">Manage templates, deployment settings and image tracking for this project.</p>
+        <button className="pw-btn pw-main" onClick={() => beginManage()}>{manageInitialized.current ? "Resume service draft" : "Edit services"}</button>
+      </section>}
+      {!nativeEditor && <>
       {/* Header: a toggle (left) for compact/expand + a Manage action (right).
           Add/remove/retemplate lives here now — no separate "Edit components". */}
       <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
@@ -5712,8 +5744,12 @@ export function ComponentsTable({
         </div>
       </div>
 
+      </>}
       {/* Manage mode: the add/remove/retemplate draft canvas (structural only). */}
-      <ComponentDrawer open={managing} title="Manage components" onClose={() => setManaging(false)}>
+      <ComponentDrawer service={nativeEditor} open={managing}
+        context={nativeEditor ? "Service configuration" : undefined}
+        description={nativeEditor ? "Review the deployment targets and settings before publishing to GitOps." : undefined}
+        title={serviceScope ? "Service settings" : addingService ? "Add service" : manageServices ? "Manage services" : "Manage components"} onClose={() => setManaging(false)}>
         <div className="space-y-4">
           {focusedManageIndex !== null && components[focusedManageIndex] && <div className="component-editor-tabs">
             {(["values", "env"] as const).map(section => <button key={section} aria-pressed={false} className="component-editor-tab" onClick={() => {
@@ -5725,16 +5761,18 @@ export function ComponentsTable({
               const env = drawerEnvs[name] ?? currentEnv?.envName ?? envPanelStableNames[0];
               if (env) visitEnvironment(name, env);
             }}>{section === "values" ? "Values" : "Variables"}</button>)}
-            <button aria-pressed={true} className="component-editor-tab">Component settings</button>
+            <button aria-pressed={true} className="component-editor-tab">{serviceScope ? "Service settings" : "Component settings"}</button>
           </div>}
-          {focusedManageIndex !== null && <button className="text-sm text-cyan-700" onClick={()=>setFocusedManageIndex(null)}>Show all components</button>}
+          {focusedManageIndex !== null && <button className="text-sm text-cyan-700" onClick={()=>setFocusedManageIndex(null)}>{nativeEditor ? "Show all services" : "Show all components"}</button>}
           <p className="text-xs text-gray-400">
-            Add, remove, or retemplate components. Two or more make this a composed
+            {nativeEditor ? "Changes to a service template apply across environments. Values and variables apply to the selected environment." : <>Add, remove, or retemplate components. Two or more make this a composed
             app (one chart source each). Expand a component's <em>values</em> to set
             its per-env overrides here, or edit them later in its card. Saving
-            re-publishes to GitOps.
+            re-publishes to GitOps.</>}
           </p>
           <ComposeComponents
+            service={nativeEditor}
+            startWithValues={addingService}
             focusedIndex={focusedManageIndex}
             templates={templates}
             components={drafts}
@@ -5755,7 +5793,7 @@ export function ComponentsTable({
             <div className="border-t border-gray-100 pt-4">
               <p className="text-sm font-medium text-gray-700">Images (CD pull)</p>
               <p className="mb-3 mt-1 text-xs text-gray-400">
-                Detected from these components' values across environments. One rule per unique image — pick
+                {nativeEditor ? "Detected from service values across environments." : "Detected from these components' values across environments."} One rule per unique image — pick
                 which Kargo watches and how it selects tags.
               </p>
               <ImagePullRules
@@ -5775,11 +5813,11 @@ export function ComponentsTable({
               disabled={manageSaving || (!isDirect && (manageImagesLoading || !!manageImagesError))}
               className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {manageSaving ? "Saving…" : "Save components"}
+              {manageSaving ? "Saving…" : nativeEditor ? "Publish services" : "Save components"}
             </button>
             <button
               type="button"
-              onClick={() => {if (window.confirm("Discard component-management changes?")) {setManaging(false); manageInitialized.current = false;}}}
+              onClick={() => {if (window.confirm(nativeEditor ? "Discard service changes?" : "Discard component-management changes?")) {setManaging(false); setFocusedManageIndex(null); manageInitialized.current = false;}}}
               disabled={manageSaving}
               className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
             >
@@ -5789,11 +5827,12 @@ export function ComponentsTable({
         </div>
       </ComponentDrawer>
 
-      <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 w-[calc(100%-2rem)] max-w-sm rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:border-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-100" />
+      {!nativeEditor && <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 w-[calc(100%-2rem)] max-w-sm rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:border-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-100" />}
       <div hidden={!expanded}>
-        <div className="component-table-head"><span>Component</span><span>Template</span><span>Status & replicas</span><span>Actions</span></div>
+        {!nativeEditor && <div className="component-table-head"><span>Component</span><span>Template</span><span>Status & replicas</span><span>Actions</span></div>}
         <div className="divide-y divide-gray-50">
           {components.map((comp) => {
+            if (manageServices || (serviceScope && serviceScope.component !== comp.name)) return null;
             const cs = componentStatus.get(comp.name);
             // Prefer the component's own live status; fall back to the app-level
             // phase + the aggregate replica heuristic when it isn't reported.
@@ -5807,7 +5846,8 @@ export function ComponentsTable({
                   : replicaLabel(comp);
             const drawerEnv = drawerEnvs[comp.name] ?? envPanelEnv;
             return (
-              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className="component-table-row">
+              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className={serviceScope ? "contents" : "component-table-row"}>
+                {!serviceScope && <>
                 <div className="component-row-content">
                   {/* Left: name + type + visibility, plus the component's template. */}
                   <div className="component-row-identity">
@@ -5974,25 +6014,38 @@ export function ComponentsTable({
                     </div>
                   );
                 })()}
+                </>}
                 {/* Every component — single-source or composed — edits its
                     values through the same rich panel (scope tabs + effective
                     preview + layers). A single-component app edits the app-level
                     overlay (the sole component IS the app); composed components
                     edit their own values. Always mounted so unsaved buffers
                     survive switching sections; `open` controls rendering. */}
-                <ComponentDrawer open={activeComponent === comp.name} title={`${comp.name} · ${drawerEnv ?? "Values"}`} onClose={() => setActiveComponent(null)}>
-                <label className="mb-4 flex items-center gap-3 text-sm">Environment
+                <ComponentDrawer service={!!serviceScope} context={serviceScope ? "Service configuration" : undefined}
+                  description={serviceScope ? "" : undefined}
+                  open={activeComponent === comp.name} title={serviceScope?.title ?? `${comp.name} · ${drawerEnv ?? "Values"}`} onClose={() => setActiveComponent(null)}>
+                {serviceScope ? (
+                  <ServiceScope options={serviceScope} environment={drawerEnv ?? ""}
+                    environments={envPanelStableNames} change={env => visitEnvironment(comp.name,env)} />
+                ) : <label className="mb-4 flex items-center gap-3 text-sm">Environment
                   <select aria-label="Environment" value={drawerEnv ?? ""} onChange={e => visitEnvironment(comp.name,e.target.value)} className="rounded-md border border-gray-300 bg-white px-3 py-2">
                     {envPanelStableNames.map(env => <option key={env}>{env}</option>)}
                   </select>
-                </label>
+                </label>}
+                {(!serviceScope || cardSection[comp.name] === "env") && (
                 <div className="component-editor-tabs">
                 <button aria-pressed={cardSection[comp.name] === "values"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
                 <button aria-pressed={cardSection[comp.name] === "env"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
-                <button aria-pressed={false} className="component-editor-tab" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Component settings</button>
+                <button aria-pressed={false} className="component-editor-tab" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>{serviceScope ? "Service settings" : "Component settings"}</button>
                 {onCompare && <button type="button" className="component-editor-tab" onClick={() => { setActiveComponent(null); onCompare(); }}>Compare environments</button>}
                 </div>
+                )}
                 <ComponentValuesPanel
+                  service={serviceScope && {
+                    compare: () => { setActiveComponent(null); onCompare?.(); },
+                    variables: () => setCardSection(c => ({...c, [comp.name]: "env"})),
+                    settings: () => { setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage(); },
+                  }}
                   data={data}
                   project={project}
                   comp={comp}
@@ -6106,6 +6159,7 @@ function countExtraOverrides(
 }
 
 function ComponentValuesPanel({
+  service,
   data,
   project,
   comp,
@@ -6117,6 +6171,7 @@ function ComponentValuesPanel({
   data: AppDetailType;
   project: string;
   comp: ComponentSummary;
+  service?: { compare: () => void; variables: () => void; settings: () => void };
   currentEnvName: string | null;
   onSaved: () => Promise<void>;
   // appLevel = the app has exactly one component, so this panel edits the
@@ -6180,7 +6235,8 @@ function ComponentValuesPanel({
     (previewBand || selectedIsPreview) && showPreview
       ? PREVIEW_SCOPE
       : (followedEnv ?? COMP_BASE_SCOPE);
-  const [showEffective, setShowEffective] = useState(false);
+  const [showEffective, setShowEffective] = useState(!!service);
+  const [previewError, setPreviewError] = useState(false);
   // baseByScope caches the CONCISE platform base per scope (template ⊕ platform ⊕
   // shared dev overlay for the env, WITHOUT chart defaults) — fetched lazily to seed
   // the editor. See the fetch effect below.
@@ -6446,6 +6502,8 @@ function ComponentValuesPanel({
     // hidden-by-default effective expanded) — a page of components would otherwise
     // fire a preview per component on mount.
     if (!open || !showEffective || !previewEnv) return;
+    let live = true;
+    if (service) { setPreview(null); setPreviewError(false); }
     const baseParsed = parseYamlOverlay(texts[COMP_BASE_SCOPE] ?? "");
     const previewParsed = parseYamlOverlay(texts[PREVIEW_SCOPE] ?? "");
     const envParsed = parseYamlOverlay(texts[previewEnv] ?? "");
@@ -6507,14 +6565,15 @@ function ComponentValuesPanel({
               );
       req
         .then((res) => {
+          if (!live) return;
           setPreview((res.values as Record<string, unknown>) ?? {});
           setChartAvailable(res.chartDefaultsAvailable);
         })
         .catch(() => {
-          /* leave last good preview */
+          if (live && service) setPreviewError(true);
         });
     }, 400);
-    return () => clearTimeout(handle);
+    return () => { live = false; clearTimeout(handle); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, showEffective, project, data.name, previewEnv, texts, appLevel, templateName, isPreviewScope]);
 
@@ -6575,7 +6634,20 @@ function ComponentValuesPanel({
 
   if (!open) return null;
   return (
-    <div className="mt-2">
+    <div className={service ? "service-values" : "mt-2"}>
+      {service ? <>
+        <div className="my-3 flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          <span className="flex-1 min-w-48">{isPreviewScope ? "Shared preview overrides" : "Cluster overrides take precedence."} Drafts stay in this tab.</span>
+          {showPreview && !selectedIsPreview && <button className="text-blue-700" onClick={() => setPreviewBand(v => !v)}>{isPreviewScope ? "Back to environment" : "Preview overrides"}</button>}
+          <button className="text-blue-700" onClick={service.variables}>Variables</button>
+          <button className="text-blue-700" onClick={service.settings}>Service settings</button>
+        </div>
+        <div className="component-editor-tabs">
+          {projectionActive && <button aria-pressed={view === "form"} onClick={() => parsedActive.error ? toast.error("Fix the YAML before opening the form.") : setViewMode("form")}>Developer form</button>}
+          <button aria-pressed={view === "yaml"} onClick={() => setViewMode("yaml")}>values.yaml</button>
+          <button onClick={service.compare}>Compare environments</button>
+        </div>
+      </> : (
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         {/* The env comes from the page's env widget (one selector); only the
             preview band — which the widget can't express — toggles here.
@@ -6650,6 +6722,9 @@ function ComponentValuesPanel({
         </div>
       </div>
 
+      )}
+      <div className={service ? "service-editor-grid" : "contents"}>
+      <div className={service ? "min-w-0" : "contents"}>
       {/* Curate-nudge for platform admins: this template gives developers no
           focused surface, so they're looking at the whole platform base. */}
       {isOrgAdmin &&
@@ -6681,17 +6756,18 @@ function ComponentValuesPanel({
 
       {view === "form" ? (
         <>
-          <p className="mb-2 text-xs text-gray-400">
+          {!service && <p className="mb-2 text-xs text-gray-400">
             The settings this template exposes for{" "}
             {isPreviewScope ? "previews" : scope}. Untouched fields inherit the
             platform value and save nothing — only fields you set are stored.
-          </p>
+          </p>}
           {fullByScope[scope] === undefined ? (
             <div className="rounded-lg border border-gray-200 p-4 text-xs text-gray-400">
               Loading fields…
             </div>
           ) : (
             <ProjectionForm
+              service={!!service}
               key={scope}
               fields={projection}
               overlay={activeOverlay}
@@ -6710,7 +6786,7 @@ function ComponentValuesPanel({
                 onClick={() => setViewMode("yaml")}
                 className="underline hover:text-gray-600"
               >
-                view in Advanced
+                view in {service ? "values.yaml" : "Advanced"}
               </button>
               .
             </p>
@@ -6774,7 +6850,15 @@ function ComponentValuesPanel({
         </>
       )}
 
-      {/* Effective (as deployed) — reference/advanced, hidden by default. */}
+      {service && <>
+        <button className="my-3 text-sm text-blue-700" disabled={saving} onClick={reloadScope}>Reload saved values</button>
+        <details open><summary className="cursor-pointer text-sm font-semibold">Overrides · {scopeLabel(scope)}</summary>
+          <pre>{parsedActive.error || stringifyOverlay(activeOverlay) || "No overrides"}</pre>
+        </details>
+      </>}
+      </div>
+      <div className={service ? "min-w-0" : "contents"}>
+      {service ? <h3 className="text-sm font-semibold">Effective values</h3> : (
       <button
         type="button"
         onClick={() => setShowEffective((v) => !v)}
@@ -6786,8 +6870,8 @@ function ComponentValuesPanel({
         </span>
         {showEffective ? "Hide" : "Show"} effective —{" "}
         {isPreviewScope ? "preview" : previewEnv || "env"} (as deployed)
-      </button>
-      {showEffective && (
+      </button>)}
+      {service ? <><pre>{parsedActive.error ? "Fix the YAML to preview changes." : previewError ? "Preview unavailable" : preview ? stringifyOverlay(preview) : "Loading effective values…"}</pre><p className="text-xs text-slate-500">Before cluster overrides and token resolution.{!chartAvailable && " Chart defaults unavailable."}</p></> : showEffective && (
         <div className="mt-2">
           <EffectiveValuesView
             effective={preview}
@@ -6810,9 +6894,14 @@ function ComponentValuesPanel({
           </p>
         </div>
       )}
-      <div className="inspector-savebar sticky bottom-0 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
+      </div></div>
+      {service && workspace && <footer className="service-review">
+        <span>{dirtyScopes.length ? "Unsaved changes · " + dirtyScopes.map(scopeLabel).join(", ") : "No unsaved changes"}</span>
+        <button type="button" className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50" disabled={!workspace.canReview} onClick={workspace.review}>Review GitOps changes</button>
+      </footer>}
+      {!service && <div className="inspector-savebar sticky bottom-0 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
         <button type="button" disabled={saving} onClick={reloadScope} className="text-xs text-gray-600 hover:text-gray-900">Reload saved values</button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -7253,7 +7342,7 @@ function EnvVarsScope({
           inner picker. */}
       {stableEnvs.length === 0 && (
         <p className="text-sm text-gray-400 italic">
-          No stable environments found. Deploy the app first.
+          No stable environments found. <WorkspaceCopy workspace="Deploy the project first." classic="Deploy the app first." />
         </p>
       )}
       {activeEnv && (

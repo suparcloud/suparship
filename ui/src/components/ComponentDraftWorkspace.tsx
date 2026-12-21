@@ -1,4 +1,4 @@
-import { WorkspacePreviewContext } from "./WorkspacePreview";
+import { useWorkspaceView } from "./WorkspaceCopy";
 import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { toast } from "sonner";
 import { useRef, useLayoutEffect, createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
@@ -20,11 +20,15 @@ export const ComponentDraftContext = createContext<{
   report: (key: string, entry: ComponentDraftEntry | null) => void;
   savedVersion: number;
   locked: boolean;
+  review: () => void;
+  canReview: boolean;
 } | null>(null);
 
 export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDetail; onSaved: () => Promise<void>; children: ReactNode}) {
   const catalog = useNativeProjects();
-  const workspace = useContext(WorkspacePreviewContext);
+  const workspace = useWorkspaceView();
+  const item = workspace ? "service" : "component";
+  const reviewTitle = `Review ${item} changes`;
   const project = workspace && catalog.mode === "native" && catalog.projects.find(p => p.sourceProject === data.project && p.sourceApp === data.name);
   const visible = useContext(EditorVisibility);
   const [entries, setEntries] = useState<Record<string, ComponentDraftEntry>>({});
@@ -46,14 +50,14 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   const count = drafts.reduce((n,d)=>n+Object.keys(d.scopes).length,0);
   const invalid = drafts.some(d=>Object.values(d.scopes).some(s=>s.error));
   const envs = [...new Set(drafts.flatMap(d=>Object.keys(d.scopes)))];
-  function submit() {
+  function submit(forceReview = false) {
     if (!count || invalid || busy || reviewing) return;
     setError(""); setRequestedEnv("");
-    if (!optIn) { void save(); return; }
+    if (!optIn && !forceReview) { void save(); return; }
     setPeer(false); setImpact(false); setReviewing(true);
   }
   const [savedVersion, setSavedVersion] = useState(0);
-  const context = {report, savedVersion, locked:busy || reviewing};
+  const context = {report, savedVersion, review: () => submit(true), canReview: !!count && !invalid && !busy && !reviewing, locked:busy || reviewing};
   const bar = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const showBar = visible && count > 0 && !reviewing;
@@ -102,10 +106,10 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     <div ref={container} className="draft-workspace"><fieldset disabled={busy || reviewing} className="min-w-0">{children}</fieldset></div>
     {visible && requestedEnv && <p role="status" className="p-3 text-sm text-teal-800">Review request queued for {requestedEnv}. Active values are unchanged. <a className="underline" href={project ? nativeProjectPath(project) + "?tab=deployments&action=reviews&environment=" + encodeURIComponent(requestedEnv) : `/projects/${encodeURIComponent(data.project)}/apps/${encodeURIComponent(data.name)}?tab=reviews&environment=${encodeURIComponent(requestedEnv)}`}>View change request</a></p>}
     {visible && !count && error && <p role="status" className="p-3 text-sm text-amber-800">{error}</p>}
-    {showBar && <div ref={bar} className="component-draft-bar" role="region" aria-label="Pending component changes">
+    {showBar && <div ref={bar} className="component-draft-bar" role="region" aria-label={`Pending ${item} changes`}>
       <div>
         <details>
-          <summary className="cursor-pointer font-semibold">{count} pending {count === 1 ? "change" : "changes"} across {drafts.length} {drafts.length === 1 ? "component" : "components"}</summary>
+          <summary className="cursor-pointer font-semibold">{count} pending {count === 1 ? "change" : "changes"} across {drafts.length} {drafts.length === 1 ? item : `${item}s`}</summary>
           <ul className="max-h-32 overflow-auto">
             {drafts.flatMap(d => Object.keys(d.scopes).map(env => <li key={d.component + "/" + env} className="flex items-center justify-between gap-2 py-1">
               <span>{d.component} · {env}</span>
@@ -119,9 +123,9 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
           </ul>
         </details>
         <p>{envs.join(", ")}</p>{invalid && <p role="alert">Fix invalid values before saving.</p>}{error && !reviewing && <p role="alert">{error}</p>}</div>
-      <button disabled={busy} onClick={()=>{if(window.confirm("Discard all pending component value changes?")) {setError("");drafts.forEach(d=>d.discard());setEntries({});setReviewing(false);}}}>Discard all</button>
+      <button disabled={busy} onClick={()=>{if(window.confirm(`Discard all pending ${item} value changes?`)) {setError("");drafts.forEach(d=>d.discard());setEntries({});setReviewing(false);}}}>Discard all</button>
       <label className="flex items-center gap-2"><input type="checkbox" checked={optIn} disabled={busy} onChange={e=>setOptIn(e.target.checked)}/>Review changes before saving</label>
-      <button className="draft-primary" disabled={invalid || busy} onClick={submit}>{busy ? "Saving…" : optIn ? "Review changes" : "Save changes"} ({count})</button>
+      <button className="draft-primary" disabled={invalid || busy} onClick={() => submit()}>{busy ? "Saving…" : optIn ? "Review changes" : "Save changes"} ({count})</button>
     </div>}
     {visible && reviewing && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onKeyDown={e=>{
         if(e.key==="Escape") { e.preventDefault(); if(!busy)setReviewing(false); }
@@ -133,8 +137,8 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
           else if(!e.shiftKey && document.activeElement===last) {e.preventDefault(); first.focus();}
         }
       }}>
-      <section role="dialog" aria-modal="true" aria-label="Review component changes" className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
-        <h2 className="text-xl font-semibold">Review component changes</h2>
+      <section role="dialog" aria-modal="true" aria-label={reviewTitle} className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
+        <h2 className="text-xl font-semibold">{reviewTitle}</h2>
         <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. A peer review leaves active values unchanged.</p>
         {!impact && drafts.map(d=><div key={d.component}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
           <h3 className="mb-3 font-semibold">{d.component} · {env}</h3>

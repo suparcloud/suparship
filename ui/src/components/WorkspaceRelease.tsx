@@ -3,6 +3,7 @@ import { AppDetail } from "../pages/AppDetail";
 import type { AppDetail as Details } from "../types";
 
 export type ReleaseContext = {
+  previewsOnly?: boolean;
   app: Details;
   environment?: string;
   onChanged: () => void;
@@ -11,6 +12,7 @@ export type ReleaseContext = {
 // Reuse the same candidate checks, confirmation dialogs and promotion tracking
 // in both interfaces. Reset dialog state when the deployment target changes.
 export function WorkspaceRelease(props: ReleaseContext) {
+  if (props.previewsOnly) return <AppDetail release={props} />;
   return (
     <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
       <h3 className="text-sm font-semibold">

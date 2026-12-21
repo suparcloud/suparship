@@ -53,6 +53,11 @@ function OrganizationBadge({ admin }: { admin: boolean }) {
   useEffect(() => {
     if (!admin) return;
     let active = true;
+    const saved = (event: Event) => {
+      active = false;
+      setName((event as CustomEvent<string>).detail);
+    };
+    window.addEventListener("org-profile-saved", saved);
     fetchOrg()
       .then((org) => {
         if (active) setName(org.displayName || org.name);
@@ -60,6 +65,7 @@ function OrganizationBadge({ admin }: { admin: boolean }) {
       .catch(() => {});
     return () => {
       active = false;
+      window.removeEventListener("org-profile-saved", saved);
     };
   }, [admin]);
   return (
@@ -125,7 +131,7 @@ export function Sidebar({ preview }: { preview: boolean }) {
               <Settings size={17} />
               Organization
             </NavLink>
-            <NavLink to="/settings/gitops" className={style}>
+            <NavLink to="/settings/gitops?view=commits" className={style}>
               <GitFork size={17} />
               GitOps
             </NavLink>

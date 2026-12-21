@@ -1,3 +1,5 @@
+import { ProjectAccess } from "../components/ProjectAccess";
+import { imageLabel } from "../lib/imageLabel";
 import { RunnerRelease, useRunner } from "../components/RunnerRelease";
 import { releaseScope } from "../components/ReleaseTargets";
 import { NewProjectModal } from "./Dashboard";
@@ -146,7 +148,7 @@ function Activity({ rows }: { rows: ReturnType<typeof recent> }) {
               <strong>{title(p)}</strong>
               <span>{e.envName}</span>
               <code>
-                {e.release?.tag ||
+                {imageLabel(e.release?.image, e.release?.tag) ||
                   e.release?.commit?.slice(0, 8) ||
                   e.namespace}
               </code>
@@ -228,9 +230,6 @@ export function ProjectsWorkspace({ projects }: { projects: NativeProject[] }) {
           <p>Manage services and releases across your workspace.</p>
         </div>
         <div className="pw-row">
-          <Link className="pw-link" to="/legacy-projects">
-            Legacy projects
-          </Link>
           <button
             className="pw-btn"
             title="Refresh"
@@ -406,42 +405,41 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   const previews = envs.filter((e) => e.envType === "preview");
   const current =
     envs.find((e) => e.envName === params.get("environment")) ?? stable[0];
-  const services = p.services
-    .map((s) => {
-      const c = app?.components?.find((c) => c.name === s.sourceComponent);
-      const states = stable.map((e) => {
-        const component = s.sourceComponent
-          ? e.status?.components?.find((c) => c.component === s.sourceComponent)
-          : undefined;
-        const status = s.sourceComponent ? component : e.status;
-        return {
-          e,
-          status,
-          image: s.sourceComponent
-            ? component?.tag || component?.image
-            : e.release?.tag || e.release?.image,
-        };
-      });
-      const health = states.some((r) => r.status?.phase === "degraded")
-        ? "Degraded"
-        : states.length && states.every((r) => r.status?.phase === "healthy")
-          ? "Healthy"
-          : "Pending";
+  const inventory = p.services.map((s) => {
+    const c = app?.components?.find((c) => c.name === s.sourceComponent);
+    const states = stable.map((e) => {
+      const component = s.sourceComponent
+        ? e.status?.components?.find((c) => c.component === s.sourceComponent)
+        : undefined;
+      const status = s.sourceComponent ? component : e.status;
       return {
-        s,
-        states,
-        health,
-        template: s.sourceComponent ? c?.template : app?.template?.name,
+        e,
+        status,
+        image: s.sourceComponent
+          ? component?.image || component?.tag
+          : e.release?.tag || e.release?.image,
       };
-    })
-    .filter(
-      ({ s, template, health }) =>
-        (!filter || health === filter) &&
-        [s.name, s.kind, template]
-          .join(" ")
-          .toLowerCase()
-          .includes(query.trim().toLowerCase()),
-    );
+    });
+    const health = states.some((r) => r.status?.phase === "degraded")
+      ? "Degraded"
+      : states.length && states.every((r) => r.status?.phase === "healthy")
+        ? "Healthy"
+        : "Pending";
+    return {
+      s,
+      states,
+      health,
+      template: s.sourceComponent ? c?.template : app?.template?.name,
+    };
+  });
+  const services = inventory.filter(
+    ({ s, template, health }) =>
+      (!filter || health === filter) &&
+      [s.name, s.kind, template]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  );
   return (
     <div className="pw">
       <div className="pw-head">
@@ -466,9 +464,6 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           </button>
           {path && (
             <>
-              <Link className="pw-link" to={path}>
-                Open legacy app <ArrowUpRight size={16} />
-              </Link>
               {app?.components?.length ? (
                 <button
                   className="pw-btn"
@@ -555,7 +550,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                       <div>
                         <strong>{e.envName}</strong>
                         <small>
-                          {image?.split("/").pop() || e.namespace}
+                          {imageLabel(image) || e.namespace}
                           {status &&
                             " · " +
                               status.available +
@@ -597,55 +592,80 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       )}
       {path && tab === "settings" && app && (
         <>
-          <section className="pw-head mb-4">
-            <h2>Delivery, notifications and targets</h2>
-            <select
-              aria-label="Settings environment"
-              className="pw-btn"
-              value={current?.envName ?? ""}
-              onChange={(e) => change({ tab, environment: e.target.value })}
-            >
-              {stable.map((e) => (
-                <option key={e.envName}>{e.envName}</option>
-              ))}
-            </select>
-          </section>
-          <section className="pw-panel pw-service">
+          <details className="pw-panel p-5 mb-4">
+            <summary className="cursor-pointer font-semibold">
+              Environments &amp; delivery{" "}
+              <small>Targets, namespaces, notifications and previews</small>
+            </summary>
+            <section className="pw-head my-4">
+              <h2>Delivery, notifications and targets</h2>
+              <select
+                aria-label="Settings environment"
+                className="pw-btn"
+                value={current?.envName ?? ""}
+                onChange={(e) => change({ tab, environment: e.target.value })}
+              >
+                {stable.map((e) => (
+                  <option key={e.envName}>{e.envName}</option>
+                ))}
+              </select>
+            </section>
+            <div className="mt-4">
+              <SettingsTab
+                hideDanger
+                key={current?.envName}
+                data={app}
+                currentEnv={current ?? null}
+                project={app.project}
+                onSaved={reload}
+                onRename={() => {
+                  type("");
+                  confirm("rename");
+                }}
+                onDelete={() => {
+                  type("");
+                  confirm("delete");
+                }}
+              />
+            </div>
             <Link
-              className="pw-head"
-              to={
-                "/projects/" +
-                encodeURIComponent(p.sourceProject!) +
-                "/settings"
-              }
+              className="pw-link mt-4"
+              to={"/projects/" + encodeURIComponent(app.project) + "/settings"}
             >
-              Source project settings · {p.sourceProject}
+              Shared settings for {app.project} · Classic UI{" "}
               <ArrowUpRight size={16} />
             </Link>
-            {user?.role === "org_admin" && (
-              <Link className="pw-head" to="/settings/org?tab=bindings">
-                Access · Organization role bindings
-                <ArrowUpRight size={16} />
-              </Link>
-            )}
-          </section>
-          <div className="mt-4">
-            <SettingsTab
-              key={current?.envName}
-              data={app}
-              currentEnv={current ?? null}
-              project={app.project}
-              onSaved={reload}
-              onRename={() => {
-                type("");
-                confirm("rename");
-              }}
-              onDelete={() => {
-                type("");
-                confirm("delete");
-              }}
-            />
-          </div>
+          </details>
+          <ProjectAccess
+            key={app.project}
+            project={app.project}
+            admin={user?.role === "org_admin"}
+          />
+          <details className="pw-panel p-5">
+            <summary className="font-semibold text-red-700">
+              Danger zone<small>Rename or delete this project</small>
+            </summary>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button
+                className="pw-btn"
+                onClick={() => {
+                  type("");
+                  confirm("rename");
+                }}
+              >
+                Rename project
+              </button>
+              <button
+                className="pw-btn text-red-700"
+                onClick={() => {
+                  type("");
+                  confirm("delete");
+                }}
+              >
+                Delete project
+              </button>
+            </div>
+          </details>
           {danger && (
             <dialog
               ref={(d) => {
@@ -676,8 +696,8 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                 </h2>
                 <p>
                   {danger === "rename"
-                    ? "All services will redeploy under the new name. Re-enter app secrets and update hardcoded references."
-                    : "This permanently removes every service, environment and GitOps manifest for this app."}
+                    ? "All services will redeploy under the new name. Re-enter project secrets and update hardcoded references."
+                    : "This permanently removes every service, environment and GitOps manifest for this project."}
                 </p>
                 <label>
                   {danger === "rename"
@@ -717,24 +737,16 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           )}
         </>
       )}
-      {path &&
-        app &&
-        (tab === "previews" || tab === "deployments") &&
-        (tab === "deployments" && runner.status?.enrolled !== false ? (
-          <RunnerRelease
-            key={runner.path + (current?.envName ?? "")}
-            environment={current?.envName}
-            runner={runner}
-          />
-        ) : (
-          <WorkspaceRelease
-            app={app}
-            environment={current?.envName}
-            onChanged={() =>
-              void reload().catch(() => fail("Refresh to see changes."))
-            }
-          />
-        ))}
+      {path && app && tab === "previews" && (
+        <WorkspaceRelease
+          previewsOnly
+          app={app}
+          environment={current?.envName}
+          onChanged={() =>
+            void reload().catch(() => fail("Refresh to see changes."))
+          }
+        />
+      )}
       {path && tab === "previews" && app && (
         <div className="mt-4">
           <fieldset disabled={pending}>
@@ -793,12 +805,78 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                   <StatusBadge status={e.status.phase} />
                 </div>
                 <small>
-                  {e.release?.tag || e.release?.image || e.namespace} ·{" "}
-                  {e.status.available}/{e.status.replicas} ready
+                  {imageLabel(e.release?.image, e.release?.tag) || e.namespace}{" "}
+                  · {e.status.available}/{e.status.replicas} ready
                 </small>
               </button>
             ))}
           </div>
+          {app && current && action !== "reviews" && action !== "compare" && (
+            <div className="my-5 space-y-5">
+              <section className="pw-panel overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <caption className="px-5 py-4 text-left font-semibold">
+                    Service releases
+                  </caption>
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-5 py-3">Service</th>
+                      {stable.map((e) => (
+                        <th key={e.envName} className="px-5 py-3">
+                          {e.envName}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inventory.map(({ s, states }) => (
+                      <tr key={s.id} className="border-t border-slate-100">
+                        <td className="px-5 py-4">
+                          <Link
+                            className="pw-link"
+                            to={
+                              nativeServicePath(p, s) +
+                              "?tab=deployments&env=" +
+                              encodeURIComponent(current.envName)
+                            }
+                          >
+                            {s.name}
+                          </Link>
+                        </td>
+                        {states.map(({ e, image, status }) => (
+                          <td className="px-5 py-4" key={e.envName}>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <code title={image}>
+                                {imageLabel(image) || "—"}
+                              </code>
+                              <StatusBadge
+                                status={status?.phase ?? "unknown"}
+                              />
+                            </div>
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+              {runner.status?.enrolled !== false ? (
+                <RunnerRelease
+                  key={runner.path + current.envName}
+                  environment={current.envName}
+                  runner={runner}
+                />
+              ) : (
+                <WorkspaceRelease
+                  app={app}
+                  environment={current.envName}
+                  onChanged={() =>
+                    void reload().catch(() => fail("Refresh to see changes."))
+                  }
+                />
+              )}
+            </div>
+          )}
           {app && !current && <p>No stable deployments yet.</p>}
           {app && action === "compare" ? (
             <CompareEnvironments data={app} onSaved={reload} />

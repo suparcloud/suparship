@@ -165,3 +165,37 @@
     }
   }
 }
+
+[data-workspace-preview] {
+  & .configuration-workspace .configuration-primary {
+    background: var(--ws-blue);
+    border-color: var(--ws-blue);
+    color: white;
+  }
+  & .configuration-workspace .configuration-primary:enabled:hover {
+    background: #1e49bb;
+  }
+  & .configuration-workspace {
+    border-radius: 14px;
+    border-color: var(--ws-line);
+  }
+  & main[data-templates] a.group[href*="/templates/"] {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    & h3 { margin-top: 4px; }
+    & p { margin-top: 0; }
+    & > div:last-child { margin-top: auto; padding-top: 12px; }
+  }
+  & main[data-settings] > :is(nav, div, section, form) { max-width: none; }
+  & .workspace-body main summary { cursor: pointer; }
+  & button[aria-controls="assistant-widget"]:not([aria-expanded="true"]) {
+    border-radius: 50%;
+    padding: 8px;
+    width: 40px;
+    height: 40px;
+    color: var(--ws-blue);
+    & span:first-child { margin: 0; color: inherit; font-size: 20px; }
+    & span:last-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  }
+}

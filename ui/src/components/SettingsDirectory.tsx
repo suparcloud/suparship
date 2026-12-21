@@ -86,6 +86,7 @@ export function SettingsNavigation() {
   const tab = new URLSearchParams(search).get("tab");
   if (
     !pathname.startsWith("/settings/") ||
+    (pathname === "/settings/gitops" && new URLSearchParams(search).get("view") === "commits") ||
     (pathname === org && tab === "overview")
   )
     return null;

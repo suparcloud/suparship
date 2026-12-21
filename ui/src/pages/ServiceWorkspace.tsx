@@ -1,3 +1,6 @@
+import { ServiceResources } from "../components/ServiceResources";
+import { imageLabel } from "../lib/imageLabel";
+import { EditorVisibility } from "../components/EditorVisibility";
 import { RunnerRelease, useRunner } from "../components/RunnerRelease";
 import { releaseScope } from "../components/ReleaseTargets";
 import { ClusterValues } from "../components/ClusterValues";
@@ -138,6 +141,7 @@ export function ServiceWorkspace({
     "Variables & secrets",
     "Change reviews",
     "Logs",
+    "Metrics",
     service.stateful ? "Storage" : "Networking",
     "Settings",
   ];
@@ -186,13 +190,6 @@ export function ServiceWorkspace({
   const deployments = tab === "Deployments";
   return (
     <div className="min-w-0 space-y-6 text-sm text-slate-600 [overflow-wrap:anywhere]">
-      <nav className="flex flex-wrap gap-2 text-slate-500">
-        <Link to="/">Projects</Link> /{" "}
-        <Link to={nativeProjectPath(project)}>
-          {project.displayName || project.name}
-        </Link>{" "}
-        / {service.name}
-      </nav>
       <header className={row}>
         <div className="flex items-center gap-4">
           <span className="rounded-2xl bg-blue-50 p-3 text-blue-600">
@@ -275,7 +272,7 @@ export function ServiceWorkspace({
             <div
               role="group"
               aria-label="Service environment"
-              className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
+              className={`grid gap-4 sm:grid-cols-2 ${envs.length > 2 ? "xl:grid-cols-3" : ""}`}
             >
               {envs.map((e) => {
                 const { status, tag, image } = runtime(e, source);
@@ -295,8 +292,8 @@ export function ServiceWorkspace({
                       </strong>
                       <StatusBadge status={status?.phase ?? "unknown"} />
                     </span>
-                    <span className="block truncate">
-                      {tag || image?.split("/").pop() || "No image reported"} ·{" "}
+                    <span className="block truncate" title={image || tag}>
+                      {imageLabel(image, tag) || "No image reported"} ·{" "}
                       {status
                         ? status.available + "/" + status.replicas + " ready"
                         : "No replica data"}
@@ -311,7 +308,7 @@ export function ServiceWorkspace({
               })}
             </div>
           ) : (
-            <label>
+            <label className="flex items-center justify-end gap-2">
               Environment{" "}
               <select
                 className={button}
@@ -343,7 +340,7 @@ export function ServiceWorkspace({
                 </div>
                 <dl className="grid gap-5 border-t border-slate-100 pt-4 sm:grid-cols-3">
                   {[
-                    ["Image", state?.image || state?.tag],
+                    ["Image", imageLabel(state?.image, state?.tag)],
                     [
                       "Ready replicas",
                       status && status.available + "/" + status.replicas,
@@ -362,6 +359,12 @@ export function ServiceWorkspace({
                   <summary className="cursor-pointer font-semibold text-blue-700">
                     View infrastructure
                   </summary>
+                  {state?.image &&
+                    state.image !== imageLabel(state.image, state.tag) && (
+                      <p className="mt-3">
+                        Image · <code>{state.image}</code>
+                      </p>
+                    )}
                   <p className="mt-3">Service ID · {service.id}</p>
                   <p>
                     Delivery ·{" "}
@@ -392,6 +395,14 @@ export function ServiceWorkspace({
                       ))}
                     </div>
                   )}
+                {!!observations?.length && (
+                  <div className="hidden grid-cols-4 gap-3 bg-slate-50 py-2 text-xs font-semibold sm:grid">
+                    <span>Cluster</span>
+                    <span>Health</span>
+                    <span>Replicas</span>
+                    <span>Image</span>
+                  </div>
+                )}
                 {observations?.map((cluster) => {
                   const unit = source
                     ? cluster.components?.find((c) => c.component === source)
@@ -411,8 +422,9 @@ export function ServiceWorkspace({
                           ? unit.available + "/" + unit.replicas + " ready"
                           : "No replica data"}
                       </span>
-                      <code>
-                        {unit?.image || unit?.tag || "No image reported"}
+                      <code title={unit?.image || unit?.tag}>
+                        {imageLabel(unit?.image, unit?.tag) ||
+                          "No image reported"}
                       </code>
                     </article>
                   );
@@ -426,10 +438,17 @@ export function ServiceWorkspace({
                 {env.status.diagnostics?.map((d, i) => (
                   <p
                     key={i}
-                    className="rounded-lg bg-amber-50 p-3 text-amber-900"
+                    className="rounded-lg bg-slate-50 p-3 text-slate-700"
                   >
-                    Project · {d.cluster || name} · {d.title} {d.detail}{" "}
-                    {d.hint}
+                    Project · {d.cluster || name} · {d.title}
+                    {(d.detail || d.hint) && (
+                      <details className="mt-1 break-words">
+                        <summary className="cursor-pointer text-blue-700">
+                          Diagnostic details
+                        </summary>
+                        {d.detail} {d.hint}
+                      </details>
+                    )}
                   </p>
                 ))}
                 {env.urls
@@ -446,6 +465,20 @@ export function ServiceWorkspace({
                     </a>
                   ))}
               </section>
+              {overview && (
+                <ServiceResources
+                  key={JSON.stringify([
+                    app.project,
+                    app.name,
+                    name,
+                    editorTarget,
+                  ])}
+                  project={app.project}
+                  app={app.name}
+                  environment={name}
+                  component={editorTarget}
+                />
+              )}
               {deployments && env.envType === "preview" && (
                 <PinControls
                   project={app.project}
@@ -505,6 +538,15 @@ export function ServiceWorkspace({
               environment={env.envType === "preview" ? "" : name}
             />
           )}
+          {tab === "Metrics" && (
+            <ServiceResources
+              key={JSON.stringify([app.project, app.name, name, editorTarget])}
+              project={app.project}
+              app={app.name}
+              environment={name}
+              component={editorTarget}
+            />
+          )}
           {tab === "Logs" &&
             (status && status.phase !== "not_deployed" ? (
               <ServiceLogs
@@ -547,18 +589,30 @@ export function ServiceWorkspace({
                         ? "Inherits project variables"
                         : "Uses curated variables"}
                     </p>
-                    {variables.envVars.map((v) => (
-                      <div key={v.name} className={row}>
-                        <code>{v.name}</code>
-                        <span>
-                          {v.fromSecret
-                            ? "Secret reference"
-                            : v.fromConfig
-                              ? "Configuration reference"
-                              : "Local variable"}
-                        </span>
+                    <div className="overflow-hidden rounded-xl border border-slate-200">
+                      <div className="flex justify-between bg-slate-50 px-4 py-3 text-xs font-semibold">
+                        <span>Key</span>
+                        <span>Type</span>
                       </div>
-                    ))}
+                      {!variables.envVars.length && (
+                        <p className="p-4">No service overrides in {name}.</p>
+                      )}
+                      {variables.envVars.map((v) => (
+                        <div
+                          key={v.name}
+                          className="flex justify-between gap-4 border-t border-slate-100 px-4 py-3"
+                        >
+                          <code>{v.name}</code>
+                          <span>
+                            {v.fromSecret
+                              ? "Secret reference"
+                              : v.fromConfig
+                                ? "Configuration reference"
+                                : "Local variable"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </>
                 )}
                 <Link
@@ -607,8 +661,21 @@ export function ServiceWorkspace({
           )}
           {canInspect && (
             <ComponentDraftWorkspace data={app} onSaved={reload}>
-              <div className="invisible h-0 overflow-hidden [&_.component-inspector]:visible">
+              <EditorVisibility.Provider value={!editingCluster && !compare}>
                 <ComponentsTable
+                  serviceScope={{
+                    component: editorTarget!,
+                    title: [service.name, template].filter(Boolean).join(" · "),
+                    clusters: (environment) => {
+                      const observed = envs.find(
+                        (e) => e.envName === environment,
+                      )?.status.clusters;
+                      return observed?.length
+                        ? observed.map((c) => c.clusterRef)
+                        : targets(app, environment, org);
+                    },
+                    editCluster,
+                  }}
                   data={app}
                   components={app.components}
                   project={project.sourceProject!}
@@ -617,13 +684,14 @@ export function ServiceWorkspace({
                   onCompare={() => setCompare(true)}
                   onUpgrade={() => choose("Deployments")}
                 />
-              </div>
+              </EditorVisibility.Provider>
             </ComponentDraftWorkspace>
           )}
           {!canInspect &&
             env.envType !== "preview" &&
             params.get("editor") === "values" && (
               <ComponentDrawer
+                service
                 open={!compare}
                 title={service.name}
                 context="Service configuration"
@@ -652,6 +720,7 @@ export function ServiceWorkspace({
           )}
           {compare && (
             <ComponentDrawer
+              service
               open
               title="Compare environments"
               context={service.name}
@@ -663,16 +732,75 @@ export function ServiceWorkspace({
           )}
           {tab === "Settings" && (
             <section className={panel}>
-              <h2 className={heading}>Service details</h2>
+              <div className={row}>
+                <h2 className={heading}>Service details</h2>
+                <span>
+                  {template} {version}
+                </span>
+              </div>
               <p>Service ID · {service.id}</p>
-              {env.envType !== "preview" && (
-                <Link to={configure("settings")} className={primary}>
-                  Edit service settings
+              <div className="flex flex-wrap gap-3">
+                {env.envType !== "preview" && (
+                  <Link to={configure("settings")} className={primary}>
+                    Edit service settings
+                  </Link>
+                )}
+                <button className={button} onClick={() => setCompare(true)}>
+                  Compare environments
+                </button>
+              </div>
+              <details className="border-t border-slate-200 pt-4">
+                <summary className="cursor-pointer font-semibold">
+                  Delivery &amp; clusters
+                </summary>
+                <p className="mt-2">
+                  {app.deliveryMode === "direct" ? "Direct" : "Pipeline"} ·{" "}
+                  {name} · {clusters.join(", ") || "No targets reported"}
+                </p>
+                <Link className="text-blue-700" to={projectTab("deployments")}>
+                  Project deployments →
                 </Link>
-              )}
-              <button className={button} onClick={() => setCompare(true)}>
-                Compare environments
-              </button>
+              </details>
+              <details className="border-t border-slate-200 pt-4">
+                <summary className="cursor-pointer font-semibold">
+                  Workload &amp; previews
+                </summary>
+                <p className="my-2">
+                  {service.kind} · {service.stateful ? "Stateful" : "Stateless"}{" "}
+                  · {env.namespace}
+                </p>
+                <Link className="text-blue-700" to={projectTab("previews")}>
+                  Preview environments →
+                </Link>
+              </details>
+              <details className="border-t border-slate-200 pt-4">
+                <summary className="cursor-pointer font-semibold">
+                  Image tracking
+                </summary>
+                <p className="my-2 font-mono text-xs">
+                  {state?.image || state?.tag || "No image reported"}
+                </p>
+                <button
+                  className="text-blue-700"
+                  onClick={() => choose("Deployments")}
+                >
+                  View deployments →
+                </button>
+              </details>
+              <details className="border-t border-slate-200 pt-4">
+                <summary className="cursor-pointer font-semibold">
+                  Notifications &amp; change reviews
+                </summary>
+                <p className="my-2">
+                  Delivery notifications are managed in project settings.
+                </p>
+                <button
+                  className="text-blue-700"
+                  onClick={() => choose("Change reviews")}
+                >
+                  View change reviews →
+                </button>
+              </details>
               <Link className="block text-blue-700" to={projectTab("settings")}>
                 Project settings →
               </Link>
@@ -684,15 +812,6 @@ export function ServiceWorkspace({
         <footer className="flex flex-wrap gap-4 text-sm text-blue-700">
           <span className="text-slate-500">Project tools</span>
           <Link to={projectTab("previews")}>Previews</Link>
-          <Link
-            to={
-              source
-                ? legacy + "?component=" + encodeURIComponent(source)
-                : legacy
-            }
-          >
-            Open legacy app
-          </Link>
         </footer>
       )}
     </div>

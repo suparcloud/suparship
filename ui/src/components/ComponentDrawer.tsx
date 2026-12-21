@@ -8,6 +8,7 @@ export function ComponentDrawer({
   title,
   onClose,
   children,
+  service = false,
   context = "Component workspace",
   description = "Drafts stay here when you close the drawer. Save to publish.",
 }: {
@@ -15,6 +16,7 @@ export function ComponentDrawer({
   title: string;
   onClose: () => void;
   children: ReactNode;
+  service?: boolean;
   context?: string;
   description?: string;
 }) {
@@ -49,7 +51,7 @@ export function ComponentDrawer({
       aria-modal="false"
       aria-label={title}
       tabIndex={-1}
-      className={`component-inspector fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_16px_64px_-12px_rgba(15,42,58,0.28)] outline-none `}
+      className={`component-inspector ${service ? (wide ? "service-inspector wide" : "service-inspector") : ""} fixed inset-y-3 right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_16px_64px_-12px_rgba(15,42,58,0.28)] outline-none `}
       style={{
         display: open ? undefined : "none",
         width: wide
@@ -59,7 +61,7 @@ export function ComponentDrawer({
     >
       <div
         role="separator"
-        aria-label="Resize component drawer"
+        aria-label={service ? "Resize service configuration" : "Resize component drawer"}
         aria-orientation="vertical"
         aria-valuenow={width}
         aria-valuemin={360}
@@ -94,9 +96,9 @@ export function ComponentDrawer({
         <div>
           <span className="inspector-kicker">{context}</span>
           <h2 className="text-lg font-semibold tracking-tight text-gray-900">{title}</h2>
-          <p className="mt-1 text-xs text-gray-500">
+          {description && <p className="mt-1 text-xs text-gray-500">
             {description}
-          </p>
+          </p>}
         </div>
         <div className="flex gap-2">
           <button
@@ -108,7 +110,7 @@ export function ComponentDrawer({
           </button>
           <button
             type="button"
-            aria-label="Close component drawer"
+            aria-label={service ? "Close service configuration" : "Close component drawer"}
             onClick={onClose}
             className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-600 hover:bg-gray-50 focus-visible:outline-cyan-600"
           >

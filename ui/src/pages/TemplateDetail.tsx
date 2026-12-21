@@ -1,3 +1,4 @@
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { useContext } from "react";
 import { DraftContext } from "../components/TemplateDraft";
 
@@ -591,9 +592,7 @@ export function PlatformOverridesEditor({
           ) : (
             <p className="mt-0.5 mb-4 max-w-2xl text-sm text-gray-500">
               Org-specific Helm values layered on top of this template's
-              defaults, per environment and per cluster — applied to every app
-              using it. Sits below per-app overrides (developers can still
-              override). Stored separately from the template, so an external
+              defaults, per environment and per cluster. <WorkspaceCopy workspace="Service overrides take precedence." classic="App overrides take precedence." /> Stored separately from the template, so an external
               sync won't clobber it. Simple per-cluster values can use{" "}
               <code className="font-mono">{"((platform.cluster))"}</code> or
               cluster-scoped <code className="font-mono">{"((vars.*))"}</code>;
@@ -675,7 +674,7 @@ export function PlatformOverridesEditor({
                 Applied to <span className="font-medium">every preview</span> of
                 apps using this template, layered on the preview's base env and{" "}
                 <span className="font-medium">
-                  below each app's own preview override
+                  <WorkspaceCopy workspace="below each service’s preview override" classic="below each app's own preview override" />
                 </span>{" "}
                 — apps can still modify or extend. Preview-only: stable envs are
                 unaffected.
@@ -702,7 +701,7 @@ export function PlatformOverridesEditor({
                 </p>
               )}
               <p className="mt-1 text-xs text-gray-400">
-                Preview omits per-app overrides and{" "}
+                Preview omits <WorkspaceCopy workspace="service overrides" classic="per-app overrides" /> and{" "}
                 <code className="font-mono">{"((…))"}</code> token resolution —
                 applied at deploy.
               </p>

@@ -94,7 +94,7 @@ export function AppShell() {
                       : "flex-1 overflow-y-auto p-6"
                 }
               >
-                <ReadFreshness />
+                {!preview && <ReadFreshness />}
                 {preview && user?.role === "org_admin" && (
                   <SettingsNavigation />
                 )}

@@ -127,6 +127,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 
 	// Org-level read endpoints — authenticated users only.
 	mux.HandleFunc("GET /api/v1/org", rh.auth.requireAuth(rh.reads.wrap(rh.handleGetOrg)))
+	mux.HandleFunc("PUT /api/v1/org/profile", requireOrgAdmin(rh.requireOrgAdmin(rh.updateProfile)))
 	// Local users (basic-auth escape hatch, invite-provisioned) — org_admin only.
 	mux.HandleFunc("GET /api/v1/org/users", requireOrgAdmin(rh.requireOrgAdmin(rh.handleListLocalUsers)))
 	mux.HandleFunc("POST /api/v1/org/users", requireOrgAdmin(rh.requireOrgAdmin(rh.handleCreateLocalUser)))
@@ -469,6 +470,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		// Pin an app to a different template version + re-publish. Mirrors
 		// /sync's "manage" tier — bumping the chart bytes Argo deploys is a
 		// publishable change, not a read-only one.
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/resources", viewProject(rh.appHandler.serviceResources))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/upgrade-template", manageProject(rh.appHandler.handleUpgradeAppTemplate))
 		if rh.appHandler.logsProvider != nil {
 			mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/logs", viewProject(rh.appHandler.handleGetAppLogs))

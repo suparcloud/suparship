@@ -1,3 +1,4 @@
+import { ReadFreshness } from "./ReadFreshness";
 import { Layers, ChevronRight, Menu } from "lucide-react";
 import { useNativeProjects, nativeProjectPath } from "../lib/nativeProjects";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -46,6 +47,7 @@ export function Header({
       </div>
       {user && (
         <div className="flex items-center gap-3">
+          {preview && <ReadFreshness compact />}
           <button
             type="button"
             aria-pressed={preview}
@@ -73,7 +75,7 @@ export function Header({
 
 function Breadcrumbs() {
   const catalog = useNativeProjects();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const [, section, id, , child] = pathname.split("/");
   const project =
     section === "projects" && catalog.mode === "native"
@@ -84,7 +86,7 @@ function Breadcrumbs() {
     "legacy-projects": "Legacy projects",
     assistant: "Assistant",
     templates: "Templates",
-    settings: "Organization settings",
+    settings: pathname === "/settings/gitops" && new URLSearchParams(search).get("view")==="commits" ? "GitOps" : "Organization settings",
     previews: "Previews",
     approvals: "Approvals",
     deployments: "Deployments",

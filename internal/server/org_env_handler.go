@@ -137,6 +137,9 @@ func (rh *rbacHandler) handleCreateOrgEnvironment(w http.ResponseWriter, r *http
 		order = len(org.Environments) + 1
 	}
 
+	if req.BaseDomain == "" {
+		req.BaseDomain = org.BaseDomain
+	}
 	newEnv := rbac.OrgEnvironment{
 		Name:        req.Name,
 		DisplayName: req.DisplayName,

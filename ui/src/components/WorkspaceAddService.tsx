@@ -22,6 +22,7 @@ export function WorkspaceAddService({
   return (
     <ComponentDraftWorkspace data={app} onSaved={onSaved}>
       <ComponentsTable
+        manageServices
         data={app}
         components={app.components ?? []}
         currentEnv={current}

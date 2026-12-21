@@ -100,6 +100,7 @@ export interface PreviewGroupsResponse {
 }
 
 export interface OrgInfo {
+  baseDomain?: string;
   name: string;
   displayName: string;
   createdAt?: string;
