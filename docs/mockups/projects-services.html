@@ -155,13 +155,13 @@ const ok=(s='Healthy')=>`<span class="pill green"><i class="dot"></i>${s}</span>
 const title=(s,extra='')=>`<div class="head title"><h2>${s}</h2>${extra}</div>`
 function table(cols,rows){return `<div class="panel"><table><thead><tr>${cols.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')}</tbody></table></div>`}
 const service=(name,k,v,live,r=1)=>({name,k,versions:[v,live],rep:[r,r],log:['info','info'],cpu:12+k*8,mem:24+k*9})
-const project=(name,desc,m,services)=>({name,desc,m,services,previews:[],pin:'',changes:[],approvals:[]})
+const project=(name,desc,m,services)=>({name,desc,m,services,config:{Variables:[['APP_ENV','Project · staging','Staging'],['APP_ENV','Project · prod','Production']],Secrets:[]},previews:[],pin:'',changes:[],approvals:[]})
 let projects=[project('Shipnotes','Collaborative notes platform',4,[service('frontend',0,'1.4.2','1.4.1',2),service('api',1,'2.1.0','2.0.4',2),service('worker',2,'1.2.0','1.2.0'),service('db',3,'16.4','16.4')]),project('VoiceAI','Real-time voice assistants',5,[service('gateway',1,'3.2.1','3.2.1',3),service('transcriber',2,'1.1.4','1.1.3')]),project('Insights','Analytics and reporting',6,[service('dashboard',0,'1.7.0','1.7.0'),service('events',1,'1.5.2','1.5.2'),service('warehouse',3,'16.4','16.4')])]
 let historyRows=[[0,1,0,'2.1.0','12 min ago'],[1,0,1,'3.2.1','48 min ago'],[0,0,0,'1.4.2','2 hours ago'],[2,0,1,'1.7.0','4 hours ago'],[0,1,1,'2.0.4','Yesterday'],[0,1,0,'2.0.9','Yesterday'],[0,2,0,'1.2.0','Yesterday'],[0,3,1,'16.4','3 days ago']]
 let pi=-1,si=-1,tab='Overview',env=0,p,s,timer,seq=42,draft={},projectFilters=''
 const envName=e=>e?'Production':'Staging', ver=(a,e)=>a.versions[e]?(a.resolved?'Release ':a.k===3?'PostgreSQL ':'v')+a.versions[e]:'Not deployed'
 function go(a=-1,b=-1,c='Overview'){closeModal();$('rail').classList.remove('show');let hash=[a,b,c,env].join('/');if(location.hash.slice(1)===hash)render();else location.hash=hash}
-function navigate(){let [a,b,c,e]=decodeURIComponent(location.hash.slice(1)).split('/');pi=projects[a]?+a:-1;p=projects[pi];si=p?.services[b]?+b:-1;s=p?.services[si];tab=c||'Overview';env=e==='1'?1:0;closeModal();render();scrollTo(0,0)}
+function navigate(){if(drawer.open)drawer.close();let [a,b,c,e]=decodeURIComponent(location.hash.slice(1)).split('/');pi=projects[a]?+a:-1;p=projects[pi];si=p?.services[b]?+b:-1;s=p?.services[si];tab=c||'Overview';env=e==='1'?1:0;closeModal();render();scrollTo(0,0)}
 onhashchange=navigate
 function msg(t){clearTimeout(timer);$('toast').textContent=t;timer=setTimeout(()=>$('toast').textContent='',3700)}
 function closeModal(){$('modal').close()}
@@ -195,7 +195,7 @@ function workspace(){
 let db=s?.k===3, tabs=s?['Overview','Infrastructure','Settings','Compare','Deployments','Logs','Metrics','Variables',...(db?['Storage']:s.k===2?[]:['Networking'])]:['Overview','Deployments','Releases','Previews','Variables','Access']
 if(!tabs.includes(tab))tab='Overview'
 let direct=s?.chart[0].mode==='Direct';let ready=!s||s.versions[env]
-let header=`<div class="head"><div class="row">${icon(s?s.k:p.m,'big')}<div><h1>${s?.name||p.name}</h1><p>${s?s.chart[env].name+' '+s.chart[env].version+' · '+ver(s,env):p.desc}</p></div></div><div class="group">${envSelect()}${!s?btn('Add service','newService()','','Plus'):''}${direct?(db&&ready?btn('Connect','connect()'):'')+btn('Deploy values','directDeploy()','primary'):db?(!s.versions[1]?btn('Promote','review()','primary'):'')+(ready?btn('Connect','connect()','primary','Cable'):''):(!env&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn(s?'Deploy':'Deploy project','deploy()','','Rocket'):'')+(p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn('Promote','review()','primary','ArrowUpRight'):'')}</div></div><div class="tabs">${tabs.map(t=>btn(t,`go(pi,si,'${t}')`,'tab '+(tab===t?'active':''))).join('')}</div>`
+let header=`<div class="head"><div class="row">${icon(s?s.k:p.m,'big')}<div><h1>${s?.name||p.name}</h1><p>${s?s.chart[env].name+' '+s.chart[env].version+' · '+ver(s,env):p.desc}</p></div></div><div class="group">${envSelect()}${!s?btn('Add service','newService()','','Plus'):''}${direct?(db&&ready?btn('Connect','connect()'):'')+btn('Deploy values','directDeploy()','primary'):db?(!s.versions[1]?btn('Promote','review()','primary'):'')+(ready?btn('Connect','connect()','primary','Cable'):''):(!env&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn(s?'Deploy':'Deploy project','deploy()','','Rocket'):'')+(p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn('Promote','review()','primary','ArrowUpRight'):'')}</div></div><div class="tabs">${tabs.map(t=>btn(t==='Variables'?'Variables &amp; secrets':t,`go(pi,si,'${t}')`,'tab '+(tab===t?'active':''))).join('')}</div>`
 if(p.pin&&!env)header+=`<div class="notice row">${I('Pin')}Staging is pinned to ${p.pin}. Deployments are paused.${btn('Unpin',"p.pin='';render()")}</div>`
 if(p.approvals.length)header+=`<div class="notice row">${I('Clock')}${p.approvals.length} production request awaiting review${btn('Review',"go(-1,-1,'Approvals')")}</div>`
 if(!ready&&direct)return header+'<div class="panel pad">No deployment here yet. Deploy values to start this environment.</div>'
@@ -205,7 +205,7 @@ if(tab==='Deployments')return header+activity(rows)
 if(tab==='Releases')return header+title('Staging → Production',btn('Review release','review()','primary'))+compare(p.services.map((_,i)=>i))+title('Production history')+activity(historyRows.filter(a=>a[0]===pi&&a[2]===1))
 if(tab==='Previews')return header+title('Preview environments',btn('Create preview','preview()','primary','Plus'))+(p.previews.length?table(['Branch','Status','Staging'],p.previews.map((v,i)=>[v,ok('Ready'),btn(p.pin===v?'Unpin':'Pin to staging',`pin(${i})`)])):'<div class="panel pad">Create an isolated environment to review a branch before release.</div>')
 if(tab==='Access')return header+title('Project access',btn('Grant access','teamGrant()','','Plus'))+table(['Member','Role',''],[['Alex Morgan','Admin','You'],...(p.grants||[]).map((a,i)=>[a[0],a[1],btn('Remove',`p.grants.splice(${i},1);render()`)])])
-if(tab==='Variables')return header+refs()+title('Environment variables',!env?btn('Add variable','variable()','','Plus'):'')+table(['Name','Value','Scope'],[['APP_ENV',envName(env),'Project'],...Object.entries(p.vars||{}).filter(([k,v])=>v[env]).map(([k,v])=>[k,v[env],'Project']),...(s?[['LOG_LEVEL',s.log[env],'Service'],...Object.entries(s.vars||{}).filter(([k,v])=>v[env]).map(([k,v])=>[k,v[env],'Service'])]:[])])+'<p>Demo values only. Never enter real secrets.</p>'
+if(tab==='Variables')return header+workloadPanel()
 if(tab==='Logs')return header+title('Runtime logs',`<div class="search">${I('Search')}<input aria-label="Filter logs" placeholder="Filter logs" oninput="logs(this.value)"></div>`)+'<pre id="logs">'+logText('')+'</pre>'
 if(tab==='Metrics')return header+stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],['Restarts',0]])+title('Resource usage · last hour')+`<div class="panel pad stack">${['CPU','Memory'].map((v,i)=>`<div class="between"><b>${v}</b>${spark(i)}</div>`).join('')}</div>`
 if(tab==='Storage'&&s.resolved&&!s.resolved[env].persistence?.enabled)return header+'<p>Persistence disabled in this environment.</p>'
@@ -224,14 +224,14 @@ function settings(){if(s.resolved)return chartSettings()
  let t=s.chart[env]
  if(t.mode==='Direct')return '<div class="panel pad"><h2>Environment values</h2><pre>'+yaml(s,env)+'</pre>'+btn('Edit replicas','directDeploy()')+'</div>'
  return `<div class="panel pad form"><h2>Helm configuration · ${s.chart[env].name} ${s.chart[env].version}</h2>${env||s.k===3?'<p>'+(s.k===3?'Database changes require a separate maintenance review.':'Production changes are promoted from staging.')+'</p>':`<form onsubmit="event.preventDefault();configure()">${controls(s.chart[0],s.rep[0],s.values[0])}
-<label>Log level<select id="level">${['info','debug','warn','error'].map(l=>`<option ${s.log[0]===l?'selected':''}>${l}</option>`).join('')}</select></label>${btn('Review changes','','primary','GitCompare')}</form>`}</div>`}
+<label>Helm log level<select id="level">${['info','debug','warn','error'].map(l=>`<option ${s.log[0]===l?'selected':''}>${l}</option>`).join('')}</select></label>${btn('Review changes','','primary','GitCompare')}</form>`}</div>`}
 function configure(){let r=+$('rep').value,l=$('level').value;let value=+$('custom').value;if(value===s.values[0]&&r===s.rep[0]&&l===s.log[0])return msg('No changes to deploy');draft={r,l,value};modal('Review staging changes',`<code>${pathFor(p,s,0)}</code><p>${p.name} / ${s.name}</p><br>${table(['Setting','Current','Proposed'],[[s.chart[0].key,s.values[0],value],['Replicas',s.rep[0],r],['Log level',s.log[0],l]].filter(a=>a[1]!==a[2]))}`,'Deploy to staging','applySettings()')}
 function applySettings(){if(p.pin)return msg('Unpin staging first');s.values[0]=draft.value;s.rep[0]=draft.r;s.log[0]=draft.l;ship([si],0);go(pi,si);msg('Configuration deployed to staging')}
 function ship(ids,e){record(p,ids,e);for(let i of ids){let a=p.services[i];if(e){a.values[1]=a.values[0];a.chart[1]=a.chart[0];a.versions[1]=a.versions[0];a.rep[1]=a.chart[0].web&&!a.explicit?a.chart[0].prod:a.rep[0];if(a.mirrored)a.mirrored[1]=a.mirrored[0];a.log[1]=a.log[0];if(a.resolved){let next=resolveChart(a.chart[0],a.inputs[0],p,1,defaults,undefined,a.name);if(a.chart[0].mode==='Pipeline'){let key=a.chart[0].tagKey,tag=readPath(a.resolved[0],key);if(tag!=null)writePath(next,key,tag)}setChart(a,1,a.inputs[0],next)}}else if(a.k!==3){a.versions[0]=a.versions[0].replace(/[0-9]+$/,n=>String(+n+1))}historyRows.unshift([pi,i,e,a.versions[e],'Just now'])}seq++}
 function deploy(){if(p.pin)return msg('Unpin staging first');let ids=s?[si]:p.services.map((a,i)=>i).filter(i=>p.services[i].k!==3&&p.services[i].chart[0].mode!=="Direct");draft={ids};modal('Deploy to staging',`<p>Build a new patch version and sync each Argo CD Application.</p><div class="trace title">${ids.map(i=>pathFor(p,p.services[i],0)).join('<br>')}</div><p>Databases are managed separately.</p>`,'Deploy',"ship(draft.ids,0);closeModal();render();msg('Staging deployed')")}
 
 function compare(ids,x=p){return table(['Service','Staging','Production'],ids.map(i=>{let y=x.services[i];return [y.name,ver(y,0),ver(y,1)]}))}
-const signature=(x,ids)=>JSON.stringify(ids.map(i=>{let y=x.services[i];return [y.versions,y.rep,y.log,y.vars,y.values]}))
+const signature=(x,ids)=>JSON.stringify([x.config,x.refs,ids.map(i=>{let y=x.services[i];return [y.versions,y.rep,y.log,y.config,y.refs,y.values]})])
 function review(){
  if(p.pin)return msg('Unpin staging first')
  let ids=(s?[si]:p.services.map((_,i)=>i)).filter(i=>{let y=p.services[i];return y.chart[0].mode!=='Direct'&&y.versions[0]!==y.versions[1]})
@@ -271,7 +271,7 @@ function newService(){go(pi,-1,'Templates')}
 function preview(){modal('Create preview',field('Branch','[a-zA-Z0-9_./\\-]+','feature/search'),'Create preview',"p.previews.push(esc($('entry').value));closeModal();render()")}
 function pin(i){p.pin=p.pin===p.previews[i]?'':p.previews[i];env=0;go(pi,-1,'Previews')}
 function grant(){modal('Grant access',field('Person or team','[A-Za-z0-9@. ]+','VoiceAI')+'<select id="role"><option>Developer</option><option>Viewer</option></select>','Grant access',"(p.grants??=[]).push([esc($('entry').value),$('role').value]);closeModal();render()")}
-function variable(){modal('Add staging variable',field('Name','[A-Z][A-Z0-9_]*','REGION')+field('Demo value only','.+','west','val')+'<p>Scoped to staging. Never enter secrets.</p>','Save',"((s||p).vars??={})[$('entry').value]=[esc($('val').value),null];closeModal();render()")}
+
 function connect(){modal('Connect to PostgreSQL',`<p>Private endpoint · ${envName(env)}</p><div class="trace title">${s.name}.internal:${esc(s.resolved?.[env]?.service?.port||5432)}</div><p>Database · ${esc(s.resolved?.[env]?.auth?.database||'app')} · See Variables for credential references.</p>`)}
 function backup(){(s.backups??=[[],[]])[env].push(1);render();msg('Backup complete')}
 
@@ -399,8 +399,7 @@ function gitops(){
 const defaults={region:'eu-west',domain:'demo.example',secret:'shipnotes-db.password'}
 const edit=(k,label,v,kind='text')=>`<label>${label}<input required id="${k}" type="${kind}" value="${esc(v)}" ${kind==='number'?'min="1" max="12"':''}></label>`
 function refs(){
- let y=s||p
- return title('Secret references',btn('Bind reference','bindRef()'))+table(['Scope','Environment','Variable','Provider','Reference'],[...(p.refs||[]),...(s?.refs||[])].map(a=>a.map(esc)))+'<p>Runtime references only. Secret values stay outside Git.</p>'
+ return title('Secret references',shared.level%2?btn('Bind reference','bindRef()'):'')+table(['Scope','Environment','Variable','Provider','Reference'],[...(p.refs||[]),...(s?.refs||[])].map(a=>a.map(esc)))+'<p>Bind references in an individual environment. Secret values stay outside Git.</p>'
 }
 function bindRef(){
  const [name,key]=defaults.secret.split('.')
@@ -413,7 +412,8 @@ function bindRef(){
 function saveRef(){
  const y=s||p,k=$('envKey').value
  if(!/^[A-Z_][A-Z_0-9]*$/.test(k))return $('envKey').setCustomValidity('Use an uppercase variable name'),$('envKey').reportValidity()
- y.refs=(y.refs||[]).filter(r=>r[1]!==envName(env)||r[2]!==k)
+ if(typeConflict(k,'Secrets'))return $('envKey').setCustomValidity('This key already holds a variable'),$('envKey').reportValidity()
+ clearConfigKey('Secrets',k)
  y.refs.push([s?'Service':'Project',envName(env),k,$('provider').value,$('secretName').value+'.'+$('secretKey').value])
  closeModal();render()
 }
@@ -449,7 +449,7 @@ function applyDirect(){
  go(pi,si,'Infrastructure')
 }
 function compareEnv(){
- return title('Compare environments')+table(['Setting','Staging','Production'],[['Version',ver(s,0),ver(s,1)],['Replicas',s.rep[0],s.versions[1]?s.rep[1]:'—'],...Object.entries({...p.vars,...s.vars}).map(([k,v])=>[k,v[0]||'—',v[1]||'—'])])+`<div class="grid">${[0,1].map(e=>`<div>${title(envName(e))}<pre>${s.versions[e]?yaml(s,e):'Undeployed'}</pre></div>`).join('')}</div>`
+ return title('Compare environments')+table(['Setting','Staging','Production'],[['Version',ver(s,0),ver(s,1)],['Replicas',s.rep[0],s.versions[1]?s.rep[1]:'—'],...compareConfig()])+`<div class="grid">${[0,1].map(e=>`<div>${title(envName(e))}<pre>${s.versions[e]?yaml(s,e):'Undeployed'}</pre></div>`).join('')}</div>`
 }
 
 
@@ -1191,7 +1191,73 @@ const shared={level:0,n:'prod',c:'us-east',query:'',only:false}
 const scopeNames=['Organization','Environment','Cluster','Cluster + environment']
 const scopePath=(n,c)=>['Organization','env/'+n,'cluster/'+c,'cluster/'+c+'/env/'+n]
 const scopeTitle=s=>s.replace('/env/',' · ').replace('env/','Environment · ').replace('cluster/','Cluster · ')
-const scopeKey=()=>scopePath(shared.n,shared.c)[shared.level]
+
+const ownerConfig=owner=>owner.config??={Variables:[],Secrets:[]}
+function configLayers(n,c,project=p,service=s){
+ const layers=scopePath(n,c).map(key=>[key,ops])
+ for(const [label,owner] of [['Project',project],['Service',service]]){
+ if(!owner)break
+ const store=owner.config||{Variables:[],Secrets:[]}
+ layers.push([label+' · All environments',store],[label+' · '+n,store,owner])
+ }
+ return layers
+}
+function layerEntries([source,store,owner],kind,n){
+ const entries=store[kind].filter(r=>r[1]===source)
+ if(owner&&kind==='Secrets'){
+ for(const [label,environment,key,provider,ref] of owner.refs||[]){
+ if(environment===envName(n==='prod')&&!label.includes(' · '))entries.push([key,source,ref,provider])
+ }
+ }
+ return entries
+}
+function configRows(kind,n,c,depth,project=p,service=s){
+ const result=new Map()
+ for(const layer of configLayers(n,c,project,service).slice(0,depth+1)){
+ for(const row of layerEntries(layer,kind,n))result.set(row[0],row)
+ }
+ return [...result.values()]
+}
+function workloadPanel(){
+ const d=shared,n=stage(env),owner=s||p
+ if(d.owner!==owner||d.n!==n){
+ if(!d.owner||d.n!==n)d.c=activeFor(n)
+ Object.assign(d,{owner,n,level:s?7:5,query:'',only:false,filter:'All types'})
+ }
+ if(!targetsFor(n).includes(d.c))d.c=activeFor(n)
+ const all=d.level%2===0
+ const level=s?7:5
+ return `<div class="head"><div><h2>Variables &amp; secrets</h2><p>${s?'Service':'Project'} · ${esc(owner.name)}</p></div>
+ ${s?btn('Project settings',"go(pi,-1,'Variables')"):''}</div>
+ <div class="group" id="configScopes">Scope
+ ${namesEnv().filter(k=>['staging','prod'].includes(k)).map(k=>btn(envName(k==='prod')+' only',`chooseWorkloadScope(${k==='prod'?1:0},${level})`,!all&&n===k?'primary':'')).join('')}
+ ${btn('All environments',`chooseWorkloadScope(${env},${level-1})`,all?'primary':'')}
+ <label>Inspect cluster${choices('sharedCluster',targetsFor(n),d.c,"scopeChange('c',this.value)")}</label></div>
+ <p>${all?'Editing defaults for both environments. Environment overrides stay in place.':'Changes apply to every cluster in '+envName(env)+'.'} ${s?'Only this Service changes.':'All Services inherit these values unless they override them.'}</p>
+ <p>Inherited values reflect ${n} on ${d.c}. Select a source to inspect inheritance.</p>
+ ${configurationTable(d)}
+ ${refs()}`
+}
+function chooseWorkloadScope(e,level){
+ if(e!==env)shared.c=activeFor(stage(e))
+ Object.assign(shared,{level,n:stage(e),owner:s||p,query:'',only:false,filter:'All types'})
+ env=e;go(pi,si,'Variables')
+}
+function clearConfigKey(kind,key){
+ const store=p?ownerConfig(s||p):ops
+ store[kind]=store[kind].filter(r=>r[0]!==key||r[1]!==scopeKey())
+ if(p&&kind==='Secrets'&&shared.level%2){
+ const owner=s||p
+ owner.refs=(owner.refs||[]).filter(r=>r[0].includes(' · ')||r[1]!==envName(env)||r[2]!==key)
+ }
+}
+function compareConfig(){
+ const values=[0,1].map(e=>new Map(configRows('Variables',stage(e),activeFor(stage(e)),7).map(([k,,v])=>[k,v])))
+ return [...new Set(values.flatMap(m=>[...m.keys()]))].map(k=>[esc(k),...values.map(m=>esc(m.get(k)??'—'))])
+}
+
+
+const scopeKey=()=>configLayers(shared.n,shared.c)[shared.level][0]
 function sharedRows(kind,n,c,depth=3){
  const result=new Map()
  for(const key of scopePath(n,c).slice(0,depth+1)){
@@ -1206,6 +1272,7 @@ function scopeChange(key,v){
  shared.filter='All types';shared.query='';shared.only=false;render()
 }
 function sharedPanel(){
+ if(shared.owner)Object.assign(shared,{level:0,owner:null,query:'',only:false,filter:'All types'})
  const d=shared
  if(!namesEnv().includes(d.n))d.n=namesEnv()[0]
  if(d.level!==2&&!targetsFor(d.n).includes(d.c))d.c=targetsFor(d.n)[0]
@@ -1220,7 +1287,10 @@ function sharedPanel(){
  ${d.level&&(d.level!==2||bound.length)?`<label>${d.level===2?'Inspect inheritance for':'Environment'}${choices('sharedEnv',d.level===2?bound:namesEnv(),d.n,"scopeChange('n',this.value)")}</label>`:''}
  </div><p>${descriptions[d.level]}</p>
  <div class="flow">${scopePath(d.n,d.c).slice(0,d.level+1).filter(k=>k!=='env/').map(k=>`<span class="pill ${scopeKey()===k?'green':''}">${esc(scopeTitle(k))}</span>`).join(I('ArrowRight'))}</div></section>
- ${d.level?`<label style="display:block"><input type="checkbox" ${d.only?'checked':''} onchange="shared.only=this.checked;refreshShared()"> Defined here only</label>`:''}
+ ${configurationTable(d)}`
+}
+function configurationTable(d){
+ return `${d.level?`<label style="display:block"><input type="checkbox" ${d.only?'checked':''} onchange="shared.only=this.checked;refreshShared()"> Defined here only</label>`:''}
  <div class="panel title">
  <div class="group pad" id="sharedTools">
  <input type="search" aria-label="Search variables and secrets" placeholder="Search variables and secrets…" value="${esc(d.query)}" oninput="shared.query=this.value;refreshShared()">
@@ -1229,7 +1299,7 @@ function sharedPanel(){
  ${d.level===3&&!targetsFor(d.n).length?'':btn(d.level===2?'Add variables':'Add variables or secrets','editShared()','primary','Plus')}
  </div>
  <div id="sharedTables">${sharedTables()}</div></div>
- <p>${d.level===2?'Cluster secrets require an environment. '+(d.n?btn('Manage for '+d.n,"scopeChange('level',3)"):'Assign this cluster to an environment first.'):esc(ops.Backend[0][0])+' · Shared secrets stay masked. '+(d.level===3?'Other clusters with access to this environment vault may read its secrets.':'')} Select a scope to inspect inheritance. Use ((vars.NAME)) in Helm values.</p>`
+ <p>${p?'Secret contents stay masked. Select a scope to inspect inheritance.':d.level===2?'Cluster secrets require an environment. '+(d.n?btn('Manage for '+d.n,"scopeChange('level',3)"):'Assign this cluster to an environment first.'):esc(ops.Backend[0][0])+' · Shared secrets stay masked. '+(d.level===3?'Other clusters with access to this environment vault may read its secrets.':'')} ${p?'':'Select a scope to inspect inheritance. Use ((vars.NAME)) in Helm values.'}</p>`
 }
 function refreshShared(){$('sharedTables').innerHTML=sharedTables()}
 const displayValue=(kind,v)=>kind==='Secrets'?'••••••••':v===''?'<small>Empty string</small>':esc(v)
@@ -1238,9 +1308,9 @@ function sharedTables(){
  if(d.level===3&&!targetsFor(d.n).length)return '<p class="pad">Assign a cluster to manage overrides.</p>'
  const rows=(d.level===2?['Variables']:['Variables','Secrets']).flatMap(kind=>{
  if(d.filter&&d.filter!=='All types'&&kind!==d.filter&&d.level!==2)return []
- return sharedRows(kind,d.n,d.c,d.level).filter(([k,s])=>(!d.only||s===scope)&&k.toLowerCase().includes(d.query.trim().toLowerCase())).map(([k,source,v])=>{
+ return configRows(kind,d.n,d.c,d.level).filter(([k,s])=>(!d.only||s===scope)&&k.toLowerCase().includes(d.query.trim().toLowerCase())).map(([k,source,v])=>{
  const local=source===scope,secret=kind==='Secrets'
- const falling=sharedRows(kind,d.n,d.c,d.level-1).some(a=>a[0]===k)
+ const falling=configRows(kind,d.n,d.c,d.level-1).some(a=>a[0]===k)
  const args=`'${kind}','${k}'`
  return [`<code>${k}</code>`,secret?'<span class="secretBadge">secret</span>':'<span class="pill">variable</span>',`<code>${displayValue(kind,v)}</code>`,btn(esc(scopeTitle(source)),`traceShared(${args})`,'flat link')+`<small>${local?(falling?'Override':'Defined here'):'Inherited'}</small>`,`<div class="group">${btn(local?(secret?'Rotate':'Edit'):'Override',`editShared(${args})`)}${local?btn(falling?'Revert':'Delete',`deleteShared(${args})`,'flat'):''}</div>`]
  })
@@ -1249,11 +1319,11 @@ function sharedTables(){
 }
 
 function traceShared(kind,k){
- const d=shared,trail=scopePath(d.n,d.c).slice(0,d.level+1)
- const current=sharedRows(kind,d.n,d.c,d.level).find(r=>r[0]===k)
- modal('Inheritance · '+k,`<p>Most specific matching scope wins.</p>${table(['Scope','Value','State'],trail.filter(s=>s!=='env/'&&!(kind==='Secrets'&&s==='cluster/'+d.c)).map(s=>{
- const row=ops[kind].find(v=>v[0]===k&&v[1]===s)
- return [esc(scopeTitle(s)),row?displayValue(kind,row[2]):'—',row?(current===row?ok('Effective'):'Overridden'):'Inherits']
+ const d=shared,trail=configLayers(d.n,d.c).slice(0,d.level+1)
+ const current=configRows(kind,d.n,d.c,d.level).find(r=>r[0]===k)
+ modal('Inheritance · '+k,`<p>Most specific matching scope wins.</p>${table(['Scope','Value','State'],trail.filter(([s])=>s!=='env/'&&!(kind==='Secrets'&&s==='cluster/'+d.c)).map(layer=>{
+ const [s]=layer,row=layerEntries(layer,kind,d.n).find(v=>v[0]===k)
+ return [esc(scopeTitle(s)),row?displayValue(kind,row[2]):'—',row?(current[1]===s?ok('Effective'):'Overridden'):'Inherits']
  }))}`)
 }
 /** A literal dotenv subset: no shell execution or variable interpolation. */
@@ -1320,7 +1390,7 @@ function parseBulkConfig(source) {
 const drawer=$('configDrawer')
 drawer.onclose=()=>{if(!drawer.open)drawer.replaceChildren()}
 function editShared(kind='',key=''){
- const current=key&&sharedRows(kind,shared.n,shared.c,shared.level).find(r=>r[0]===key)
+ const current=key&&configRows(kind,shared.n,shared.c,shared.level).find(r=>r[0]===key)
  const heading=key?(current[1]!==scopeKey()?'Override ':kind==='Secrets'?'Rotate ':'Edit ')+key:shared.level===2?'Add variables':'Add variables or secrets'
  drawer.className=''
  drawer.innerHTML=`<small>CONFIGURATION</small><div class="between"><h2 id="drawerTitle">${heading}</h2><div class="group">
@@ -1374,11 +1444,16 @@ function importDraft(text,secret=false){
  $('bulkText').value=''
  }catch(e){$('sharedError').textContent=e.message}
 }
+function typeConflict(key,kind){
+ const other=kind==='Variables'?'Secrets':'Variables'
+ const environments=shared.level%2?[shared.n]:['staging','prod']
+ return environments.some(n=>targetsFor(n).some(c=>configRows(other,n,c,s?7:5).some(r=>r[0]===key)))
+}
 function checkDraft(){
  const entries=[],seen=new Set()
- let issue='',review=/prod/i.test(scopeKey())
+ let issue='',review=/prod|All environments/i.test(scopeKey())
  const known=new Map()
- for(const kind of ['Variables','Secrets'])for(const [k,s] of sharedRows(kind,shared.n,shared.c,shared.level))known.set(k,{kind,s})
+ for(const kind of ['Variables','Secrets'])for(const [k,s] of configRows(kind,shared.n,shared.c,shared.level))known.set(k,{kind,s})
  for(const row of drawer.querySelectorAll('.draftRow')){
  const key=row.querySelector('input').value.trim(),value=row.querySelector('textarea').value
  const secret=row.querySelector('[type=checkbox]')?.checked
@@ -1387,7 +1462,7 @@ function checkDraft(){
  const kind=secret?'Secrets':'Variables'
  if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))issue='Enter a valid key.'
  else if(seen.has(key))issue='Duplicate key '+key
- else if(known.has(key)&&known.get(key).kind!==kind)issue=key+' already uses the other type.'
+ else if(p?typeConflict(key,kind):known.has(key)&&known.get(key).kind!==kind)issue=key+' already uses the other type.'
  else if(secret&&!value)issue='Enter a fictional secret for '+key
  if(known.has(key))review=true
  seen.add(key)
@@ -1413,15 +1488,16 @@ function saveShared(){
  return
  }
  for(const {key,value,kind} of entries){
- ops[kind]=ops[kind].filter(([k,s])=>s!==scopeKey()||k!==key)
- ops[kind].push([key,scopeKey(),kind==='Secrets'?'demo-shared.'+key:value])
+ clearConfigKey(kind,key)
+ const store=p?ownerConfig(s||p):ops
+ store[kind].push([key,scopeKey(),kind==='Secrets'?'demo-shared.'+key:value])
  }
  drawer.close();shared.filter='All types';finishShared('Shared configuration saved')
 }
 
 function deleteShared(kind,k){
- const d=shared,prior=sharedRows(kind,d.n,d.c,d.level-1).find(r=>r[0]===k)
- modal((prior?'Revert ':'Delete ')+k+'?',`<p>Remove the entry from ${esc(scopeTitle(scopeKey()))}. ${prior?'Restores '+displayValue(kind,prior[2])+' from '+esc(scopeTitle(prior[1]))+'.':'No parent value will be inherited.'} More specific overrides stay in place.</p>`,prior?'Revert override':'Delete key',`ops.${kind}=ops.${kind}.filter(r=>r[0]!=='${k}'||r[1]!==scopeKey());finishShared('Entry removed')`)
+ const d=shared,prior=configRows(kind,d.n,d.c,d.level-1).find(r=>r[0]===k)
+ modal((prior?'Revert ':'Delete ')+k+'?',`<p>Remove the entry from ${esc(scopeTitle(scopeKey()))}. ${prior?'Restores '+displayValue(kind,prior[2])+' from '+esc(scopeTitle(prior[1]))+'.':'No parent value will be inherited.'} More specific overrides stay in place.</p>`,prior?'Revert override':'Delete key',`clearConfigKey('${kind}','${k}');finishShared('Entry removed')`)
 }
 function finishShared(t){closeModal();$('modal').replaceChildren();shared.query='';render();msg(t)}
 

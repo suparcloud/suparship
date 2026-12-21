@@ -9,7 +9,7 @@ This is a source-based review for the [interactive walkthrough](projects-service
 | Form · internal/tpl/model.go ValueField, ui/src/pages/TemplateDetail.tsx | Platform defines paths, developer supplies values | Number field, title, mirrored service port and optional replicas. String, enum, boolean and subtree editors need parity. |
 | Context · internal/platform/interpolate.go, ui/src/pages/PlatformSettings.tsx | Platform | Namespace, base domain, environment, REGION and illustrative managed envFrom names. Full token set, legacy delimiters and gateway settings need coverage. |
 | Service creation · ui/src/pages/NewService.tsx, ServiceDetail.tsx | Developer | Published Web snapshot to staging, configuration edits and inspection. Other sample charts have simplified forms. |
-| Variables and secrets · docs/secrets.md, cmd/suparship/secrets.go | Shared | Staging variables and scoped reference labels. No secret values, backend migration, rotation or actual injection. |
+| Variables and secrets · docs/secrets.md, cmd/suparship/secrets.go | Shared | Shared bulk editor, inherited variables, masked secret overrides and runtime references. No actual secret storage or injection. |
 | Registry storage and recovery · internal/tpl/registry_store.go, cmd/suparship/template_config_mirror.go | Platform | In-memory snapshots only. Kubernetes registry persistence and Git mirror recovery need separate tests. |
 | Projects and Services · cmd/suparship/product.go, ui/src/pages/NativeProjects.tsx | Developer | Project creation and catalog browsing. CLI and API round trips untested. |
 | Kargo and Argo CD · internal/tpl/model.go TemplateImage, docs/verified-release-promotion.md | Platform sets discovery, developer requests promotion | Repository, pattern and tag key displayed. Simulated approval and commit grouping. No registry polling, Freight verification or reconciliation. |
@@ -93,3 +93,9 @@ Changes last until reload. The example Service delivery flow still uses staging 
 ### Bulk configuration
 
 Use **Add variables or secrets** in the shared configuration table. Paste literal .env entries or two spreadsheet columns into a key field. Mark sensitive rows individually or use **Mark all as secrets**. Production and existing keys require confirmation. Close discards the entire draft. Cluster-wide entries support variables only. Choose a bound environment to edit cluster secrets. Shared secrets support rotation and remain masked.
+
+### Project and Service configuration
+
+Open [Shipnotes](projects-services.html#0/-1/Variables/0) and select **All environments** to set a Project default. Override REGION for staging, then visit [frontend](projects-services.html#0/0/Variables/0). Override it again and compare with [api](projects-services.html#0/1/Variables/0). Select a scope in the table to inspect the full path. Revert the frontend override to restore the Project value.
+
+The selected cluster supplies the platform values. Project defaults and then Project environment overrides take precedence. Service defaults and then Service environment overrides apply last. **All environments** edits defaults and leaves more specific entries in place. **Compare** shows effective variables for each environment’s active cluster. The workload demo models staging and production. Configuration is in memory and saving does not deploy workloads.
