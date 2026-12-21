@@ -132,4 +132,8 @@ Use fictional inputs only. Notification tests, review checks, invitations, crede
 - On Overview, **View infrastructure** opens Helm and GitOps details, sample manifests, resource events and cluster values. Use **More actions** for Argo CD and GitOps history.
 - In the configuration drawer, [Compare environments](projects-services.html#0/1/Compare/0) can copy selected saved settings and non-secret variables in either direction. [Deployments](projects-services.html#0/1/Deployments/0) shows promotion details and previous releases and supports redeploy and rollback.
 
+- **Deploy project** builds selected pipeline services. **Review release** lets you select eligible changes and inspect production versions, checks and replica counts by cluster. Existing production settings stay in place on promotion. Use **Compare environments** to move configuration explicitly. Production pipeline redeploys and rollbacks also go through Approvals. Direct deployments remain independent.
+- On [Service Overview](projects-services.html#0/0/Overview/1), compare ready replicas across targets. In staging, choose **Simulate failed pull**, inspect Logs and retry the pull to unblock promotion.
+- In Template Builder, choose an editing policy under **Developer form**. Automatic offers YAML when a form is absent. The other options demonstrate form-only, YAML-only, combined and platform-managed editing in the configuration drawer. These controls illustrate UI behavior only.
+
 The demo uses staging and production for release actions. Additional environments appear in settings. Validation, image discovery, delivery, notifications and reviews use simulated data. No Helm rendering, external writes or live checks run. Reloading resets the demo.
