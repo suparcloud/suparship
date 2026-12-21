@@ -5,8 +5,25 @@ aside{overflow-y:auto}aside>*{flex-shrink:0}.nav{padding:7px 12px}.label{margin-
 textarea{width:100%;background:#14213a;color:#def1ff;border:0;border-radius:8px;padding:15px;font:13px/1.6 monospace}summary{cursor:pointer;padding:10px 0;font-weight:600}#issue{color:#b53038}details{margin:6px 0}
 .flow{display:flex;align-items:center;gap:14px;overflow:auto;margin:18px 0}.flow>div{flex:1;min-width:145px}.flow svg{flex:none}.tabs{flex-wrap:wrap;gap:12px}.group{flex-wrap:wrap}textarea[hidden]{display:none}#opError{color:#ac3411}select{min-width:0}td{overflow-wrap:anywhere}#effective{margin-top:12px}#backend .provider{text-align:left;white-space:normal;justify-content:flex-start;align-items:center;gap:12px}#backend .chosen{border-color:#3463ea;background:#f0f5ff;box-shadow:0 0 0 1px #3463ea}#backend .provider small{margin-top:6px;line-height:1.5}#backend .tokenform,#backend form,.tokenform{margin-top:14px}#backend input{min-width:0}#backend .tokenform input{flex:1 1 170px}#backend button:disabled{opacity:.45;cursor:default}#backend [role=alert],#bindError{color:#a32a29}#backend li{margin-bottom:8px}#backend .head{flex-wrap:wrap}#backend .notice{margin-top:16px}#backend .pill{white-space:normal}
 .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;margin:12px 0}.pair input{min-width:0}#sharedTables .group{gap:6px}#sharedTables td{overflow-wrap:anywhere}#sharedTables button{white-space:normal;text-align:left}
+
+#configScopes button{border-radius:24px;padding:6px 13px}
+#sharedTools input{flex:1 1 220px;min-width:0}
+#sharedTools select{width:auto}
+#sharedTables .panel{border:0;border-radius:0;overflow:auto}
+.secretBadge{background:#fff8eb;color:#87530d;border:1px solid #f4d9a8;padding:3px 6px;border-radius:5px;font-size:12px}
+#configDrawer{margin:0 0 0 auto;max-width:min(100vw,740px);height:100dvh;max-height:100dvh;border-radius:14px 0 0 14px}
+#configDrawer.wide{max-width:min(100vw,1100px)}
+#configDrawer::backdrop{background:#18394824}
+#configDrawer footer{position:sticky;bottom:0;background:white;padding:16px 0}
+#configDrawer textarea{background:white;color:#17283a;border:1px solid #ccd6df;padding:9px;width:100%;min-height:40px;resize:vertical}
+#configDrawer .masked{-webkit-text-security:disc}
+.draftRow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;gap:12px;align-items:center;border-bottom:1px solid #e4e9ee;padding:12px 0}
+.draftRow label{min-width:0;margin:0}
+.draftRow input[type=checkbox]{height:36px}
+#sharedError{color:#934410;margin-top:14px}
+@media(max-width:660px){.draftRow{grid-template-columns:1fr 1fr}.draftRow label:nth-child(-n+2){grid-column:1/-1}}
 </style>
-<aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><div role="status" class="toast" id="toast"></div>
+<aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><dialog id="configDrawer" aria-labelledby="drawerTitle"></dialog><div role="status" class="toast" id="toast"></div>
 <script>/* yaml — Copyright Eemeli Aro <eemeli@gmail.com>
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
@@ -1169,7 +1186,7 @@ function clusterPanel(){
 
 
 
-$('modal').addEventListener('close',()=>{if(!$('modal').open)$('sharedRows')?.replaceChildren()})
+
 const shared={level:0,n:'prod',c:'us-east',query:'',only:false}
 const scopeNames=['Organization','Environment','Cluster','Cluster + environment']
 const scopePath=(n,c)=>['Organization','env/'+n,'cluster/'+c,'cluster/'+c+'/env/'+n]
@@ -1186,7 +1203,7 @@ function scopeChange(key,v){
  shared[key]=v
  if(key==='n'&&!targetsFor(v).includes(shared.c))shared.c=targetsFor(v)[0]
  if(key==='level'&&v===3&&!namesEnv().includes(shared.n))shared.n=namesEnv()[0]
- shared.query='';shared.only=false;render()
+ shared.filter='All types';shared.query='';shared.only=false;render()
 }
 function sharedPanel(){
  const d=shared
@@ -1197,35 +1214,40 @@ function sharedPanel(){
  if(d.level===2&&!bound.includes(d.n))d.n=bound[0]||''
  const descriptions=['Shared by every Project. More specific scopes can override these defaults.', 'Applies to all Projects in this environment, across its assigned clusters.', 'Variables apply to every environment on this cluster. Select a bound environment to inspect inherited values.', 'Overrides for this environment on this cluster take precedence over other shared scopes.']
  return `<div class="head"><div><h2>Variables &amp; secrets</h2><p>Shared configuration · ${esc(ops.General[0][0])}</p></div>${btn('Secrets backend',"go(-1,-1,'Backend')",'','Database')}</div>
- <section class="panel pad title"><div class="group">${scopeNames.map((l,i)=>btn(l,`scopeChange('level',${i})`,i===d.level?'primary':'')).join('')}</div>
+ <section class="panel pad title"><div class="group" id="configScopes">Scope ${scopeNames.map((l,i)=>btn(l,`scopeChange('level',${i})`,i===d.level?'primary':'')).join('')}</div>
  <div class="group">
  ${d.level===2||d.level===3?`<label>Cluster${choices('sharedCluster',clusters,d.c,"scopeChange('c',this.value)")}</label>`:''}
  ${d.level&&(d.level!==2||bound.length)?`<label>${d.level===2?'Inspect inheritance for':'Environment'}${choices('sharedEnv',d.level===2?bound:namesEnv(),d.n,"scopeChange('n',this.value)")}</label>`:''}
  </div><p>${descriptions[d.level]}</p>
  <div class="flow">${scopePath(d.n,d.c).slice(0,d.level+1).filter(k=>k!=='env/').map(k=>`<span class="pill ${scopeKey()===k?'green':''}">${esc(scopeTitle(k))}</span>`).join(I('ArrowRight'))}</div></section>
- <div class="head title"><input aria-label="Search variable and secret keys" placeholder="Search keys" value="${esc(d.query)}" oninput="shared.query=this.value;refreshShared()">
- ${d.level?`<label style="display:block"><input type="checkbox" ${d.only?'checked':''} onchange="shared.only=this.checked;refreshShared()"> Defined here only</label>`:''}</div>
- <div id="sharedTables">${sharedTables()}</div>`
+ ${d.level?`<label style="display:block"><input type="checkbox" ${d.only?'checked':''} onchange="shared.only=this.checked;refreshShared()"> Defined here only</label>`:''}
+ <div class="panel title">
+ <div class="group pad" id="sharedTools">
+ <input type="search" aria-label="Search variables and secrets" placeholder="Search variables and secrets…" value="${esc(d.query)}" oninput="shared.query=this.value;refreshShared()">
+ <select aria-label="Filter by type" onchange="shared.filter=this.value;refreshShared()">${(d.level===2?['All types','Variables']:['All types','Variables','Secrets']).map(t=>`<option ${d.filter===t?'selected':''}>${t}</option>`).join('')}</select>
+ ${btn('Refresh',"refreshShared();msg('View refreshed')")}
+ ${d.level===3&&!targetsFor(d.n).length?'':btn(d.level===2?'Add variables':'Add variables or secrets','editShared()','primary','Plus')}
+ </div>
+ <div id="sharedTables">${sharedTables()}</div></div>
+ <p>${d.level===2?'Cluster secrets require an environment. '+(d.n?btn('Manage for '+d.n,"scopeChange('level',3)"):'Assign this cluster to an environment first.'):esc(ops.Backend[0][0])+' · Shared secrets stay masked. '+(d.level===3?'Other clusters with access to this environment vault may read its secrets.':'')} Select a scope to inspect inheritance. Use ((vars.NAME)) in Helm values.</p>`
 }
 function refreshShared(){$('sharedTables').innerHTML=sharedTables()}
 const displayValue=(kind,v)=>kind==='Secrets'?'••••••••':v===''?'<small>Empty string</small>':esc(v)
 function sharedTables(){
  const d=shared,scope=scopeKey()
- if(d.level===3&&!targetsFor(d.n).length)return '<div class="panel pad">Assign a cluster to this environment to manage overrides.</div>'
- return ['Variables','Secrets'].map(kind=>{
- const secret=kind==='Secrets'
- if(secret&&d.level===2)return title('Shared secrets')+`<div class="panel pad"><p>Cluster secrets belong to a specific environment. ${d.n?'Choose Cluster + environment to manage them.':'Bind this cluster to an environment first.'}</p><br>${d.n?btn('Manage for '+d.n,"scopeChange('level',3)"):btn('Manage environments',"go(-1,-1,'Environments')")}</div>`
- const rows=sharedRows(kind,d.n,d.c,d.level).filter(([k,s])=>(!d.only||scope===s)&&k.toLowerCase().includes(d.query.toLowerCase()))
- const tableRows=rows.map(([k,source,v])=>{
- const local=source===scope
+ if(d.level===3&&!targetsFor(d.n).length)return '<p class="pad">Assign a cluster to manage overrides.</p>'
+ const rows=(d.level===2?['Variables']:['Variables','Secrets']).flatMap(kind=>{
+ if(d.filter&&d.filter!=='All types'&&kind!==d.filter&&d.level!==2)return []
+ return sharedRows(kind,d.n,d.c,d.level).filter(([k,s])=>(!d.only||s===scope)&&k.toLowerCase().includes(d.query.trim().toLowerCase())).map(([k,source,v])=>{
+ const local=source===scope,secret=kind==='Secrets'
  const falling=sharedRows(kind,d.n,d.c,d.level-1).some(a=>a[0]===k)
  const args=`'${kind}','${k}'`
- return [`<code>${k}</code><small>${local?(falling?'Override':'Defined here'):'Inherited'}</small>`,`<div class="wrap">${displayValue(kind,v)}</div>`,btn(esc(scopeTitle(source)),`traceShared(${args})`,'flat link'),`<div class="group">${btn(local?(secret?'Rotate':'Edit'):'Override',`editShared(${args})`)}${local?btn(falling?'Revert':'Delete',`deleteShared(${args})`,'flat'):''}</div>`]
+ return [`<code>${k}</code>`,secret?'<span class="secretBadge">secret</span>':'<span class="pill">variable</span>',`<code>${displayValue(kind,v)}</code>`,btn(esc(scopeTitle(source)),`traceShared(${args})`,'flat link')+`<small>${local?(falling?'Override':'Defined here'):'Inherited'}</small>`,`<div class="group">${btn(local?(secret?'Rotate':'Edit'):'Override',`editShared(${args})`)}${local?btn(falling?'Revert':'Delete',`deleteShared(${args})`,'flat'):''}</div>`]
  })
- const hint=secret?`${esc(ops.Backend[0][0])} · Shared values are masked. Service secrets at the same scope take precedence. ${d.level===3?'Cluster items live in the '+d.n+' vault. Other clusters with vault access may read them.':''}`:'Plain text · Available in Helm values as ((vars.NAME)). Select a source to inspect inheritance.'
- return title((secret?'Shared secrets':'Variables')+' · '+rows.length,btn(secret?'Add secrets':'Add variables',`editShared('${kind}')`,'','Plus'))+`<p style="margin-bottom:12px">${hint}</p>`+(rows.length?table(['Key','Effective value','Source','Actions'],tableRows):'<div class="panel pad">No keys match this view.</div>')
- }).join('')
+ }).sort((a,b)=>a[0].localeCompare(b[0]))
+ return rows.length?table(['Key','Type','Value','Scope','Actions'],rows):'<p class="pad">No keys match this view.</p>'
 }
+
 function traceShared(kind,k){
  const d=shared,trail=scopePath(d.n,d.c).slice(0,d.level+1)
  const current=sharedRows(kind,d.n,d.c,d.level).find(r=>r[0]===k)
@@ -1234,33 +1256,169 @@ function traceShared(kind,k){
  return [esc(scopeTitle(s)),row?displayValue(kind,row[2]):'—',row?(current===row?ok('Effective'):'Overridden'):'Inherits']
  }))}`)
 }
-function appendShared(kind,key='',v=''){
- const secret=kind==='Secrets'
- $('sharedRows').insertAdjacentHTML('beforeend',`<div class="pair"><input aria-label="Key" placeholder="KEY" value="${esc(key)}" ${key?'readonly':''}><input aria-label="Value" type="${secret?'password':'text'}" autocomplete="off" placeholder="${secret?'Fictional secret only':'Value'}" value="${secret?'':esc(v)}">${key?'':btn('Remove',"this.parentElement.remove()",'flat')}</div>`)
+/** A literal dotenv subset: no shell execution or variable interpolation. */
+function parseBulkConfig(source) {
+    if (source.length > 1_000_000)
+        throw new Error("Paste at most 1 million characters at a time.");
+    const lines = source.replace(/\r\n?/g, "\n").split("\n");
+    const entries = [];
+    const seen = new Set();
+    for (let i = 0; i < lines.length; i++) {
+        const lineNumber = i + 1;
+        const line = lines[i].trimStart();
+        if (!line.trim() || line.startsWith("#"))
+            continue;
+        const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+        if (!match)
+            throw new Error(`Line ${lineNumber}: expected KEY=value with a valid environment variable name.`);
+        const key = match[1], raw = match[2];
+        if (seen.has(key))
+            throw new Error(`Line ${lineNumber}: duplicate key ${key}. Keep one entry per key.`);
+        let value = raw;
+        if (raw.startsWith('"') || raw.startsWith("'")) {
+            const quote = raw[0];
+            let content = raw.slice(1), end = -1, scan = 0;
+            for (;;) {
+                for (; scan < content.length; scan++) {
+                    if (quote === '"' && content[scan] === "\\") {
+                        scan++;
+                        continue;
+                    }
+                    if (content[scan] === quote) {
+                        end = scan;
+                        break;
+                    }
+                }
+                if (end >= 0)
+                    break;
+                if (++i >= lines.length)
+                    throw new Error(`Line ${lineNumber}: unclosed quoted value.`);
+                scan = quote === '"' && content.endsWith("\\") ? content.length - 1 : content.length;
+                content += "\n" + lines[i];
+            }
+            const suffix = content.slice(end + 1).trim();
+            if (suffix && !suffix.startsWith("#"))
+                throw new Error(`Line ${lineNumber}: unexpected text after quoted value.`);
+            value = content.slice(0, end);
+            if (quote === '"')
+                value = value.replace(/\\([nrt"\\])/g, (_, c) => ({ n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\" }[c]));
+        }
+        else {
+            // Only whitespace-delimited inline comments; URL fragments remain literal.
+            value = raw.replace(/\s+#.*$/, "").trimEnd();
+        }
+        entries.push({ key, value });
+        seen.add(key);
+        if (entries.length > 500)
+            throw new Error("Add at most 500 keys per batch.");
+    }
+    if (!entries.length)
+        throw new Error("Paste at least one KEY=value entry.");
+    return entries;
 }
-function editShared(kind,key=''){
- const secret=kind==='Secrets',current=sharedRows(kind,shared.n,shared.c,shared.level).find(r=>r[0]===key)
- modal(key?(current[1]===scopeKey()?(secret?'Rotate ':'Edit '):'Override ')+key:'Add '+kind.toLowerCase(),`<p>${esc(scopeTitle(scopeKey()))} · ${secret?'Use fictional data only. This demo discards secret contents on save and keeps a synthetic reference.':'Plain text only. Do not enter credentials.'}</p>
- <div id="sharedRows"></div>${key?'':btn('Add row',`appendShared('${kind}')`,'flat link','Plus')}
- <p role="alert" id="sharedError" style="color:#af2929"></p>`,'Save',`saveShared('${kind}')`)
- appendShared(kind,key,current?.[2]||'')
+
+const drawer=$('configDrawer')
+drawer.onclose=()=>{if(!drawer.open)drawer.replaceChildren()}
+function editShared(kind='',key=''){
+ const current=key&&sharedRows(kind,shared.n,shared.c,shared.level).find(r=>r[0]===key)
+ const heading=key?(current[1]!==scopeKey()?'Override ':kind==='Secrets'?'Rotate ':'Edit ')+key:shared.level===2?'Add variables':'Add variables or secrets'
+ drawer.className=''
+ drawer.innerHTML=`<small>CONFIGURATION</small><div class="between"><h2 id="drawerTitle">${heading}</h2><div class="group">
+ ${btn('Expand',"this.textContent=drawer.classList.toggle('wide')?'Collapse':'Expand'")}
+ ${btn('Close','drawer.close()')}</div></div>
+ <h3 class="panel pad title">Saving to ${esc(scopeTitle(scopeKey()))}</h3>
+ <p>Use fictional values only. Closing discards the draft. Secret contents are discarded on save.</p>
+ ${key?'':'<p>Paste .env text or two spreadsheet columns into a key field.</p>'}
+ <div id="sharedRows" oninput="checkDraft()"></div>
+ ${key?'':`<div class="group">${btn('+ Add','appendShared()') }${shared.level===2?'':btn('Mark all as secrets','markSecrets()')}</div>
+ <details class="title"><summary>Paste .env text</summary><textarea id="bulkText" aria-label="Paste KEY=value entries" rows="5"></textarea>
+ ${btn('Add pasted entries',"importDraft($('bulkText').value)")}</details>`}
+ <p role="alert" id="sharedError"></p>
+ <footer><button class="primary" id="saveDraft" onclick="saveShared()">Save</button></footer>`
+ appendShared(key,kind==='Variables'&&current?current[2]:'',kind==='Secrets',!!key)
+ drawer.showModal()
+ drawer.querySelector(key?'[aria-label=Value]':'[aria-label=Key]').focus()
 }
-function saveShared(kind){
- const pending=new Map(),secret=kind==='Secrets',fail=t=>$('sharedError').textContent=t
- for(const pair of $('sharedRows').children){
- const k=pair.children[0].value.trim(),v=pair.children[1].value
- if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))return fail('Start with a letter or underscore. Use letters, digits and underscores only.')
- if(!pair.children[0].readOnly&&ops[kind].some(r=>r[0]===k&&r[1]===scopeKey()))return fail(k+' already exists here. Use '+(secret?'Rotate':'Edit')+' instead.')
- if(pending.has(k))return fail('Duplicate key '+k)
- if(secret&&!v)return fail('Enter a fictional secret for '+k)
- pending.set(k,secret?'demo-shared.'+k:v)
+function appendShared(key='',value='',secret=false,locked=false){
+ const row=document.createElement('div')
+ row.className='draftRow'
+ row.innerHTML=`<label>Key<input aria-label="Key" ${locked?'readonly':'onpaste="pasteDraft(event,this)"'}></label>
+ <label>Value<textarea rows="1" aria-label="Value" autocomplete="off" spellcheck="false"></textarea></label>
+ ${shared.level===2?'':`<label>Secret<input type="checkbox" ${locked?'disabled':''} ${secret?'checked':''}></label>`}
+ ${locked?'':btn('Remove','this.parentElement.remove();checkDraft()','flat')}`
+ row.querySelector('input').value=key
+ row.querySelector('textarea').value=value
+ $('sharedRows').append(row)
+ if(!drawer.dataset.importing)checkDraft()
+}
+function markSecrets(){
+ for(const box of drawer.querySelectorAll('[type=checkbox]'))box.checked=true
+ checkDraft()
+}
+function pasteDraft(e,input){
+ const text=e.clipboardData.getData('text')
+ if(!/[=\n\t]/.test(text))return
+ e.preventDefault()
+ importDraft(text,input.closest('.draftRow').querySelector('[type=checkbox]')?.checked)
+}
+function importDraft(text,secret=false){
+ try{
+ const lines=text.replace(/[\r\n]+$/,'').split(/\r?\n/)
+ const entries=lines.every(l=>/^[\w]+\t/.test(l))?lines.map(l=>({key:l.split('\t')[0],value:l.slice(l.indexOf('\t')+1)})):parseBulkConfig(text)
+ if(entries.length>500)throw Error('Add at most 500 keys per batch.')
+ for(const row of drawer.querySelectorAll('.draftRow'))if(!row.querySelector('input').value&&!row.querySelector('textarea').value)row.remove()
+ drawer.dataset.importing='1'
+ for(const r of entries)appendShared(r.key,r.value,secret)
+ delete drawer.dataset.importing
+ checkDraft()
+ $('bulkText').value=''
+ }catch(e){$('sharedError').textContent=e.message}
+}
+function checkDraft(){
+ const entries=[],seen=new Set()
+ let issue='',review=/prod/i.test(scopeKey())
+ const known=new Map()
+ for(const kind of ['Variables','Secrets'])for(const [k,s] of sharedRows(kind,shared.n,shared.c,shared.level))known.set(k,{kind,s})
+ for(const row of drawer.querySelectorAll('.draftRow')){
+ const key=row.querySelector('input').value.trim(),value=row.querySelector('textarea').value
+ const secret=row.querySelector('[type=checkbox]')?.checked
+ row.querySelector('textarea').classList.toggle('masked',!!secret)
+ if(!key&&!value)continue
+ const kind=secret?'Secrets':'Variables'
+ if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))issue='Enter a valid key.'
+ else if(seen.has(key))issue='Duplicate key '+key
+ else if(known.has(key)&&known.get(key).kind!==kind)issue=key+' already uses the other type.'
+ else if(secret&&!value)issue='Enter a fictional secret for '+key
+ if(known.has(key))review=true
+ seen.add(key)
+ entries.push({key,value,kind})
  }
- if(!pending.size)return fail('Add at least one key.')
- const at=scopeKey()
- ops[kind]=ops[kind].filter(([k,s])=>s!==at||!pending.has(k))
- for(const [k,v] of pending)ops[kind].push([k,at,v])
- finishShared('Shared configuration saved')
+ const b=$('saveDraft')
+ b.disabled=!!issue||!entries.length
+ b.textContent=`Save ${entries.length} change${entries.length===1?'':'s'} to ${scopeTitle(scopeKey())}`
+ $('sharedError').textContent=issue
+ return {entries,review}
 }
+function saveShared(){
+ const b=$('saveDraft'),confirmed=b.textContent.startsWith('Confirm')
+ const {entries,review}=checkDraft()
+ if(b.disabled)return
+ if($('bulkText')?.value.trim()){
+ $('sharedError').textContent='Add pasted entries or clear the paste field before saving.'
+ return
+ }
+ if(review&&!confirmed){
+ $('sharedError').textContent='Review the destination and keys before saving · '+entries.map(r=>r.key).join(', ')
+ b.textContent='Confirm and save'+b.textContent.slice(4)
+ return
+ }
+ for(const {key,value,kind} of entries){
+ ops[kind]=ops[kind].filter(([k,s])=>s!==scopeKey()||k!==key)
+ ops[kind].push([key,scopeKey(),kind==='Secrets'?'demo-shared.'+key:value])
+ }
+ drawer.close();shared.filter='All types';finishShared('Shared configuration saved')
+}
+
 function deleteShared(kind,k){
  const d=shared,prior=sharedRows(kind,d.n,d.c,d.level-1).find(r=>r[0]===k)
  modal((prior?'Revert ':'Delete ')+k+'?',`<p>Remove the entry from ${esc(scopeTitle(scopeKey()))}. ${prior?'Restores '+displayValue(kind,prior[2])+' from '+esc(scopeTitle(prior[1]))+'.':'No parent value will be inherited.'} More specific overrides stay in place.</p>`,prior?'Revert override':'Delete key',`ops.${kind}=ops.${kind}.filter(r=>r[0]!=='${k}'||r[1]!==scopeKey());finishShared('Entry removed')`)
@@ -1278,7 +1436,7 @@ const invalidInfra=t=>$('infraError').textContent=t
 const validLabel=n=>/^[a-z][a-z0-9-]{0,62}$/.test(n)&&!n.endsWith('-')
 function doneInfra(message){closeModal();render();msg(message)}
 function openOverrides(n,c){
- Object.assign(shared,{level:c?(n?3:2):1,n:n||boundTo(c)[0]||namesEnv()[0],c:c||targetsFor(n)[0],only:false,query:''})
+ Object.assign(shared,{filter:"All types",level:c?(n?3:2):1,n:n||boundTo(c)[0]||namesEnv()[0],c:c||targetsFor(n)[0],only:false,query:''})
  go(-1,-1,'Variables')
 }
 function environmentsPage(){

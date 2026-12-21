@@ -89,3 +89,7 @@ Open [Clusters](projects-services.html#-1/-1/Clusters/0) to import demo Argo CD 
 In [Environments](projects-services.html#-1/-1/Environments/0), add QA at order 15 between staging and prod. Assign two clusters, choose the active one and save. Use **Move up** or **Move down** to swap order with a neighbor. Switch to **All clusters (fan out)** to target both. Assignment controls available overrides and vault scopes even for standby clusters. The Helm preview uses the active cluster by default and allows inspecting standby destinations.
 
 Changes last until reload. The example Service delivery flow still uses staging and prod. Those environments must retain a target. New environments are available in platform settings and template previews. Routing configuration is simulated and no Kubernetes or Argo CD requests are sent.
+
+### Bulk configuration
+
+Use **Add variables or secrets** in the shared configuration table. Paste literal .env entries or two spreadsheet columns into a key field. Mark sensitive rows individually or use **Mark all as secrets**. Production and existing keys require confirmation. Close discards the entire draft. Cluster-wide entries support variables only. Choose a bound environment to edit cluster secrets. Shared secrets support rotation and remain masked.
