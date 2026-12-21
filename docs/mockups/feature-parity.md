@@ -75,3 +75,9 @@ Helm versions identify chart releases. Template revision numbers increase indepe
 - **1Password** — Follow the setup guide, save the sample Service Account token, list vaults, choose a global vault and save the Connect endpoint. Register a vault per environment. Seal each cluster token, then change a binding to see the rotation warning.
 
 All status, validation and sealing results are simulations. Use **Use sample** instead of entering real credentials. Token inputs are cleared on submission. No external calls, migration or GitOps writes occur. Reload resets the demo.
+
+## Shared variables and secrets
+
+Open [Variables & Secrets](projects-services.html#-1/-1/Variables/0). Choose **Cluster + environment**, production (prod) and us-east. Select the source for LOG_LEVEL to inspect how the organization default (info) becomes warn in prod and debug on this target. Revert the override to restore warn. Override REGION here and compare eu-west to verify isolation. Use **Defined here only** to hide inherited keys.
+
+Cluster-wide variables apply across bound environments. Cluster secrets require an environment and use its vault. Search by key, add multiple entries, rotate a masked secret or review what deletion restores. Use fictional data only. Changes live in memory and the demo retains synthetic references in place of secret contents.

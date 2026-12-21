@@ -4,6 +4,7 @@
 aside{overflow-y:auto}aside>*{flex-shrink:0}.nav{padding:7px 12px}.label{margin-top:14px}.panel,article,.grid>*{min-width:0;overflow-wrap:anywhere}dialog{overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}.tabs{gap:17px}dialog input{min-width:0} .actions{display:flex;gap:8px;flex-wrap:wrap}
 textarea{width:100%;background:#14213a;color:#def1ff;border:0;border-radius:8px;padding:15px;font:13px/1.6 monospace}summary{cursor:pointer;padding:10px 0;font-weight:600}#issue{color:#b53038}details{margin:6px 0}
 .flow{display:flex;align-items:center;gap:14px;overflow:auto;margin:18px 0}.flow>div{flex:1;min-width:145px}.flow svg{flex:none}.tabs{flex-wrap:wrap;gap:12px}.group{flex-wrap:wrap}textarea[hidden]{display:none}#opError{color:#ac3411}select{min-width:0}td{overflow-wrap:anywhere}#effective{margin-top:12px}#backend .provider{text-align:left;white-space:normal;justify-content:flex-start;align-items:center;gap:12px}#backend .chosen{border-color:#3463ea;background:#f0f5ff;box-shadow:0 0 0 1px #3463ea}#backend .provider small{margin-top:6px;line-height:1.5}#backend .tokenform,#backend form,.tokenform{margin-top:14px}#backend input{min-width:0}#backend .tokenform input{flex:1 1 170px}#backend button:disabled{opacity:.45;cursor:default}#backend [role=alert],#bindError{color:#a32a29}#backend li{margin-bottom:8px}#backend .head{flex-wrap:wrap}#backend .notice{margin-top:16px}#backend .pill{white-space:normal}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;margin:12px 0}.pair input{min-width:0}#sharedTables .group{gap:6px}#sharedTables td{overflow-wrap:anywhere}#sharedTables button{white-space:normal;text-align:left}
 </style>
 <aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><div role="status" class="toast" id="toast"></div>
 <script>/* yaml — Copyright Eemeli Aro <eemeli@gmail.com>
@@ -642,8 +643,8 @@ for(const n of ['web','worker','postgres'])catalog.push(sample(n))
 const ops={
  Environments:[['staging','10','kind-dev'],['prod','20','eu-west, us-east']],
  Clusters:[['kind-dev','Local','kind-dev.example'],['eu-west','Europe','eu.example'],['us-east','US','us.example']],
- Variables:[['REGION','Organization','eu-west'],['REGION','env/staging','local'],['REGION','cluster/us-east','us-east'],['LOG_LEVEL','Organization','info']],
- Secrets:[['POSTGRES_PASSWORD','Organization','shipnotes-db.password']],
+ Variables:[['LOG_LEVEL','env/prod','warn'],['LOG_LEVEL','cluster/us-east/env/prod','debug'],['REGION','Organization','eu-west'],['REGION','env/staging','local'],['REGION','cluster/us-east','us-east'],['LOG_LEVEL','Organization','info']],
+ Secrets:[['POSTGRES_PASSWORD','Organization','shipnotes-db.password'],['CACHE_TOKEN','env/prod','demo-cache.token']],
  Backend:[['Kubernetes','suparship-system','secret-reader']],
  Repo:[['acme/platform-gitops','main','envs','gitops-auth']],
  Registries:[['ghcr.io','acme','registry-pull']],
@@ -657,7 +658,7 @@ const pagesOps={
  General:['Organization','Display name','Base domain','Change reviews'],
  Environments:['Environments','Name','Order','Clusters'],
  Clusters:['Clusters','Name','Location','Base domain'],
- Variables:['Platform variables','Variable','Scope','Value'],
+ Variables:['Variables &amp; secrets','Variable','Scope','Value'],
  Secrets:['Secret references','Environment key','Scope','Secret name.key'],
  Backend:['Secrets backend','Provider','Vault or namespace','Credential reference'],
  Repo:['GitOps repository','Repository','Branch','Values directory','Credential reference'],
@@ -667,17 +668,18 @@ const pagesOps={
  Teams:['Teams','Team','Members','Role'],
  Auth:['Authentication','Method','Issuer URL','Client ID','Secret reference']
 }
-const groupsOps=[['Infrastructure','General','Environments','Clusters'],['Configuration','Variables','Secrets','Backend'],['Delivery','Repo','Registries','Slack','AI'],['Access','Teams','Auth']]
+const groupsOps=[['Infrastructure','General','Environments','Clusters'],['Configuration','Variables','Backend'],['Delivery','Repo','Registries','Slack','AI'],['Access','Teams','Auth']]
 const singleOps=['General','Backend','Repo','Slack','AI','Auth']
 const namesEnv=()=>[...ops.Environments].sort((a,b)=>+a[1]-b[1]).map(r=>r[0])
 const targetsFor=n=>ops.Environments.find(r=>r[0]===n)[2].split(',').map(v=>v.trim())
 const choices=(id,items,selected,action='')=>`<select id="${id}" aria-label="${id}" onchange="${action}">${items.map(v=>`<option ${v===selected?'selected':''}>${esc(v)}</option>`).join('')}</select>`
 const opLink=k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'nav '+(k===tab?'active':''))
 function operator(){
- const key=tab==='Context'?'Operator':tab
+ const key=tab==='Context'?'Operator':tab==='Secrets'?'Variables':tab
  let header=`<div class="head"><div><h1>Platform operations</h1><p>${esc(ops.General[0][0])} · Simulated settings in this tab</p></div>${btn('Template builder',"go(-1,-1,'Builder')",'primary','Boxes')}</div>
  <div class="tabs">${btn('Overview',"go(-1,-1,'Operator')",'tab '+(key==='Operator'?'active':''))}${groupsOps.flatMap(g=>g.slice(1)).map(k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'tab '+(key===k?'active':''))).join('')}</div>`
  let pipeline=`<div class="panel pad"><div class="between"><h2>Environment order</h2>${btn('Manage',"go(-1,-1,'Environments')",'flat link')}</div><div class="flow">${namesEnv().map((n,i)=>`<div class="trace"><small>Order ${ops.Environments.find(a=>a[0]===n)[1]}</small><h3>${n}</h3><p>${targetsFor(n).join(' · ')}</p></div>`).join(I('ArrowRight'))}</div><p>All environments are available in the builder. The release demo covers staging and prod.</p></div>`
+ if(key==='Variables')return header+sharedPanel()
  if(key==='Backend')return header+backendPage()
  if(key==='Operator')return header+pipeline+`<div class="grid title">${groupsOps.map(([label,...keys],i)=>`<div class="panel pad">${icon([7,2,4,5][i])}<h2 style="margin:12px 0">${label}</h2>${keys.map(opLink).join('')}</div>`).join('')}</div>`
  let [heading,...cols]=pagesOps[key]
@@ -707,13 +709,10 @@ function opSave(k,i){
  if(k==='Secrets'&&!/^[a-z0-9-]+[.][A-Za-z0-9_-]+$/.test(row[2]))return error('Use name.key')
  if(ops[k].some((v,j)=>j!==i&&v[0]===row[0]&&(!['Variables','Secrets'].includes(k)||v[1]===row[1])))return error('Already registered in this scope.')
  if(i<0)ops[k].push(row);else ops[k][i]=row
- defaults.domain=ops.General[0][1];defaults.secret=ops.Secrets[0][2]
+ defaults.domain=ops.General[0][1]
  closeModal();render();msg('Demo settings saved')
 }
-function scopedRows(k,n,c){
- const result=new Map()
- for(let scope of ['Organization','env/'+n,'cluster/'+c])for(let row of ops[k])if(row[1]===scope)result.set(row[0],row)
- return [...result.values()]
+function scopedRows(k,n,c){return sharedRows(k,n,c)
 }
 function environmentName(e){return typeof e==='string'?e:stage(e)}
 function layerKeys(){
@@ -1006,7 +1005,7 @@ const backendNow=()=>backendDemo[backendDemo.active]
 const isVault=()=>backendDemo.active==='vault'
 function backendPage(){
  const d=backendDemo
- return `<div id="backend"><div class="head"><div><h2>Secrets backend</h2><p>Configure secret storage and delivery to workload clusters.</p></div>${btn('Secret references',"go(-1,-1,'Secrets')",'','Layers')}</div>
+ return `<div id="backend"><div class="head"><div><h2>Secrets backend</h2><p>Configure secret storage and delivery to workload clusters.</p></div>${btn('Variables &amp; secrets',"go(-1,-1,'Variables')",'','Layers')}</div>
  <div class="notice">Simulation only. Use the sample tokens below. Nothing is sent to a provider, cluster or Git repository.</div>
  <div class="grid title">${Object.keys(providers).filter(k=>k!=='k8s'||d.active===k).map((k,i)=>`<button class="provider panel pad ${d.active===k?'chosen':''}" aria-pressed="${d.active===k}" onclick="selectBackend('${k}')">${icon([7,6,3][i])}<span><b>${providers[k]}</b><small>${backendGuide[k]}</small></span></button>`).join('')}</div>
  ${d.active==='k8s'?'<p>Existing installation · Remote clusters cannot read tooling-cluster Secrets. Plan migration with <code>suparship secrets migrate</code>. Switching providers does not move existing secrets. This deprecated option disappears after switching.</p>':''}
@@ -1167,6 +1166,104 @@ function clusterPanel(){
  ${vault?policyGuide():''}`
 }
 
+
+
+$('modal').addEventListener('close',()=>{if(!$('modal').open)$('sharedRows')?.replaceChildren()})
+const shared={level:0,n:'prod',c:'us-east',query:'',only:false}
+const scopeNames=['Organization','Environment','Cluster','Cluster + environment']
+const scopePath=(n,c)=>['Organization','env/'+n,'cluster/'+c,'cluster/'+c+'/env/'+n]
+const scopeTitle=s=>s.replace('/env/',' · ').replace('env/','Environment · ').replace('cluster/','Cluster · ')
+const scopeKey=()=>scopePath(shared.n,shared.c)[shared.level]
+function sharedRows(kind,n,c,depth=3){
+ const result=new Map()
+ for(const key of scopePath(n,c).slice(0,depth+1)){
+  for(const row of ops[kind])if(row[1]===key)result.set(row[0],row)
+ }
+ return [...result.values()]
+}
+function scopeChange(key,v){
+ shared[key]=v
+ if(key==='n'&&!targetsFor(v).includes(shared.c))shared.c=targetsFor(v)[0]
+ if(key==='level'&&v===3&&!namesEnv().includes(shared.n))shared.n=namesEnv()[0]
+ shared.query='';shared.only=false;render()
+}
+function sharedPanel(){
+ const d=shared
+ if(!namesEnv().includes(d.n))d.n=namesEnv()[0]
+ if(d.level!==2&&!targetsFor(d.n).includes(d.c))d.c=targetsFor(d.n)[0]
+ const clusters=d.level===2?ops.Clusters.map(v=>v[0]):targetsFor(d.n)
+ const bound=namesEnv().filter(n=>targetsFor(n).includes(d.c))
+ if(d.level===2&&!bound.includes(d.n))d.n=bound[0]||''
+ const descriptions=['Shared by every Project. More specific scopes can override these defaults.', 'Applies to all Projects in this environment, across its assigned clusters.', 'Variables apply to every environment on this cluster. Select a bound environment to inspect inherited values.', 'Overrides for this environment on this cluster take precedence over other shared scopes.']
+ return `<div class="head"><div><h2>Variables &amp; secrets</h2><p>Shared configuration · ${esc(ops.General[0][0])}</p></div>${btn('Secrets backend',"go(-1,-1,'Backend')",'','Database')}</div>
+ <section class="panel pad title"><div class="group">${scopeNames.map((l,i)=>btn(l,`scopeChange('level',${i})`,i===d.level?'primary':'')).join('')}</div>
+ <div class="group">
+ ${d.level===2||d.level===3?`<label>Cluster${choices('sharedCluster',clusters,d.c,"scopeChange('c',this.value)")}</label>`:''}
+ ${d.level&&(d.level!==2||bound.length)?`<label>${d.level===2?'Inspect inheritance for':'Environment'}${choices('sharedEnv',d.level===2?bound:namesEnv(),d.n,"scopeChange('n',this.value)")}</label>`:''}
+ </div><p>${descriptions[d.level]}</p>
+ <div class="flow">${scopePath(d.n,d.c).slice(0,d.level+1).filter(k=>k!=='env/').map(k=>`<span class="pill ${scopeKey()===k?'green':''}">${esc(scopeTitle(k))}</span>`).join(I('ArrowRight'))}</div></section>
+ <div class="head title"><input aria-label="Search variable and secret keys" placeholder="Search keys" value="${esc(d.query)}" oninput="shared.query=this.value;refreshShared()">
+ ${d.level?`<label style="display:block"><input type="checkbox" ${d.only?'checked':''} onchange="shared.only=this.checked;refreshShared()"> Defined here only</label>`:''}</div>
+ <div id="sharedTables">${sharedTables()}</div>`
+}
+function refreshShared(){$('sharedTables').innerHTML=sharedTables()}
+const displayValue=(kind,v)=>kind==='Secrets'?'••••••••':v===''?'<small>Empty string</small>':esc(v)
+function sharedTables(){
+ const d=shared,scope=scopeKey()
+ return ['Variables','Secrets'].map(kind=>{
+ const secret=kind==='Secrets'
+ if(secret&&d.level===2)return title('Shared secrets')+`<div class="panel pad"><p>Cluster secrets belong to a specific environment. ${d.n?'Choose Cluster + environment to manage them.':'Bind this cluster to an environment first.'}</p><br>${d.n?btn('Manage for '+d.n,"scopeChange('level',3)"):btn('Manage environments',"go(-1,-1,'Environments')")}</div>`
+ const rows=sharedRows(kind,d.n,d.c,d.level).filter(([k,s])=>(!d.only||scope===s)&&k.toLowerCase().includes(d.query.toLowerCase()))
+ const tableRows=rows.map(([k,source,v])=>{
+ const local=source===scope
+ const falling=sharedRows(kind,d.n,d.c,d.level-1).some(a=>a[0]===k)
+ const args=`'${kind}','${k}'`
+ return [`<code>${k}</code><small>${local?(falling?'Override':'Defined here'):'Inherited'}</small>`,`<div class="wrap">${displayValue(kind,v)}</div>`,btn(esc(scopeTitle(source)),`traceShared(${args})`,'flat link'),`<div class="group">${btn(local?(secret?'Rotate':'Edit'):'Override',`editShared(${args})`)}${local?btn(falling?'Revert':'Delete',`deleteShared(${args})`,'flat'):''}</div>`]
+ })
+ const hint=secret?`${esc(ops.Backend[0][0])} · Shared values are masked. Service secrets at the same scope take precedence. ${d.level===3?'Cluster items live in the '+d.n+' vault. Other clusters with vault access may read them.':''}`:'Plain text · Available in Helm values as ((vars.NAME)). Select a source to inspect inheritance.'
+ return title((secret?'Shared secrets':'Variables')+' · '+rows.length,btn(secret?'Add secrets':'Add variables',`editShared('${kind}')`,'','Plus'))+`<p style="margin-bottom:12px">${hint}</p>`+(rows.length?table(['Key','Effective value','Source','Actions'],tableRows):'<div class="panel pad">No keys match this view.</div>')
+ }).join('')
+}
+function traceShared(kind,k){
+ const d=shared,trail=scopePath(d.n,d.c).slice(0,d.level+1)
+ const current=sharedRows(kind,d.n,d.c,d.level).find(r=>r[0]===k)
+ modal('Inheritance · '+k,`<p>Most specific matching scope wins.</p>${table(['Scope','Value','State'],trail.filter(s=>s!=='env/'&&!(kind==='Secrets'&&s==='cluster/'+d.c)).map(s=>{
+ const row=ops[kind].find(v=>v[0]===k&&v[1]===s)
+ return [esc(scopeTitle(s)),row?displayValue(kind,row[2]):'—',row?(current===row?ok('Effective'):'Overridden'):'Inherits']
+ }))}`)
+}
+function appendShared(kind,key='',v=''){
+ const secret=kind==='Secrets'
+ $('sharedRows').insertAdjacentHTML('beforeend',`<div class="pair"><input aria-label="Key" placeholder="KEY" value="${esc(key)}" ${key?'readonly':''}><input aria-label="Value" type="${secret?'password':'text'}" autocomplete="off" placeholder="${secret?'Fictional secret only':'Value'}" value="${secret?'':esc(v)}">${key?'':btn('Remove',"this.parentElement.remove()",'flat')}</div>`)
+}
+function editShared(kind,key=''){
+ const secret=kind==='Secrets',current=sharedRows(kind,shared.n,shared.c,shared.level).find(r=>r[0]===key)
+ modal(key?(current[1]===scopeKey()?(secret?'Rotate ':'Edit '):'Override ')+key:'Add '+kind.toLowerCase(),`<p>${esc(scopeTitle(scopeKey()))} · ${secret?'Use fictional data only. This demo discards secret contents on save and keeps a synthetic reference.':'Plain text only. Do not enter credentials.'}</p>
+ <div id="sharedRows"></div>${key?'':btn('Add row',`appendShared('${kind}')`,'flat link','Plus')}
+ <p role="alert" id="sharedError" style="color:#af2929"></p>`,'Save',`saveShared('${kind}')`)
+ appendShared(kind,key,current?.[2]||'')
+}
+function saveShared(kind){
+ const pending=new Map(),secret=kind==='Secrets',fail=t=>$('sharedError').textContent=t
+ for(const pair of $('sharedRows').children){
+ const k=pair.children[0].value.trim(),v=pair.children[1].value
+ if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))return fail('Start with a letter or underscore. Use letters, digits and underscores only.')
+ if(!pair.children[0].readOnly&&ops[kind].some(r=>r[0]===k&&r[1]===scopeKey()))return fail(k+' already exists here. Use '+(secret?'Rotate':'Edit')+' instead.')
+ if(pending.has(k))return fail('Duplicate key '+k)
+ if(secret&&!v)return fail('Enter a fictional secret for '+k)
+ pending.set(k,secret?'demo-shared.'+k:v)
+ }
+ if(!pending.size)return fail('Add at least one key.')
+ const at=scopeKey()
+ ops[kind]=ops[kind].filter(([k,s])=>s!==at||!pending.has(k))
+ for(const [k,v] of pending)ops[kind].push([k,at,v])
+ finishShared('Shared configuration saved')
+}
+function deleteShared(kind,k){
+ const d=shared,prior=sharedRows(kind,d.n,d.c,d.level-1).find(r=>r[0]===k)
+ modal((prior?'Revert ':'Delete ')+k+'?',`<p>Remove the entry from ${esc(scopeTitle(scopeKey()))}. ${prior?'Restores '+displayValue(kind,prior[2])+' from '+esc(scopeTitle(prior[1]))+'.':'No parent value will be inherited.'} More specific overrides stay in place.</p>`,prior?'Revert override':'Delete key',`ops.${kind}=ops.${kind}.filter(r=>r[0]!=='${k}'||r[1]!==scopeKey());finishShared('Entry removed')`)
+}
+function finishShared(t){closeModal();$('modal').replaceChildren();shared.query='';render();msg(t)}
 
 navigate()
 </script></body></html>
