@@ -52,6 +52,8 @@ label.check input{width:auto;margin:0}
 .orgSettings .panel small,.orgSettings .panel code{overflow-wrap:anywhere}
 #configDrawer.valueDrawer{padding:24px;max-width:min(760px,100vw)}
 #configDrawer.valueDrawer.wide{max-width:min(1240px,100vw)}
+.creationFields{margin-top:16px}.creationFields summary,.valueDrawer>details summary{cursor:pointer;color:var(--blue);padding:6px 0}
+.creationFields details label{margin:10px 0}
 .valueDrawer .scopeGrid,.valueDrawer .editorGrid{display:grid;gap:18px;margin:18px 0;grid-template-columns:repeat(2,minmax(0,1fr))}
 .valueDrawer .editorGrid{grid-template-columns:minmax(0,1fr)}
 .valueDrawer .editorGrid>section{margin:0;min-width:0}
@@ -64,6 +66,7 @@ label.check input{width:auto;margin:0}
 .valueDrawer #valueDelta{background:#edf3ff;color:#184cad}
 #configDrawer.valueDrawer #rawValues{height:35vh;line-height:21px;margin:10px 0;background-attachment:local;background-origin:content-box;background-clip:content-box}
 .valueDrawer summary{cursor:pointer;font-weight:600;margin:12px 0}
+#configDrawer.valueDrawer{padding-bottom:0}
 .valueDrawer footer{border-top:1px solid var(--line)}
 .valueDrawer [role=alert]{color:#ae3526}
 .valueDrawer [role=alert]:empty{display:none}
@@ -288,7 +291,8 @@ function domain(){
 }
 function logText(q){return ['Starting '+s.name+' '+ver(s,env),'Configuration loaded','Connected to private network','Health probe passed',s.k===3?'Database ready for connections':'Ready to accept work','Health probe passed','Heartbeat OK'].map((t,i)=>'12:0'+i+':14  INFO  '+t).filter(t=>t.toLowerCase().includes(q.toLowerCase())).join('\n')||'No matching entries'}
 function logs(q){$('logs').textContent=logText(q)}
-function ship(ids,e){record(p,ids,e);for(let i of ids){let a=p.services[i];if(e){if(a.extraValues)a.extraValues[1]=cloneData(a.extraValues[0]);a.values[1]=a.values[0];a.chart[1]=a.chart[0];a.versions[1]=a.versions[0];a.rep[1]=a.chart[0].web&&!a.explicit?a.chart[0].prod:a.rep[0];if(a.mirrored)a.mirrored[1]=a.mirrored[0];a.log[1]=a.log[0];if(a.resolved){let next=resolveChart(a.chart[0],a.inputs[0],p,1,defaults,undefined,a.name);if(a.chart[0].mode==='Pipeline'&&a.delivery?.managed!==false){let key=a.chart[0].tagKey,tag=readPath(a.resolved[0],key);if(key&&tag!=null)writePath(next,key,tag)}setChart(a,1,a.inputs[0],next)}}else if(a.k!==3){a.versions[0]=a.versions[0].replace(/[0-9]+$/,n=>String(+n+1))}historyRows.unshift([pi,i,e,a.versions[e],'Just now'])}seq++
+function ship(ids,e){record(p,ids,e);for(let i of ids){let a=p.services[i];if(e){if(a.extraValues)a.extraValues[1]=cloneData(a.extraValues[0]);a.values[1]=a.values[0];a.chart[1]=a.chart[0];a.versions[1]=a.versions[0];a.rep[1]=a.chart[0].web&&!a.explicit?a.chart[0].prod:a.rep[0];if(a.mirrored)a.mirrored[1]=a.mirrored[0];a.log[1]=a.log[0];if(!a.resolved&&a.productionValues&&Object.keys(a.productionValues).length)applyLegacyInputs(a,1,{rawDelta:mergeMaps(valuesInputs(a,0).rawDelta,a.productionValues)})
+ if(a.resolved){const promoted=promotionInputs(a);let next=resolveChart(a.chart[0],promoted,p,1,defaults,undefined,a.name);if(a.chart[0].mode==='Pipeline'&&a.delivery?.managed!==false){let key=a.chart[0].tagKey,tag=readPath(a.resolved[0],key);if(key&&tag!=null)writePath(next,key,tag)}setChart(a,1,promoted,next)}}else if(a.k!==3){a.versions[0]=a.versions[0].replace(/[0-9]+$/,n=>String(+n+1))}historyRows.unshift([pi,i,e,a.versions[e],'Just now'])}seq++
  if(!e)autoRequest(p,ids)
 }
 function autoRequest(x,ids){
@@ -304,7 +308,7 @@ function review(){
  let ids=(s?[si]:p.services.map((_,i)=>i)).filter(i=>{let y=p.services[i];return y.chart[0].mode!=='Direct'&&y.versions[0]!==y.versions[1]})
  if(!ids.length)return msg('Production is up to date')
  if(ids.some(i=>!serviceTargets(p.services[i],'prod').length))return msg('Select a production cluster first')
- try{for(let i of ids){let y=p.services[i];if(y.resolved)for(const c of serviceTargets(y,'prod'))resolveChart(y.chart[0],y.inputs[0],p,1,defaults,c,y.name)}}catch(e){return msg(e.message)}
+ try{for(let i of ids){let y=p.services[i];if(y.resolved)for(const c of serviceTargets(y,'prod'))resolveChart(y.chart[0],promotionInputs(y),p,1,defaults,c,y.name)}}catch(e){return msg(e.message)}
  modal(s?'Promote '+s.name:'Review project release',`<p>Staging → Production · ${ids.length} changed · One GitOps commit through Kargo</p>${compare(ids)}<pre>${ids.map(i=>pathFor(p,p.services[i],1)).join(String.fromCharCode(10))}</pre><p>Unlisted services stay unchanged. Database data stays in its environment.</p>`,'Request approval',`request(${pi},[${ids}])`)
 }
 function request(a,ids,v=''){
@@ -404,17 +408,115 @@ function choose(i){
  modal('Choose a project',`<div class="stack title">${projects.map((x,a)=>btn(x.name,`setup(${a},${i})`,'nav','Layers')).join('')}</div>`)
 }
 
-function controls(t,r,v){
- return `<label>Replicas · maximum ${t.limit}<input id="rep" required type="number" min="1" max="${t.limit}" value="${r}"></label>
- <label>${t.key}<input id="custom" type="number" min="1" max="65535" required value="${v}"></label>`
+const creationDrafts=new WeakMap()
+function setup(a,i){
+ const x=projects[a],t=catalog[i]
+ closeModal()
+ if(x.pin)return modal('Staging pinned','Unpin the preview before deploying.')
+ if(!serviceTargets(null,'staging',x).length)return modal('No staging cluster','Assign a staging cluster before creating a service.')
+ if(!creationDrafts.has(x))creationDrafts.set(x,new Map())
+ const cache=creationDrafts.get(x)
+ if(!cache.has(i)){
+ const y=bind(service('backend',t.k,t.k===3?'16.4':'1.0.0',null,t.base||1),t)
+ y.ownerIndex=a
+ if(t.generic)Object.assign(y,{index:i,inputs:[{},{}],resolved:[{},{}],refs:[]})
+ const fields=document.createElement('div')
+ fields.className='creationFields'
+ fields.innerHTML=field('Service name','[a-z][a-z0-9\\-]*','backend')+createOptions(t)
+ fields.oninput=event=>{
+ const d=editor
+ if(updateValues()&&event.target.id==='initialMode'&&d.e)editServiceValues(d.e,d.cluster,d.mode,d.creation)
 }
-function setup(a,i){if(catalog[i].generic)return chartConfig(a,i)
- let t=catalog[i]
- if(projects[a].pin)return modal('Staging is pinned','<p>Unpin the preview before deploying.</p>')
- modal('Configure '+t.name,`<p>${projects[a].name} / Staging · Chart ${t.version}</p>
- ${field('Service name','[a-z][a-z0-9\\-]{0,22}[a-z0-9]',t.name)}
- ${controls(t,1,t.value)}<small>Generated from the published Helm schema</small>${createOptions(t)}<p role="alert" id="error"></p>`,'Review GitOps changes',`plan(${a},${i})`)
+ y.initialValues=[{},{}]
+ cache.set(i,{x,y,a,i,t,fields,cache,deltas:y.initialValues})
+ }
+ const creation=cache.get(i)
+ editServiceValues(0,'','form',creation)
 }
+function creationInputs(y,e){
+ const t=y.chart[e]
+ const rawDelta=e&&t.mode==='Pipeline'?mergeMaps(cloneData(y.initialValues[0]),y.initialValues[1]):y.initialValues[e]
+ return t.generic?splitValues(t,rawDelta):{rawDelta}
+}
+function refreshCreation(d){
+ const {x,y,t,deltas}=d.creation
+ y.name=infraValue('entry')||'backend'
+ y.config={Variables:[],Secrets:[]}
+ seedService(x,y)
+ if(d.cluster)setClusterPatch(y,d.e,d.cluster,d.delta)
+ else deltas[d.e]=d.delta
+ y.initialValues=deltas
+ if(t.generic)y.inputs=[creationInputs(y,0),creationInputs(y,1)]
+}
+function switchScope(e,cluster){
+ const d=editor
+ if(d.creation&&!updateValues()){
+ $('valueEnv').value=d.e
+ $('valueCluster').value=d.cluster
+ return
+ }
+ editServiceValues(e,cluster,d.mode,d.creation)
+}
+function creationPreview(y,x,e,c){
+ const t=valuesTemplate(y,e)
+ const v=resolveChart(t,creationInputs(y,e),x,e,defaults,c,y.name,y)
+ if(v.replicaCount!=null&&(!Number.isInteger(v.replicaCount)||v.replicaCount<0))throw Error('Use a nonnegative integer for replicas.')
+ if(!t.generic){
+ if(!v.replicaCount||v.replicaCount>t.limit)throw Error('Choose between 1 and '+t.limit+' replicas.')
+ if(!Number.isInteger(v[t.key])||v[t.key]<1||v[t.key]>65535)throw Error('Check '+t.key)
+ if(!['info','debug','warn','error'].includes(v.logLevel))throw Error('Choose a valid log level.')
+ if(v.tag!==y.versions[e])throw Error('The release controls the image tag.')
+ }
+ return v
+}
+function reviewCreation(){
+ const {x,y}=editor.creation
+ if(!$('entry').reportValidity())return
+ try{
+ if(x.services.some(other=>other.name===y.name))throw Error('Choose a unique service name.')
+ const preview=[0,1].map(e=>{
+ const targets=serviceTargets(y,stage(e),x)
+ if(!targets.length)return ''
+ return `<h3>${envName(e)} · ${e?'Saved for later':'Deploy now'}</h3>
+ <p>${esc(pathFor(x,y,e))}</p>${targets.map(c=>`<details ${e?'':'open'}><summary>${esc(c)}</summary><pre>${esc(YAML.stringify(creationPreview(y,x,e,c)))}</pre></details>`).join('')}`
+ }).join('')
+ drawer.innerHTML=drawerHeading()+`<h3>Review ${esc(y.name)} · ${y.chart[0].mode}</h3>
+ ${initialSummary(y)}<p>Production settings are saved for ${y.chart[0].mode==='Direct'?'a separate deployment':'an approved promotion'}.</p>
+ ${preview}<footer class="between">${btn('Back to editor','drawValues()')+btn('Deploy to staging','launchCreation()','primary')}</footer>`
+ drawer.scrollTop=0
+ }catch(err){$('valueError').textContent=err.message}
+}
+function applyLegacyInputs(y,e,inputs){
+ const t=y.chart[e],{replicaCount,logLevel,[t.key]:value,...extras}=inputs.rawDelta
+ y.rep[e]=replicaCount??t.base??1;y.values[e]=value??t.value;y.log[e]=logLevel??'info'
+ ;(y.extraValues??=[{},{}])[e]=extras
+ y.explicit=replicaCount!==undefined
+}
+function launchCreation(){
+ const {x,y,a,i,cache,t}=editor.creation
+ if(t.generic){
+ setChart(y,0,y.inputs[0],creationPreview(y,x,0,serviceTargets(y,'staging',x)[0]))
+ y.versions[0]='1.0.'+(++seq)
+ }else for(const e of [0,1])applyLegacyInputs(y,e,creationInputs(y,e))
+ y.productionValues=cloneData(y.initialValues[1])
+ delete y.initialValues
+ cache.delete(i)
+ serviceDrafts.delete(y)
+ drawer.close()
+ draft={a,y}
+ launch()
+ commits[0].direct=y.chart[0].mode==='Direct'
+}
+function editorDelta(t,inputs){
+ return t.generic?editableValues(t,{},inputs):cloneData(inputs.rawDelta)
+}
+function promotionInputs(y){
+ if(!y.productionValues||!Object.keys(y.productionValues).length)return y.inputs[0]
+ const t=y.chart[0]
+ const values=editableValues(t,{},y.inputs[0])
+ return splitValues(t,mergeMaps(values,y.productionValues))
+}
+
 function legacyValues(y,e,c){
  const x=projects.find(project=>project.services.includes(y))||p
  const t=valuesTemplate(y,e)
@@ -423,14 +525,6 @@ function legacyValues(y,e,c){
 }
 function yaml(y,e){if(y.resolved&&y.chart[e].generic)return esc(YAML.stringify(y.resolved[e]))
  return esc(YAML.stringify(legacyValues(y,e)))
-}
-function plan(a,i){
- const t=catalog[i],x=projects[a],n=$('entry').value
- if(x.services.some(y=>y.name===n))return $('entry').setCustomValidity('Choose a unique name'),$('entry').reportValidity()
- const y=bind(service(n,t.k,t.k===3?'16.4':'1.0.0',null,+$('rep')?.value||t.base),t,+$('custom').value||t.value)
- try{seedService(x,y)}catch(err){$('error').textContent=err.message;return}
- draft={a,y}
- modal('Review staging commit',`<p>${t.ref} · ${t.version}</p><code>${pathFor(x,y,0)}</code><pre>${yaml(y,0)}</pre>${initialSummary(y)}<p>Argo CD will sync ${appFor(x,y,0)}. ${y.chart[0].mode==='Direct'?'Deploy production separately.':'Production stays undeployed until approval.'}</p>`,'Deploy to staging','launch()')
 }
 function launch(){
  const {a,y}=draft,x=projects[a],b=x.services.push(y)-1
@@ -516,7 +610,7 @@ function mergeMaps(a,b){
 function directDeploy(){if(s.versions[env])return editServiceValues();if(s.resolved&&s.chart[env].generic)return chartConfig(pi,s.index,si,env)
  if(!env&&p.pin)return msg('Unpin staging first')
  const t=s.chart[env]
- modal('Deploy directly to '+envName(env),`<p>Apply values to this environment through Argo CD. No Kargo promotion.</p>${edit('count','Replicas',s.versions[env]?s.rep[env]:t.prod||s.rep[0],'number')}<label>${esc(t.label||t.key)}<input id="directPort" type="number" min="1" max="65535" placeholder="Use upstream defaults" value="${s.mirrored?.[env]!==false?s.values[env]:''}"></label><code>${pathFor(p,s,env)}</code>`,'Deploy values','applyDirect()')
+ modal('Deploy directly to '+envName(env),`<p>Apply values to this environment through Argo CD. No Kargo promotion.</p>${edit('count','Replicas',s.versions[env]||s.productionValues?s.rep[env]:t.prod||s.rep[0],'number')}<label>${esc(t.label||t.key)}<input id="directPort" type="number" min="1" max="65535" placeholder="Use upstream defaults" value="${s.mirrored?.[env]!==false?s.values[env]:''}"></label><code>${pathFor(p,s,env)}</code>`,'Deploy values','applyDirect()')
 }
 function applyDirect(){
  s.values[env]=+$('directPort').value||8080;(s.mirrored??=[true,true])[env]=!!$('directPort').value
@@ -699,30 +793,22 @@ function showExample(){
  try{$('effective').textContent=YAML.stringify(resolveChart(model,readInputs(model),projects[0],$('scope').selectedIndex))}
  catch(e){$('effective').textContent=e.message}
 }
-function chartConfig(a,i,b=-1,e=0){
+function chartConfig(a,i,b,e=0){
  let x=projects[a],y=x.services[b],t=y?.index===i?y.chart[e]:catalog[i],current=y?.index===i?y:null
  if(x.pin&&!e)return modal('Staging pinned','Unpin the preview first.')
- modal('Configure '+t.name,`<p>${x.name} · ${envName(e)} · ${t.mode}</p>${y?'':field('Service name','[a-z][a-z0-9\\-]*','backend')}${t.fields.length?chartFields(t,current?.inputs[e]):rawEditor(t,x,current,e)}${y?'':createOptions(t)}<p id="error" role="alert"></p>`,'Review GitOps changes',`chartReview(${a},${i},${b},${e})`)
+ modal('Configure '+t.name,`<p>${x.name} · ${envName(e)} · ${t.mode}</p>${t.fields.length?chartFields(t,current?.inputs[e]):rawEditor(t,x,current,e)}<p id="error" role="alert"></p>`,'Review GitOps changes',`chartReview(${a},${i},${b},${e})`)
  if(!t.fields.length){
  inspectRaw()
- if(!y)$('entry').oninput=inspectRaw
  }
 }
 function chartReview(a,i,b,e){
  try{
  let x=projects[a],y=x.services[b],t=y?.index===i?y.chart[e]:catalog[i],inputs=t.fields.length?readInputs(t):rawInputs(),name=y?.name||$('entry').value
  if(t.fields.length&&y?.index===i&&y.inputs[e].rawDelta)inputs.rawDelta=cloneData(y.inputs[e].rawDelta)
- if(!y&&x.services.some(z=>z.name===name))throw Error('Service already exists')
  if(!serviceTargets(y,stage(e),x).length)throw Error('Choose a target cluster in delivery settings first')
- if(!y){
- y=bind(service(name,t.k,null,null),t)
- Object.assign(y,{ownerIndex:a,inputs:[{},{}],resolved:[{},{}],refs:[],index:i})
- seedService(x,y)
- t=y.chart[e]
- }
  const v=resolveChart(t,inputs,x,e,defaults,undefined,name,y)
  draft={a,b,e,y,inputs,v,t,i,rawKey:t.fields.length?null:editing.key}
- modal('Review '+envName(e),`<p>${pathFor(x,y,e)} · ${t.mode}</p>${b<0?initialSummary(y):''}${serviceTargets(y,stage(e),x).map(c=>`<h3>${c}</h3><pre style="max-height:35vh">${esc(YAML.stringify(resolveChart(t,inputs,x,e,defaults,c,name,y)))}</pre>`).join("")}`,'Deploy to '+envName(e).toLowerCase(),'commitChart()')
+ modal('Review '+envName(e),`<p>${pathFor(x,y,e)} · ${t.mode}</p>${serviceTargets(y,stage(e),x).map(c=>`<h3>${c}</h3><pre style="max-height:35vh">${esc(YAML.stringify(resolveChart(t,inputs,x,e,defaults,c,name,y)))}</pre>`).join("")}`,'Deploy to '+envName(e).toLowerCase(),'commitChart()')
  }catch(e){$('error').textContent=e.message}
 }
 function setChart(y,e,inputs,v){
@@ -734,16 +820,12 @@ function setChart(y,e,inputs,v){
 function commitChart(){
  const {a,b,e,y,inputs,v,t,i,rawKey}=draft
  if(rawKey)yamlDrafts.delete(rawKey)
- if(b>=0){
+ if(y.index!==i)delete y.productionValues
  y.chart[e]=t;y.index=i;y.k=t.k;y.ownerIndex=a
  y.inputs??=[{},{}];y.resolved??=[{},{}];y.refs??=[]
- }
  setChart(y,e,inputs,v)
  y.versions[e]='1.0.'+(++seq)
- if(b<0)launch()
- else{
  record(projects[a],[b],e);if(!e)autoRequest(projects[a],[b]);historyRows.unshift([a,b,e,y.versions[e],'Just now']);go(a,b,'Infrastructure')
- }
  commits[0].direct=y.chart[e].mode==='Direct'
 }
 for(const n of ['web','worker','postgres'])catalog.push(sample(n))
@@ -2471,7 +2553,7 @@ function createOptions(t){
 function seedService(x,y){
  const pattern=infraValue('initialNamespace')
  if(!/^[a-zA-Z0-9{}.-]*$/.test(pattern))throw Error('Use a namespace pattern such as {project}-{env}')
- y.delivery={previews:checked('initialPreview'),pattern}
+ y.delivery={...y.delivery,previews:checked('initialPreview'),pattern}
  y.chart=y.chart.map(t=>({...t,mode:infraValue('initialMode')}))
  const store=ownerConfig(y)
  for(const [i,scope] of ['All environments','staging','prod'].entries()){
@@ -2523,18 +2605,19 @@ function editableValues(t,base,inputs){
 }
 const serviceDrafts=new WeakMap()
 let editor
-function editServiceValues(e=env,cluster='',mode='form'){
+function editServiceValues(e=env,cluster='',mode='form',creation=null){
+ const s=creation?.y||projects[pi]?.services[si],p=creation?.x||projects[pi]
  const t=valuesTemplate(s,e),n=stage(e),targets=serviceTargets(s,n,p)
  if(!targets.length)return modal('No cluster selected','Choose deployment targets in Settings first.')
  if(!t.generic)t.fields=[{path:'replicaCount',title:'Replicas',type:'number'},{path:t.key,title:t.key[0].toUpperCase()+t.key.slice(1),type:'number'},{path:'logLevel',title:'Log level',type:'enum',options:['info','debug','warn','error']}]
  const c=cluster||targets[0],defaults=chartBase(t,e,c)
- const service=editableValues(t,defaults,valuesInputs(s,e))
- const base=cluster?service:defaults
+ const service=editableValues(t,defaults,creation?creationInputs(s,e):valuesInputs(s,e))
+ const base=cluster?service:creation&&e&&t.mode==='Pipeline'?editableValues(t,defaults,creationInputs(s,0)):defaults
  const saved=YAML.stringify(cluster?mergeMaps(cloneData(service),mapOf(s.delivery?.patches?.[n]?.[c]||'')):service)
  if(!serviceDrafts.has(s))serviceDrafts.set(s,new Map())
  const drafts=serviceDrafts.get(s),key=[e,cluster,t.name,revision(t)].join('/')
- const text=drafts.get(key)??saved
- editor={t,e,cluster,c,n,targets,base,saved,key,drafts,text,mode:t.fields.length?mode:'yaml'}
+ const text=creation&&creation.invalid?.key===key?creation.invalid.text:creation?saved:drafts.get(key)??saved
+ editor={creation,x:p,y:s,t,e,cluster,c,n,targets,base,saved,key,drafts,text,mode:t.fields.length?mode:'yaml'}
  if(!drawer.open){
  $('modal').replaceChildren()
  drawer.className='valueDrawer'
@@ -2543,12 +2626,12 @@ function editServiceValues(e=env,cluster='',mode='form'){
  if(!drawer.open)drawer.showModal()
 }
 function drawerHeading(){
- return `<div class="between"><div><small>SERVICE CONFIGURATION</small><h2 id="drawerTitle">${s.name} · ${esc(editor.t.name)}</h2></div>
+ return `<div class="between"><div><small>${editor.creation?'NEW SERVICE':'SERVICE CONFIGURATION'}</small><h2 id="drawerTitle">${esc(editor.creation?editor.x.name:editor.y.name)} · ${esc(editor.t.name)}</h2></div>
  <div class="group">${btn(drawer.classList.contains('wide')?'Collapse':'Expand',"this.textContent=drawer.classList.toggle('wide')?'Collapse':'Expand'")}
  ${btn('Close','drawer.close()')}</div></div>`
 }
 function drawValues(){
- const {t,e,c,n,targets,cluster,text}=editor
+ const {t,e,c,n,targets,cluster,text,creation,x:p,y:s}=editor
  let values
  try{values=mapOf(text)}catch{editor.mode='yaml'}
  const form=editor.mode==='form'
@@ -2556,21 +2639,22 @@ function drawValues(){
  const tokens=['platform.env','platform.cluster','platform.app','platform.component','platform.configMapName','platform.secretName',...configRows('Variables',n,c,7,p,s).map(r=>'vars.'+r[0])]
  drawer.innerHTML=drawerHeading()+`
  <div class="scopeGrid">
- <label>Environment<select id="valueEnv" onchange="editServiceValues(+this.value,'',editor.mode)">${[0,1].map(i=>`<option value="${i}" ${i===e?'selected':''} ${s.versions[i]?'':'disabled'}>${envName(i)}${s.versions[i]?'':' · undeployed'}</option>`).join('')}</select></label>
- <label>Cluster<select id="valueCluster" onchange="editServiceValues(editor.e,this.value,editor.mode)"><option value="">All target clusters</option>${targets.map(name=>`<option ${name===cluster?'selected':''}>${esc(name)}</option>`).join('')}</select></label>
+ <label>Environment<select id="valueEnv" onchange="switchScope(+this.value,'')">${[0,1].map(i=>`<option value="${i}" ${i===e?'selected':''} ${(creation?serviceTargets(s,stage(i),p).length:s.versions[i])?'':'disabled'}>${envName(i)}${creation?(i?' · configure for later':' · first deploy'):s.versions[i]?'':' · undeployed'}</option>`).join('')}</select></label>
+ <label>Cluster<select id="valueCluster" onchange="switchScope(editor.e,this.value)"><option value="">All target clusters</option>${targets.map(name=>`<option ${name===cluster?'selected':''}>${esc(name)}</option>`).join('')}</select></label>
  </div>
- <p>${cluster?'Overrides saved '+envName(e)+' values on '+esc(c)+' only.':'Applies to all '+envName(e)+' targets. Cluster overrides take precedence.'} Drafts stay in this tab.</p>
+ <p>${cluster?'Overrides '+envName(e)+' values on '+esc(c)+' only.':'Applies to all '+envName(e)+' targets. Cluster overrides take precedence.'} Drafts stay in this tab.</p>
  <div class="tabs">${t.fields.length?btn('Developer form',"switchValues('form')",'tab '+(form?'active':'')):''}
  ${btn('values.yaml',"switchValues('yaml')",'tab '+(!form?'active':''))}</div>
  ${t.fields.length?'':'<p>This template uses YAML configuration.</p>'}
  <div class="editorGrid"><section>
  ${form?`<div id="valueFields" oninput="updateValues(true)">${chartFields(t,fields)}</div>`:`<div class="between"><b>values.yaml</b>${choices('valueToken',['Insert variable',...tokens],'Insert variable',"if(this.selectedIndex){let a=$('rawValues');a.setRangeText('(('+this.value+'))',a.selectionStart,a.selectionEnd,'end');a.focus();updateValues(true);this.selectedIndex=0}")}</div>
  <textarea id="rawValues" wrap="off" aria-label="values.yaml" spellcheck="false" oninput="updateValues(true)">${esc(text)}</textarea>`}
- <div class="between">${btn('Reload saved values','resetValues(false)','flat link')+btn('Restore defaults','resetValues(true)','flat link')}</div>
+ <div class="between">${creation?'':btn('Reload saved values','resetValues(false)','flat link')+btn('Restore defaults','resetValues(true)','flat link')}</div>
  <details open><summary id="deltaTitle">Overrides</summary><pre id="valueDelta"></pre></details></section>
  <section><div class="between"><b>Effective values</b>${cluster?esc(c):choices('valuePreview',targets,c,'editor.c=this.value;updateValues()').replace('aria-label="valuePreview"','aria-label="Preview cluster"')}</div>
  <pre id="valuePreviewText"></pre></section></div>
- <footer><p id="valueError" role="alert"></p><div class="between"><small id="draftState"></small>${btn('Review GitOps changes','reviewServiceValues()','primary')}</div></footer>`
+ <footer><p id="valueError" role="alert"></p><div class="between">${creation?btn('Discard draft','editor.creation.cache.delete(editor.creation.i);drawer.close()','flat'):''}<small id="draftState"></small>${btn('Review GitOps changes','reviewServiceValues()','primary')}</div></footer>`
+ if(creation)drawer.querySelector('.scopeGrid').before(creation.fields)
  drawer.scrollTop=0
  updateValues()
 }
@@ -2588,7 +2672,11 @@ function resetValues(reset){
  drawValues()
 }
 function resolveDraft(c){
- const {t,e,cluster,delta,inputs}=editor
+ const {t,e,cluster,delta,inputs,creation}=editor
+ if(creation){
+ refreshCreation(editor)
+ return creationPreview(creation.y,creation.x,e,c)
+ }
  if(!cluster)return resolveChart(t,inputs,p,e,defaults,c,s.name,s)
  const next=cloneData(s)
  setClusterPatch(next,e,c,delta)
@@ -2601,8 +2689,8 @@ function setClusterPatch(y,e,c,delta){
  patches[c]=Object.keys(delta).length?YAML.stringify(delta):''
 }
 function updateValues(changed=false){
- const d=editor,{t,base,mode}=d
- const review=drawer.querySelector('footer button')
+ const d=editor,{t,base,mode,creation}=d
+ const review=drawer.querySelector('footer button.primary')
  review.disabled=true
  $('valueError').textContent=$('valueDelta').textContent=$('valuePreviewText').textContent=''
  try{
@@ -2618,6 +2706,7 @@ function updateValues(changed=false){
  d.text=YAML.stringify(values)
  d.invalidForm=false
  }
+ if(creation)creation.invalid={key:d.key,text:d.text}
  if(d.text===d.saved)d.drafts.delete(d.key)
  else d.drafts.set(d.key,d.text)
  }
@@ -2644,6 +2733,12 @@ function updateValues(changed=false){
  }
  const v=resolveDraft(d.c)
  $('valuePreviewText').textContent=YAML.stringify(v)
+ if(creation){
+ delete creation.invalid
+ $('draftState').textContent='New service · '+(d.cluster||envName(d.e))
+ review.disabled=false
+ return true
+ }
  $('draftState').textContent=d.text===d.saved?'Saved values':'Draft · '+(d.cluster||envName(d.e))
  if(p.pin&&(!d.e||t.mode!=='Direct'))throw Error('Unpin staging before saving pipeline changes.')
  review.disabled=d.text===d.saved
@@ -2673,6 +2768,7 @@ function splitValues(t,delta){
 }
 function reviewServiceValues(){
  if(!updateValues())return
+ if(editor.creation)return reviewCreation()
  try{
  const {t,e,cluster,targets,delta}=editor
  const pending=e&&t.mode!=='Direct'
@@ -2717,11 +2813,9 @@ function applyServiceValues(a,b,e,inputs,cluster){
  setChart(next,e,inputs,resolveChart(t,inputs,x,e,defaults,undefined,y.name,y))
  Object.assign(y,next)
  }else{
- const {replicaCount,logLevel,[t.key]:value,...extras}=inputs.rawDelta
- y.rep[e]=replicaCount??t.base??1;y.values[e]=value??t.value;y.log[e]=logLevel??'info'
- ;(y.extraValues??=[{},{}])[e]=extras
- y.explicit=replicaCount!==undefined
+ applyLegacyInputs(y,e,inputs)
  }
+ if(e&&!cluster&&y.productionValues)y.productionValues=editorDelta(t,inputs)
  if(!cluster&&!e&&t.mode!=='Direct'&&y.k!==3)ship([b],0)
  else record(x,[b],e)
  env=e;go(a,b,'Infrastructure');msg('Service overrides saved')
