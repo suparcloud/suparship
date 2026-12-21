@@ -159,3 +159,126 @@ test("changed template version requires a fresh choice", async ({page}) => {
   await expect(page.getByText(/template is unavailable or has changed/)).toBeVisible();
   expect(writes).toEqual([]);
 });
+
+test("workspace preview renders native projects and scoped services for a viewer", async ({page})=>{
+  const {writes}=await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  await page.goto("http://127.0.0.1:5188/");
+  const main=page.locator("main");
+  await main.locator('a.pw-card[href="/projects/'+projectID+'"]').click();
+  await main.locator('a[href="/projects/'+projectID+'/services/'+apiID+'"]').first().click();
+  await expect(main.getByRole("heading",{name:"api",exact:true})).toBeVisible();
+  await expect(main.getByText("registry.test/api:one",{exact:false}).first()).toBeVisible();
+  await expect(main.getByText("registry.test/worker:two",{exact:false})).toHaveCount(0);
+  await page.getByRole("button",{name:"Classic UI"}).click();
+  await expect(main.getByText("Service details",{exact:true})).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("workspace activity uses environment history and change requests",async({page})=>{
+  const {writes}=await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  await page.route("**/staging/history",route=>route.fulfill({json:{history:[{id:42,revision:"abcdef123"}]}}));
+  await page.route("**/staging/change-requests",route=>route.fulfill({json:{requests:[{state:"open"}]}}));
+  await page.goto("http://127.0.0.1:5188/deployments");
+  await expect(page.getByText("#42 · abcdef12")).toBeVisible();
+  await page.locator('a[href="/approvals"]').first().click();
+  await expect(page.getByText("1 pending change")).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("service workspace isolates cluster runtime and opens management in place", async ({page}) => {
+  const {writes} = await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview","on"));
+  const clusters = [
+    {clusterRef:"east",...environment.status,components:[
+      {...environment.status.components[0],available:1,phase:"degraded",image:"registry.test/api:east"},
+      environment.status.components[1],
+    ]},
+    {clusterRef:"west",phase:"unknown",replicas:0,available:0},
+  ];
+  await page.route("**/projects/demo/apps/shipnotes",route=>route.fulfill({json:{app:{
+    ...app,environments:[{...environment,status:{...environment.status,clusters}}],
+  }}}));
+  await page.route("**/staging/history",route=>route.fulfill({json:{history:[]}}));
+  const path = "/projects/"+projectID+"/services/"+apiID;
+  await page.goto("http://127.0.0.1:5188"+path);
+  const main = page.locator("main");
+  const east = main.locator("article").filter({hasText:"east"});
+  await expect(east).toContainText("1/2 ready");
+  await expect(east).toContainText("registry.test/api:east");
+  await expect(east).not.toContainText("worker:two");
+  await expect(main.locator("article").filter({hasText:"west"})).toContainText("No replica data");
+  await main.getByRole("link",{name:"Configure Service"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Compare environments"}).click();
+  await expect(page.getByRole("dialog",{name:"Compare environments"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await main.getByRole("button",{name:"Manage deployment"}).click();
+  await expect(main.getByRole("button",{name:"Deployments",exact:true})).toHaveAttribute("aria-pressed","true");
+  expect(new URL(page.url()).pathname).toBe(path);
+  expect(writes).toEqual([]);
+});
+
+test("workspace cluster edits preserve neighboring targets and structured settings",async ({page})=>{
+  await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  const west={values:{cache:{enabled:true}},replicas:3};
+  const east={componentValues:{api:{replicaCount:1},worker:{replicaCount:3}},values:{custom:true}};
+  const payloads=[];
+  await page.route("**/org/environments",r=>r.fulfill({json:{environments:[
+    {name:"staging",deployMode:"all",clusterRefs:["east","west"]},
+  ]}}));
+  await page.route("**/projects/demo/apps/shipnotes",r=>r.fulfill({json:{app:{...app,clusterOverrides:{staging:{east,west}}}}}));
+  await page.route("**/projects/demo/apps/shipnotes?async=1",r=>{
+    payloads.push(r.request().postDataJSON());
+    return r.fulfill({json:{app}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID);
+  await page.getByRole("button",{name:"Edit east"}).click();
+  const field=page.getByLabel("Cluster values.yaml");
+  const publish=page.getByRole("button",{name:"Publish cluster overrides"});
+  await field.fill("invalid: [");
+  await expect(publish).toBeDisabled();
+  await field.fill("replicaCount: 4");
+  await publish.click();
+  await expect(field).toHaveCount(0);
+  expect(payloads).toEqual([{clusterOverrides:{staging:{east:{...east,componentValues:{...east.componentValues,api:{replicaCount:4}}},west}}}]);
+});
+
+test("workspace promotion only submits verified freight and the target",async ({page})=>{
+  await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  const payloads=[];
+  await page.route("**/projects/demo/apps/shipnotes",r=>r.fulfill({json:{app:{...app,environments:[
+    {...environment,release:{tag:"abc"}},{...environment,envType:"prod",envName:"production",order:2}
+  ]}}}));
+  await page.route("**/staging/history",r=>r.fulfill({json:{history:[]}}));
+  await page.route("**/promotion-candidates?*",r=>r.fulfill({json:{available:true,releases:["tested-build"]}}));
+  await page.route("**/shipnotes/promote",r=>{
+    payloads.push(r.request().postDataJSON());
+    return r.fulfill({json:{success:true}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=deployments");
+  const promote=page.getByRole("button",{name:"Promote to production",exact:true});
+  await promote.first().click();
+  await expect(promote).toHaveCount(2);
+  await promote.last().click();
+  await expect.poll(()=>payloads).toEqual([{targetEnvironment:"production",freight:"tested-build"}]);
+});
+
+test("workspace template handoff opens an unpublished draft inside the project",async ({page})=>{
+  const {writes}=await templateFixture(page,"native");
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  const path="/projects/"+projectID;
+  await page.goto("http://127.0.0.1:5188"+path);
+  const main=page.locator("main");
+  await main.getByRole("link",{name:/Add service/i}).click();
+  await main.getByText("Queue worker",{exact:true}).first().click();
+  await expect(main.getByLabel("Target project")).toHaveValue(projectID);
+  await main.getByLabel("Service name").fill("queue");
+  await main.getByRole("link",{name:"Configure Service"}).click();
+  await expect(page.getByRole("dialog",{name:"Manage components"})).toBeVisible();
+  await expect(page.locator('input[value="queue"]').first()).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe(path);
+  expect(writes).toEqual([]);
+});

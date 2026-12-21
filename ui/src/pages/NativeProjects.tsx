@@ -1,3 +1,7 @@
+import {useContext} from "react";
+import {WorkspacePreviewContext} from "../components/WorkspacePreview";
+import {ProjectsWorkspace, ProjectWorkspace} from "./ProjectWorkspace";
+import {ServiceWorkspace} from "./ServiceWorkspace";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { StatusBadge } from "../components/StatusBadge";
@@ -18,6 +22,7 @@ export function NativeDashboard({projects, refresh}: {projects: NativeProject[];
   const {query, setQuery, page, setPage, pageItems, pageCount, total} = usePagedSearch(
     projects, (project, term) => project.name.toLowerCase().includes(term) || (project.displayName ?? "").toLowerCase().includes(term), 12,
   );
+  if(useContext(WorkspacePreviewContext))return <ProjectsWorkspace projects={projects}/>;
   const serviceCount = projects.reduce((count, project) => count + project.services.length, 0);
   const names = new Map<string, number>();
   for (const project of projects) names.set(project.name, (names.get(project.name) ?? 0) + 1);
@@ -60,6 +65,7 @@ function ProjectTools({path}: {path:string}) {
 }
 
 export function NativeProjectDetail({project, refresh}: {project: NativeProject; refresh: () => void}) {
+  if(useContext(WorkspacePreviewContext))return <ProjectWorkspace key={project.id} project={project}/>;
   const legacyPath = legacyAppPath(project);
   return <div className="space-y-6">
     <header className="space-y-3">
@@ -83,6 +89,7 @@ export function NativeProjectDetail({project, refresh}: {project: NativeProject;
 }
 
 export function NativeServiceRoute({legacy}: {legacy: ReactNode}) {
+  const preview = useContext(WorkspacePreviewContext);
   const catalog = useNativeProjects();
   const {project, service} = useParams<{project: string; service: string}>();
   if (catalog.mode === "loading") return <p className="text-sm text-gray-500">Loading service…</p>;
@@ -91,6 +98,7 @@ export function NativeServiceRoute({legacy}: {legacy: ReactNode}) {
   if (!nativeProject) return legacy;
   const nativeService = nativeProject.services.find(item => item.id === service) ?? nativeProject.services.find(item => item.name === service);
   if (!nativeService) return <div className="space-y-3"><Link to={nativeProjectPath(nativeProject)} className="text-sm text-blue-700">Back to project</Link><p role="alert" className="text-sm text-red-700">Service not found.</p></div>;
+  if(preview)return <ServiceWorkspace key={nativeProject.id+nativeService.id} project={nativeProject} service={nativeService}/>;
   return <NativeServiceDetail key={nativeService.id} project={nativeProject} service={nativeService} />;
 }
 

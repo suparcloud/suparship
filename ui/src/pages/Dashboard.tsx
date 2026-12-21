@@ -22,7 +22,7 @@ import type {
 
 const projectNameRE = /^[a-z][a-z0-9-]{0,47}$/;
 
-function NewProjectModal({
+export function NewProjectModal({
   onClose,
   onCreated,
 }: {

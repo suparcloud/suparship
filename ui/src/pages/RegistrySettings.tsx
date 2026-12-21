@@ -1,3 +1,4 @@
+import { useSettingsFilter } from "../components/SettingsFilter";
 import { useEffect, useState } from "react";
 import { ComponentDrawer } from "../components/ComponentDrawer";
 import { toast } from "sonner";
@@ -45,6 +46,7 @@ const modes: Record<string, [string, string][]> = {
 };
 
 export function RegistrySettings() {
+  const filter=useSettingsFilter("Search registries, providers or environments");
   const [registries, setRegistries] = useState<RegistryConfig[]>([]);
   const [editing, setEditing] = useState<number | null>(null);
   const [saved, setSaved] = useState<RegistryConfig[]>([]);
@@ -101,7 +103,7 @@ export function RegistrySettings() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">
-          Private Registries
+          {filter.preview?"Container registries":"Private Registries"}
         </h1>
         <p className="mt-1 text-sm text-gray-500">
           Manage credentials and environment access for private container registries.
@@ -113,9 +115,10 @@ export function RegistrySettings() {
         setEditing(saved.length);
       }}>Add registry</button></div>
       <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
+        {filter.input}
         <table className="w-full text-left text-sm">
           <thead className="border-b border-gray-200 bg-gray-50 text-xs uppercase tracking-wide text-gray-500"><tr><th className="p-4">Registry</th><th className="p-4">Provider</th><th className="p-4">Environments</th><th className="p-4">Status</th><th className="p-4"><span className="sr-only">Actions</span></th></tr></thead>
-          <tbody>{saved.map((config, index) => <tr key={config.id} className="border-b border-gray-100 last:border-0">
+          <tbody>{saved.map((config, index) => <tr hidden={!filter.matches(config.name,config.url,config.provider,...(config.environments??[]))} key={config.id} className="border-b border-gray-100 last:border-0">
             <td className="p-4"><div className="font-medium text-gray-900">{config.name || config.url}</div>{config.name && <div className="mt-1 text-gray-500">{config.url}</div>}</td>
             <td className="p-4 text-gray-600">{config.provider === "ecr" ? "Amazon ECR" : config.provider === "acr" ? "Azure ACR" : "Generic registry"}</td>
             <td className="p-4 text-gray-600">{config.environments?.join(", ") || "All environments"}</td>

@@ -1562,10 +1562,11 @@ func (a *gitOpsPublisherAdapter) buildAppBundle(ctx context.Context, app *domain
 				infraClusters = res.clusters
 			}
 			appSetEnvs = append(appSetEnvs, gitops.AppSetEnv{
-				EnvName:       env.EnvName,
-				ClusterServer: res.clusterServer,
-				Clusters:      infraClusters,
-				BaseDomain:    res.baseDomain,
+				EnvName:         env.EnvName,
+				ClusterServer:   res.clusterServer,
+				Clusters:        infraClusters,
+				DefaultClusters: res.clusters,
+				BaseDomain:      res.baseDomain,
 			})
 		}
 
@@ -2538,10 +2539,11 @@ func publishInitialEnvInfra(
 			})
 		}
 		appSetEnvs = append(appSetEnvs, gitops.AppSetEnv{
-			EnvName:       orgEnv.Name,
-			ClusterServer: cluster.APIServer,
-			Clusters:      clusters,
-			BaseDomain:    baseDomain,
+			EnvName:         orgEnv.Name,
+			DefaultClusters: selectClusterTargets(clusters, orgEnv.ResolveDeployTargets()),
+			ClusterServer:   cluster.APIServer,
+			Clusters:        clusters,
+			BaseDomain:      baseDomain,
 		})
 	}
 

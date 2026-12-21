@@ -1,3 +1,4 @@
+import { useOutletContext } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
@@ -8,6 +9,7 @@ interface AIStatus {
 }
 
 export function AICredentials() {
+  const preview=useOutletContext<boolean>();
   const [status, setStatus] = useState<AIStatus>();
   const [provider, setProvider] = useState("openai");
   const [model, setModel] = useState("");
@@ -46,7 +48,10 @@ export function AICredentials() {
   return (
     <form className="max-w-xl space-y-4 rounded-lg border border-gray-200 bg-white p-6"
       onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <h2 className="text-lg font-semibold">AI credentials</h2>
+      {preview ? <dl className="settings-facts">
+        <div><dt>Active provider</dt><dd>{status.ai?.provider||"None configured"}</dd></div>
+        <div><dt>Active model</dt><dd>{status.ai?.model||"—"}</dd></div>
+      </dl> : <h2 className="text-lg font-semibold">AI credentials</h2>}
       <p className="text-sm text-gray-600">
         The API key is stored in the organization’s secrets backend. Only one provider is active at a time.
         Switching providers leaves the previous key in the backend.

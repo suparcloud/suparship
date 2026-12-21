@@ -1325,6 +1325,9 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 				if ov, ok := app.Spec.EnvironmentDefaults[env.EnvName]; ok && len(ov.ComponentValues[c.Name]) > 0 {
 					overlay = deepMerge(overlay, deepCopyMap(ov.ComponentValues[c.Name]))
 				}
+				if values := app.Spec.EnvironmentDefaults[env.EnvName].ClusterOverrides[target.Name].ComponentValues[c.Name]; len(values) > 0 {
+					overlay = deepMerge(overlay, deepCopyMap(values))
+				}
 				// Re-apply this cluster's Kargo-committed tag(s) captured above so a
 				// promoted tag survives republish (the overlay IS the published
 				// values, so the preserved tag wins).
@@ -2215,6 +2218,12 @@ func (p *Publisher) writeAppPlatformResources(
 		RefreshInterval: p.externalSecretRefreshInterval(),
 	})
 	meta := PlatformAppMeta{Name: app.Name, Project: app.ProjectName, Namespace: namespace}
+	if len(app.Spec.EnvironmentDefaults[env.EnvName].TargetClusters) > 0 && len(env.Clusters) > 0 {
+		meta.Targets = map[string]string{"scopedTargets": "true"}
+		for _, target := range env.Clusters {
+			meta.Targets[platformTargetKey(target.Name)] = "true"
+		}
+	}
 	if err := p.writePlatformDir(resDir, secrets.AppConfigMapName(app.Name), namespace, envVars, esCfg, meta); err != nil {
 		return err
 	}

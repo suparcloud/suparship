@@ -1100,6 +1100,8 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				if publishErr == nil {
 					publishErr = ah.publishPreviewsBatch(ctx, targets)
 				}
+			} else if target := stagingClusterUpdate(req, allEnvs); target != nil {
+				publishErr = ah.gitOpsPublisher.PublishAppEnv(ctx, app, target)
 			} else {
 				ah.ensureAppNamespaces(ctx, app, stableEnvs)
 				publishErr = ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs)
@@ -1126,8 +1128,14 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				return http.StatusInternalServerError, nil, fmt.Errorf("remove disabled validation instance: %w", err)
 			}
 		}
-		saved, _ := ah.appStore.GetApp(ctx, projectName, appName)
-		savedEnvs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		saved, err := ah.appStore.GetApp(ctx, projectName, appName)
+		if err != nil || saved == nil {
+			return http.StatusServiceUnavailable, nil, fmt.Errorf("update applied but app refresh failed; reload before retrying")
+		}
+		savedEnvs, err := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		if err != nil {
+			return http.StatusServiceUnavailable, nil, fmt.Errorf("update applied but environment refresh failed: %w", err)
+		}
 		if ah.gitOpsPublisher != nil {
 			ah.appConfigurationChanged(r, req)
 		}
@@ -4597,6 +4605,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	if env.BaseEnv != "" {
 		routeEnv = env.BaseEnv
 	}
+	env.Status.Clusters = nil
 	clients, unreachable, routed := ah.workloadClustersForEnv(ctx, env.ProjectName, appName, routeEnv)
 
 	// instances are each component's workload identity: the app.kubernetes.io/
@@ -4666,6 +4675,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	}
 
 	for _, name := range unreachable {
+		env.Status.Clusters = append(env.Status.Clusters, domain.ClusterRuntimeStatus{ClusterRef: name, Phase: domain.StatusUnknown})
 		env.Status.Diagnostics = append(env.Status.Diagnostics, domain.Diagnostic{
 			Source:  "runtime",
 			Level:   domain.DiagnosticWarning,
@@ -4704,6 +4714,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	got := false
 	for i, nc := range clients {
 		byComp := perCluster[i]
+		env.Status.Clusters = append(env.Status.Clusters, clusterObservation(nc.name, instances, byComp))
 		if len(byComp) == 0 {
 			continue
 		}
@@ -4831,6 +4842,45 @@ func mergeRuntime(dst, src *runtime.RuntimeInfo) {
 	}
 }
 
+func componentObservation(name string, info *runtime.RuntimeInfo) domain.ComponentRuntimeStatus {
+	return domain.ComponentRuntimeStatus{
+		Component: name,
+		Phase:     info.Status,
+		Replicas:  info.Replicas,
+		Available: info.Available,
+		Image:     info.Image,
+		Tag:       imageTagFromRef(info.Image),
+	}
+}
+
+// clusterObservation uses only this target's live workloads, never an
+// environment release or a sibling cluster's measurements.
+func clusterObservation(name string, instances []domain.WorkloadInstance, byComp map[string]*runtime.RuntimeInfo) domain.ClusterRuntimeStatus {
+	out := domain.ClusterRuntimeStatus{ClusterRef: name, Phase: domain.StatusUnknown}
+	agg := &runtime.RuntimeInfo{Status: runtime.StatusHealthy}
+	for _, wi := range instances {
+		info := byComp[wi.Component]
+		if info == nil {
+			if !wi.OneShot {
+				mergeRuntime(agg, &runtime.RuntimeInfo{Status: runtime.StatusUnknown})
+				out.Phase = agg.Status
+			}
+			continue
+		}
+		mergeRuntime(agg, info)
+		out.Phase = agg.Status
+		if len(instances) == 1 {
+			out.Image = info.Image
+			out.Tag = imageTagFromRef(info.Image)
+		}
+		if wi.Component != "" {
+			out.Components = append(out.Components, componentObservation(wi.Component, info))
+		}
+	}
+	out.Replicas, out.Available, out.LastDeployed = agg.Replicas, agg.Available, agg.LastDeployed
+	return out
+}
+
 // applyComponentRuntimes aggregates per-component infos into the env-level status
 // (worst-of phase, summed replicas) and, for a composed app (>1 component),
 // records the per-component breakdown on env.Status.Components. No-op when no
@@ -4847,14 +4897,7 @@ func (ah *appHandler) applyComponentRuntimes(env *domain.AppEnvironment, instanc
 		got = true
 		mergeRuntime(agg, info)
 		if len(instances) > 1 {
-			comps = append(comps, domain.ComponentRuntimeStatus{
-				Component: wi.Component,
-				Phase:     info.Status,
-				Replicas:  info.Replicas,
-				Available: info.Available,
-				Image:     info.Image,
-				Tag:       imageTagFromRef(info.Image),
-			})
+			comps = append(comps, componentObservation(wi.Component, info))
 		}
 	}
 	if !got {
@@ -5540,6 +5583,7 @@ func appEnvToDTO(env *domain.AppEnvironment) AppEnvironmentSummaryDTO {
 
 func appRuntimeStatusDTO(s domain.AppRuntimeStatus) AppStatusSummaryDTO {
 	dto := AppStatusSummaryDTO{
+		Clusters:     s.Clusters,
 		Phase:        s.Phase,
 		Replicas:     s.Replicas,
 		Available:    s.Available,

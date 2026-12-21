@@ -78,6 +78,7 @@ export function createApp(
 // for the version).
 // ClusterValueOverride mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverride {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;

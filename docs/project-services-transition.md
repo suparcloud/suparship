@@ -41,3 +41,41 @@ Implement a stable binding from the new Project ID to the original items for rea
 - Switch authority using a durable generation change. Legacy reads now project native state. Route representable legacy writes through the same native command, review and authorization path. Reject ambiguous or lossy writes with a conflict and a destination link. Prevent stale workers from committing. Never dual-write.
 - Verify login, effective configuration, routes, data, health and revision on every target. Promote one Service without moving siblings, then a selected group in one Git commit. Preserve target overrides. Exercise partial failure, retry, approval invalidation, rollback and operator recovery after an interrupted push.
 - Before native writes, reverse adoption under the lease and restore the verified old owner. After writes, fence native commands, reconcile Git, configuration, secrets and runtime changes and prove a lossless reverse projection before restoring legacy ownership. If impossible, stay fenced and repair forward. A UI flag only changes navigation.
+
+## Phase 0 and 1 implementation checkpoint
+
+The classic interface is the default. Choose **Try new UI** in the header, then **Platform → Organization** as an organization admin. Search the six groups by page or keyword. The environment summary uses the existing organization environment endpoint. The switch persists within the browser tab when session storage is available. **Classic UI** returns to the existing navigation. The preview reuses existing settings forms and authorization. Changes saved through those forms are real. The switch has no effect on deployment ownership.
+
+For a read-only baseline, build the transition CLI and choose an explicit context with permission to read the source scope. The loader reads existing credential metadata and configuration, so restrict access to the process and the resulting report. Begin with a sanitized rehearsal cluster.
+
+```sh
+go build -o /tmp/suparship-transition ./cmd/suparship
+/tmp/suparship-transition --context kind-suparship-dev project import demo --inventory
+```
+
+Run once per legacy scope. The flag is mutually exclusive with staging. Keep source aliases, stable IDs, delivery mode, service state, environment order, override counts and access counts for comparison. Target clusters are the stored selection. Null or empty inherits environment policy, a single asterisk follows all clusters, and named entries select a subset. Secret counts cover explicit configuration references only. No 1Password item contents, resolved secrets, values or membership lists are included. Import validation failures must be resolved before a report is available.
+
+Before rollout, compare against an authorized snapshot of the deployed source. Reconcile aliases and access, check effective renders and live cluster coverage, and test backend rotation and recovery in isolation. These checks remain separate from this inventory. No migration or ownership transfer occurs during preview.
+
+Regression checks use synthetic fixtures.
+
+```sh
+go test ./internal/product ./internal/gitops ./cmd/suparship
+(cd ui && npm run build && npx playwright test --workers=4)
+```
+
+### Phase 1 organization settings
+
+As an organization admin, select **Try new UI → Platform → Organization**. The directory groups all 16 settings pages. Existing bookmarks still work. **Classic UI** switches back for the session. Both interfaces use the same settings APIs. Saving in preview changes real settings.
+
+Under **Variables & secrets**, choose Organization, Environment, Cluster or Cluster + environment. The scope path shows precedence from left to right. Cluster defaults apply across environments and support variables only. Choose a cluster and environment together for scoped secrets. Shared secret values remain write-only. Reverting a local override exposes the inherited entry again. If a backend fails, retry or use the available individual editor.
+
+This UI rollout leaves app and component ownership, vault items and GitOps paths in place.
+
+### Phase 1 template builder
+
+In the admin preview, open **Templates → New template** to inspect a Helm archive or open a catalog card to edit an existing template. External sources link to their synced templates. Classic import and section saves remain available in Classic UI.
+
+**Apply to draft** stages a section in memory for this signed-in user. Applied changes survive in-app navigation. Reloading or signing out clears drafts. Review the YAML before publishing. Versions lists chart versions available from the registry. A metadata edit does not create a chart version.
+
+New archives support a form trial and template defaults before import. Full effective chart values and separate cluster overrides require registration. For existing templates, publication checks the current template and any edited overlay against their starting values. These checks cannot prevent concurrent writes after the read. Metadata and platform values are separate requests. If only the second request fails, retry the remaining overrides from Review. Availability and deletion continue to act directly on published templates.

@@ -1,3 +1,5 @@
+import { WorkspacePreviewContext } from "./WorkspacePreview";
+import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { toast } from "sonner";
 import { useRef, useLayoutEffect, createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import type { AppDetail } from "../types";
@@ -21,6 +23,9 @@ export const ComponentDraftContext = createContext<{
 } | null>(null);
 
 export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDetail; onSaved: () => Promise<void>; children: ReactNode}) {
+  const catalog = useNativeProjects();
+  const workspace = useContext(WorkspacePreviewContext);
+  const project = workspace && catalog.mode === "native" && catalog.projects.find(p => p.sourceProject === data.project && p.sourceApp === data.name);
   const visible = useContext(EditorVisibility);
   const [entries, setEntries] = useState<Record<string, ComponentDraftEntry>>({});
   const [optIn,setOptIn] = useState(false);
@@ -95,7 +100,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   }
   return <ComponentDraftContext.Provider value={context}>
     <div ref={container} className="draft-workspace"><fieldset disabled={busy || reviewing} className="min-w-0">{children}</fieldset></div>
-    {visible && requestedEnv && <p role="status" className="p-3 text-sm text-teal-800">Review request queued for {requestedEnv}. Active values are unchanged. <a className="underline" href={`/projects/${encodeURIComponent(data.project)}/apps/${encodeURIComponent(data.name)}?tab=reviews&environment=${encodeURIComponent(requestedEnv)}`}>View change request</a></p>}
+    {visible && requestedEnv && <p role="status" className="p-3 text-sm text-teal-800">Review request queued for {requestedEnv}. Active values are unchanged. <a className="underline" href={project ? nativeProjectPath(project) + "?tab=deployments&action=reviews&environment=" + encodeURIComponent(requestedEnv) : `/projects/${encodeURIComponent(data.project)}/apps/${encodeURIComponent(data.name)}?tab=reviews&environment=${encodeURIComponent(requestedEnv)}`}>View change request</a></p>}
     {visible && !count && error && <p role="status" className="p-3 text-sm text-amber-800">{error}</p>}
     {showBar && <div ref={bar} className="component-draft-bar" role="region" aria-label="Pending component changes">
       <div>

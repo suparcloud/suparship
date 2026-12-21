@@ -1,3 +1,4 @@
+import { useNativeProjects } from "../lib/nativeProjects";
 import { useLocation } from "react-router-dom";
 import { type FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -55,7 +56,8 @@ type Step = "template" | "configure";
 // ---------------------------------------------------------------------------
 
 function useServiceRoute() {
-  return useLocation().pathname.endsWith("/services/new");
+  const location = useLocation();
+  return location.pathname.endsWith("/services/new") || new URLSearchParams(location.search).get("workspace") === "1";
 }
 
 export function NewService() {
@@ -144,10 +146,10 @@ export function NewService() {
     <div className="mx-auto max-w-5xl space-y-6">
       {/* Breadcrumb */}
       <Link
-        to={`/projects/${project}`}
+        to={searchParams.get("workspace") === "1" ? "/" : `/projects/${project}`}
         className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-700"
       >
-        &larr; Back to {project}
+        &larr; Back to {searchParams.get("workspace") === "1" ? "Projects" : project}
       </Link>
 
       {/* Header */}
@@ -537,7 +539,14 @@ function ConfigureStep({
   // those (against the current, possibly-edited row values).
   const [failedScopes, setFailedScopes] = useState<string[]>([]);
 
+  const catalog = useNativeProjects();
+  const [query] = useSearchParams();
   function goToApp(name: string) {
+    if (!stack && query.get("workspace") === "1") {
+      catalog.refresh();
+      navigate("/", { replace: true });
+      return;
+    }
     navigate(
       stack
         ? `/projects/${project}/stacks/${encodeURIComponent(stack)}`

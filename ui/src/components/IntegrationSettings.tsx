@@ -51,7 +51,7 @@ export function OrgIntegrationSettings() {
     } catch (err) { setError(err instanceof Error ? err.message : "Failed to save integrations"); }
     finally { setBusy(false); }
   }
-  return <form onSubmit={save} className="space-y-6 rounded-lg border border-gray-200 bg-white p-6">
+  return <form onSubmit={save} className="settings-integration space-y-6 rounded-lg border border-gray-200 bg-white p-6">
     <div><h2 className="text-sm font-semibold text-gray-900">Deployment notifications</h2>
       <p className="mt-1 text-sm text-gray-500">Configure organization defaults. Each app can override the alert delay, Slack channel, and GitHub repository.</p></div>
     <p className="text-xs text-gray-500">Slack and GitHub credentials use the <Link to="/settings/org?tab=secrets" className="text-blue-600 underline">organization secrets backend</Link>, separate from application secrets.</p>

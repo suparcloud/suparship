@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { toast } from "sonner";
 
 import { ApiError } from "../lib/api";
@@ -69,27 +69,32 @@ const SOURCE_TYPES: ReadonlyArray<{
   {
     value: "git",
     label: "Git templates repo",
-    description: "Clone a repo and discover templates under a path. Mixes inline charts and external (registry-ref) wrapper templates.",
+    description:
+      "Clone a repo and discover templates under a path. Mixes inline charts and external (registry-ref) wrapper templates.",
   },
   {
     value: "gitcharts",
     label: "Git charts repo",
-    description: "Clone a repo and import every standard Helm chart under a subpath (default charts/) as a passthrough template. Charts that ship their own template.yaml keep their authored metadata.",
+    description:
+      "Clone a repo and import every standard Helm chart under a subpath (default charts/) as a passthrough template. Charts that ship their own template.yaml keep their authored metadata.",
   },
   {
     value: "oci",
     label: "OCI chart",
-    description: "Pull a single chart from an OCI registry by name+version. The chart's bundled template.yaml drives metadata when present.",
+    description:
+      "Pull a single chart from an OCI registry by name+version. The chart's bundled template.yaml drives metadata when present.",
   },
   {
     value: "chartmuseum",
     label: "Helm HTTP repo",
-    description: "Pull a single chart from a classic Helm HTTP repository (ChartMuseum, GitHub Pages-served, JFrog).",
+    description:
+      "Pull a single chart from a classic Helm HTTP repository (ChartMuseum, GitHub Pages-served, JFrog).",
   },
   {
     value: "gittgz",
     label: "Chart .tgz in git",
-    description: "Read a packaged chart .tgz at a known path inside a git repo. Useful when charts are version-controlled rather than published to a registry.",
+    description:
+      "Read a packaged chart .tgz at a known path inside a git repo. Useful when charts are version-controlled rather than published to a registry.",
   },
 ];
 
@@ -138,6 +143,7 @@ function extractError(err: unknown, fallback: string): string {
 }
 
 export function TemplateSources() {
+  const builder = useOutletContext<boolean>();
   const [registry, setRegistry] = useState<TemplateRegistry>({
     builtIn: [],
     external: [],
@@ -274,7 +280,10 @@ export function TemplateSources() {
       toast.error("Name and Repo URL are required");
       return;
     }
-    if (usesChart(draft.type) && (!draft.chart?.trim() || !draft.version?.trim())) {
+    if (
+      usesChart(draft.type) &&
+      (!draft.chart?.trim() || !draft.version?.trim())
+    ) {
       toast.error("Chart and Version are required for registry-pull sources");
       return;
     }
@@ -284,7 +293,10 @@ export function TemplateSources() {
     }
     // Name is immutable while editing, so a collision is only possible when
     // adding a brand-new source.
-    if (!isEdit && (registry.external ?? []).some((r) => r.name === draft.name)) {
+    if (
+      !isEdit &&
+      (registry.external ?? []).some((r) => r.name === draft.name)
+    ) {
       toast.error(`A source named ${draft.name} already exists`);
       return;
     }
@@ -395,6 +407,11 @@ export function TemplateSources() {
         >
           ← Back to templates
         </Link>
+        {builder && (
+          <Link className="tb-secondary ml-3" to="/templates/import">
+            Import Helm chart
+          </Link>
+        )}
       </div>
 
       <div className="flex items-start justify-between gap-4">
@@ -404,8 +421,8 @@ export function TemplateSources() {
           </h1>
           <p className="mt-1 text-sm text-gray-500">
             Git-hosted Helm chart repositories that suparship pulls and turns
-            into templates. The platform syncs every 5 minutes by default;
-            use Sync now to pick up changes immediately.
+            into templates. The platform syncs every 5 minutes by default; use
+            Sync now to pick up changes immediately.
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -444,8 +461,8 @@ export function TemplateSources() {
             No external sources yet
           </h3>
           <p className="mt-1 text-sm text-gray-500">
-            Add a Git URL pointing at a directory that contains one or more
-            Helm charts. suparship will package each chart and import it.
+            Add a Git URL pointing at a directory that contains one or more Helm
+            charts. suparship will package each chart and import it.
           </p>
         </div>
       ) : (
@@ -467,6 +484,22 @@ export function TemplateSources() {
                   <tr key={repo.name}>
                     <td className="px-4 py-3 align-top font-medium text-gray-900">
                       {repo.name}
+                      {builder && state && (
+                        <details className="mt-3">
+                          <summary>Templates ({state.count})</summary>
+                          {registry.sources
+                            .filter((t) => t.externalRepo === repo.name)
+                            .map((t) => (
+                              <Link
+                                key={t.name}
+                                className="block py-2 text-blue-700"
+                                to={"/templates/" + encodeURIComponent(t.name)}
+                              >
+                                {t.name} →
+                              </Link>
+                            ))}
+                        </details>
+                      )}
                       {repo.namespaced ? (
                         <span
                           className="ml-2 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700"
@@ -489,7 +522,8 @@ export function TemplateSources() {
                         {usesChart(repo.type) ? (
                           <span>
                             {repo.chart || "?"}@{repo.version || "?"}
-                            {" · "}{repo.type}
+                            {" · "}
+                            {repo.type}
                           </span>
                         ) : usesGitTgz(repo.type) ? (
                           <span>
@@ -537,7 +571,9 @@ export function TemplateSources() {
                         onClick={() => setCredsFor(repo)}
                         className="ml-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
                       >
-                        {repo.existingSecret ? "Update credentials" : "Set credentials"}
+                        {repo.existingSecret
+                          ? "Update credentials"
+                          : "Set credentials"}
                       </button>
                       {!repo.namespaced && (
                         <button
@@ -546,7 +582,9 @@ export function TemplateSources() {
                           disabled={namespacing === repo.name}
                           className="ml-2 rounded-md border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
                         >
-                          {namespacing === repo.name ? "Namespacing…" : "Namespace…"}
+                          {namespacing === repo.name
+                            ? "Namespacing…"
+                            : "Namespace…"}
                         </button>
                       )}
                       <button
@@ -621,14 +659,21 @@ function SourceForm({
           : "Pick a source type below; fields adjust to match. Git sources walk a repo path for templates; OCI sources pull a single chart by name and version."}
       </p>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Field label="Source type" help="Git for a templates repo; OCI for a single Helm-registry chart.">
+        <Field
+          label="Source type"
+          help="Git for a templates repo; OCI for a single Helm-registry chart."
+        >
           <select
             className={inputClass}
             value={sourceType}
-            onChange={(e) => set({ type: e.target.value as ExternalTemplateRepo["type"] })}
+            onChange={(e) =>
+              set({ type: e.target.value as ExternalTemplateRepo["type"] })
+            }
           >
             {SOURCE_TYPES.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
             ))}
           </select>
         </Field>
@@ -644,7 +689,9 @@ function SourceForm({
             className={`${inputClass}${isEdit ? " cursor-not-allowed bg-gray-50 text-gray-500" : ""}`}
             value={draft.name}
             onChange={(e) => set({ name: e.target.value })}
-            placeholder={showChartFields ? "web-service-stdlib" : "myorg-charts"}
+            placeholder={
+              showChartFields ? "web-service-stdlib" : "myorg-charts"
+            }
             disabled={isEdit}
           />
         </Field>
@@ -678,7 +725,7 @@ function SourceForm({
               ? draft.namespaced
                 ? `Templates from this source are named "${draft.name}.<chart>".`
                 : "This source uses bare chart names. Use Namespace… on the source row to switch — it rewrites app pins, so it is a separate, confirmed step."
-              : "Namespaced sources import each chart as \"<source>.<chart>\", so two sources can provide the same chart name. Turn this off only to keep bare names for backwards compatibility."
+              : 'Namespaced sources import each chart as "<source>.<chart>", so two sources can provide the same chart name. Turn this off only to keep bare names for backwards compatibility.'
           }
         >
           <label className="inline-flex items-center gap-2 text-sm text-gray-700">
@@ -704,7 +751,10 @@ function SourceForm({
         </Field>
         {showGitFields && (
           <>
-            <Field label="Ref" help="Git tag, branch, or commit. Defaults to main.">
+            <Field
+              label="Ref"
+              help="Git tag, branch, or commit. Defaults to main."
+            >
               <input
                 className={inputClass}
                 value={draft.ref}
@@ -724,14 +774,19 @@ function SourceForm({
                 className={inputClass}
                 value={draft.path}
                 onChange={(e) => set({ path: e.target.value })}
-                placeholder={sourceType === "gitcharts" ? "charts" : "templates"}
+                placeholder={
+                  sourceType === "gitcharts" ? "charts" : "templates"
+                }
               />
             </Field>
           </>
         )}
         {showGitTgzFields && (
           <>
-            <Field label="Ref" help="Git tag, branch, or commit. Defaults to main.">
+            <Field
+              label="Ref"
+              help="Git tag, branch, or commit. Defaults to main."
+            >
               <input
                 className={inputClass}
                 value={draft.ref}
@@ -776,8 +831,8 @@ function SourceForm({
       <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
         <p className="mr-auto text-xs text-gray-500">
           Public source? {isEdit ? "Save changes" : "Save source"}. Private?{" "}
-          {isEdit ? "Save & update credentials" : "Save & set credentials"} seals
-          a token for the source in one step.
+          {isEdit ? "Save & update credentials" : "Save & set credentials"}{" "}
+          seals a token for the source in one step.
         </p>
         <button
           type="button"
@@ -835,13 +890,15 @@ function CredentialsDialog({
   // (most common case for the public-stdlib + private-fork pattern).
   const initialProvider: TemplateRepoProvider =
     (source.provider as TemplateRepoProvider) || "github";
-  const [provider, setProvider] = useState<TemplateRepoProvider>(initialProvider);
+  const [provider, setProvider] =
+    useState<TemplateRepoProvider>(initialProvider);
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<TemplateTestConnectionResult | null>(null);
+  const [testResult, setTestResult] =
+    useState<TemplateTestConnectionResult | null>(null);
 
   // Build a request payload from current form state. Used by both
   // Test connection and Save so they exercise the same shape.
@@ -881,7 +938,9 @@ function CredentialsDialog({
   async function handleSave() {
     if (!hasInputs()) {
       toast.error(
-        usesToken(provider) ? "Token is required" : "Username and password are required",
+        usesToken(provider)
+          ? "Token is required"
+          : "Username and password are required",
       );
       return;
     }
@@ -915,13 +974,16 @@ function CredentialsDialog({
         </h3>
         <p className="mt-1 text-xs text-gray-500">
           suparship seals the credentials into a SealedSecret in
-          suparship-system; the plaintext never lands on the cluster as
-          a regular Secret. Verified against{" "}
+          suparship-system; the plaintext never lands on the cluster as a
+          regular Secret. Verified against{" "}
           <span className="font-mono">{source.repoURL}</span> before saving.
         </p>
 
         <div className="mt-4 space-y-4">
-          <Field label="Provider" help="Determines the credential format and how git authenticates.">
+          <Field
+            label="Provider"
+            help="Determines the credential format and how git authenticates."
+          >
             <select
               className={inputClass}
               value={provider}
@@ -990,7 +1052,8 @@ function CredentialsDialog({
               }`}
             >
               <div className="font-medium">
-                {testResult.success ? "Verified" : "Failed"} · {testResult.durationMs}ms
+                {testResult.success ? "Verified" : "Failed"} ·{" "}
+                {testResult.durationMs}ms
               </div>
               <div className="mt-1 break-words">{testResult.message}</div>
             </div>

@@ -55,14 +55,14 @@ export function OrgChangeReviewSettings() {
     } catch (err) { setError(err instanceof Error ? err.message : "Could not verify review connections"); }
     finally { setBusy(false); }
   }
-  return <section className={panelClass}>
+  return <section className={"settings-review "+panelClass}>
     <h2 className="font-semibold text-gray-900">Organization change reviews</h2>
     <p className="text-sm text-gray-600">Reviews reuse your <Link to="/settings/gitops" className="underline">GitOps connection</Link>. Choose how Suparship reads ArgoCD for deployment diffs. Direct save stays available.</p>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {message && <p role="status" className="text-sm text-green-700">{message}</p>}
     {!settings && !error && <p role="status">Loading review connections…</p>}
     {settings && <>
-      <dl className="space-y-2 text-sm">
+      <dl className="settings-facts space-y-2 text-sm">
         <div><dt className="font-medium">GitOps repository</dt><dd>{settings.repository || "Not configured"}</dd></div>
         <div><dt className="font-medium">Branch</dt><dd>{settings.branch || "Not configured"}</dd></div>
         <div><dt className="font-medium">Reviewer access</dt><dd>App edit access in Suparship for optional peer reviews</dd></div>

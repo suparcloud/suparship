@@ -1,3 +1,4 @@
+import {drafts} from "../components/TemplateDraft";
 import {
   createContext,
   useCallback,
@@ -39,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const handleLogout = useCallback(async () => {
     await authApi.logout();
+    drafts.clear();
     setUser(null);
   }, []);
 

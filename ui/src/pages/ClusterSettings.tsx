@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useSettingsFilter } from "../components/SettingsFilter";
+import {Link} from "react-router-dom";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { toast } from "sonner";
 
@@ -839,6 +841,7 @@ function ImportModal({ onClose, onImported }: ImportModalProps) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export function ClusterSettings() {
+  const {matches,input,preview}=useSettingsFilter("Search clusters");
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -968,7 +971,8 @@ export function ClusterSettings() {
 
       {!loading && !error && clusters.length > 0 && (
         <div className="rounded-lg border border-gray-200 bg-white">
-          <table className="w-full">
+          {input}
+          <table className="settings-clusters w-full">
             <thead>
               <tr className="border-b border-gray-100 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
                 <th className="px-6 py-3">Name</th>
@@ -979,8 +983,8 @@ export function ClusterSettings() {
             </thead>
             <tbody className="divide-y divide-gray-50">
               {clusters.map((c) => (
-                <>
-                  <tr key={c.name} className="hover:bg-gray-50">
+                <Fragment key={c.name}>
+                  <tr hidden={!matches(c.name, c.displayName)} className="hover:bg-gray-50">
                     <td className="px-6 py-4">
                       <p className="text-sm font-medium text-gray-900">
                         {c.displayName || c.name}
@@ -1004,6 +1008,7 @@ export function ClusterSettings() {
                     <td className="px-6 py-4 text-right">
                       <div className="flex flex-col items-end gap-1">
                         <div className="flex items-center gap-3">
+                          {preview && <Link className="text-sm text-blue-700" to={"/settings/org?tab=variables&cluster="+encodeURIComponent(c.name)}>Variables &amp; secrets</Link>}
                           <button
                             onClick={() =>
                               setExpandedName((cur) =>
@@ -1058,14 +1063,14 @@ export function ClusterSettings() {
                     </td>
                   </tr>
                   {expandedName === c.name && (
-                    <tr key={`${c.name}-overrides`}>
+                    <tr hidden={!matches(c.name, c.displayName)}>
                       <td colSpan={4} className="p-0">
                         <ClusterRoutingSection cluster={c} onSaved={load} />
                         <ClusterOverridesSection cluster={c} />
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>

@@ -1,0 +1,829 @@
+import { NewProjectModal } from "./Dashboard";
+import { WorkspaceRelease } from "../components/WorkspaceRelease";
+import { WorkspaceAddService } from "../components/WorkspaceAddService";
+import { ChangeReviews } from "../components/ChangeReviews";
+import { CompareEnvironments } from "../components/CompareEnvironments";
+import { deleteAppPreview } from "../lib/previews";
+import { SettingsTab, PreviewsTab } from "./AppDetail";
+import { lazy, Suspense, useState, useEffect } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ArrowUpRight,
+  ArrowRight,
+  Plus,
+  Search,
+  Layers,
+  Database,
+  Globe,
+  Clock,
+  RefreshCw,
+  Boxes,
+  GitCompare,
+  Cloud,
+  AudioLines,
+  BarChart3,
+  SquareTerminal,
+} from "lucide-react";
+import { Pagination, usePagedSearch } from "../components/Pagination";
+import { StatusBadge } from "../components/StatusBadge";
+import { useAuth } from "../lib/AuthContext";
+import { getApp, listApps, deleteApp, renameApp } from "../lib/apps";
+import {
+  legacyAppPath,
+  nativeProjectPath,
+  nativeServicePath,
+  useNativeProjects,
+  type NativeProject,
+  type NativeService,
+} from "../lib/nativeProjects";
+import type { AppSummary, AppDetail, AppEnvironmentSummary } from "../types";
+import "./ProjectWorkspace.css";
+
+const Variables = lazy(() =>
+  import("./AppDetail").then((m) => ({ default: m.EnvVarsTab })),
+);
+const History = lazy(() =>
+  import("./AppDetail").then((m) => ({ default: m.DeploymentsTab })),
+);
+const title = (p: NativeProject) => p.displayName || p.name;
+function Mark({
+  project,
+  service,
+}: {
+  project?: NativeProject;
+  service?: NativeService;
+}) {
+  const seed = project
+    ? [...project.name].reduce((n, c) => n + c.charCodeAt(0), 0) % 4
+    : service?.stateful
+      ? 3
+      : service?.kind === "web"
+        ? 0
+        : 1;
+  const Icon = project
+    ? [Layers, AudioLines, BarChart3, Cloud][seed]!
+    : service?.stateful
+      ? Database
+      : service?.kind === "web"
+        ? Globe
+        : service?.kind === "cron"
+          ? Clock
+          : service?.kind === "worker"
+            ? Boxes
+            : SquareTerminal;
+  return (
+    <span className={"pw-icon pw-tone" + seed}>
+      <Icon size={20} />
+    </span>
+  );
+}
+function Find({
+  name,
+  value,
+  set,
+}: {
+  name: string;
+  value: string;
+  set: (v: string) => void;
+}) {
+  return (
+    <label className="pw-find">
+      <Search size={16} />
+      <input
+        aria-label={"Search " + name + "s"}
+        type="search"
+        placeholder={"Find a " + name}
+        value={value}
+        onChange={(e) => set(e.target.value)}
+      />
+    </label>
+  );
+}
+const relative = (date: number) => {
+  const min = Math.max(0, Math.floor((Date.now() - date) / 60000));
+  return min < 1
+    ? "Just now"
+    : min < 60
+      ? min + "m ago"
+      : min < 1440
+        ? Math.floor(min / 60) + "h ago"
+        : Math.floor(min / 1440) + "d ago";
+};
+function recent(p: NativeProject, envs?: AppEnvironmentSummary[]) {
+  return (envs ?? [])
+    .flatMap((e) => {
+      const date = Date.parse(e.status?.lastDeployed ?? "");
+      return date > 0 ? [{ p, e, date }] : [];
+    })
+    .sort((a, b) => b.date - a.date);
+}
+function Activity({ rows }: { rows: ReturnType<typeof recent> }) {
+  const [all, show] = useState(false);
+  return (
+    <section>
+      <div className="pw-head pw-section">
+        <h2>Recent deployments</h2>
+        {rows.length > 4 && (
+          <button className="pw-link" onClick={() => show(!all)}>
+            {all ? "Show less" : "View all"} <ArrowRight size={16} />
+          </button>
+        )}
+      </div>
+      <div className="pw-panel">
+        {rows.length ? (
+          (all ? rows : rows.slice(0, 4)).map(({ p, e, date }) => (
+            <Link
+              key={p.id + ":" + e.envName}
+              to={
+                nativeProjectPath(p) +
+                "?tab=deployments&environment=" +
+                encodeURIComponent(e.envName)
+              }
+              className="pw-activity"
+            >
+              <strong>{title(p)}</strong>
+              <span>{e.envName}</span>
+              <code>
+                {e.release?.tag ||
+                  e.release?.commit?.slice(0, 8) ||
+                  e.namespace}
+              </code>
+              <StatusBadge status={e.status.phase} />
+              <time title={new Date(date).toLocaleString()}>
+                {relative(date)}
+              </time>
+            </Link>
+          ))
+        ) : (
+          <p className="pw-pad">No deployment timestamps available.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function ProjectsWorkspace({ projects }: { projects: NativeProject[] }) {
+  const { refresh } = useNativeProjects();
+  const [creating, create] = useState(false);
+  const navigate = useNavigate();
+  const [apps, setApps] = useState(new Map<string, AppSummary>());
+  const [busy, loading] = useState(true);
+  const [failed, warn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const scopes = Array.from(
+      new Set(
+        projects.flatMap((p) => (p.sourceProject ? [p.sourceProject] : [])),
+      ),
+    );
+    const next = new Map<string, AppSummary>();
+    async function worker() {
+      while (live && scopes.length) {
+        const scope = scopes.pop()!;
+        try {
+          const data = await listApps(scope);
+          for (const app of data.apps ?? [])
+            next.set(scope + "/" + app.name, app);
+          if (live) setApps(new Map(next));
+        } catch {
+          if (live) warn(true);
+        }
+      }
+    }
+    Promise.all(Array.from({ length: 4 }, worker)).then(() => {
+      if (live) loading(false);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projects]);
+  const { query, setQuery, page, setPage, pageItems, pageCount, total } =
+    usePagedSearch(
+      projects,
+      (p, q) =>
+        [
+          p.name,
+          p.displayName,
+          p.sourceApp,
+          p.sourceProject,
+          ...p.services.map((s) => s.name),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+      12,
+    );
+  const summary = (p: NativeProject) =>
+    apps.get(p.sourceProject + "/" + p.sourceApp);
+  const rows = projects
+    .flatMap((p) => recent(p, summary(p)?.environments))
+    .sort((a, b) => b.date - a.date);
+  return (
+    <div className="pw">
+      <div className="pw-head">
+        <div>
+          <h1>Projects</h1>
+          <p>Manage services and releases across your workspace.</p>
+        </div>
+        <div className="pw-row">
+          <Link className="pw-link" to="/legacy-projects">
+            Legacy projects
+          </Link>
+          <button
+            className="pw-btn"
+            title="Refresh"
+            aria-label="Refresh"
+            onClick={refresh}
+          >
+            <RefreshCw size={16} />
+          </button>
+          <button onClick={() => create(true)} className="pw-btn pw-main">
+            <Plus size={16} />
+            New project
+          </button>
+          {creating && (
+            <NewProjectModal
+              onClose={() => create(false)}
+              onCreated={(name) => {
+                create(false);
+                navigate(
+                  "/projects/" +
+                    encodeURIComponent(name) +
+                    "/services/new?workspace=1",
+                );
+              }}
+            />
+          )}
+        </div>
+      </div>
+      <div className="pw-panel pw-stats">
+        <div>
+          Projects<b>{projects.length}</b>
+        </div>
+        <div>
+          Services<b>{projects.reduce((n, p) => n + p.services.length, 0)}</b>
+        </div>
+        <div>
+          Healthy projects
+          <b>
+            {busy
+              ? "…"
+              : projects.filter((p) => summary(p)?.status?.phase === "healthy")
+                  .length}
+          </b>
+        </div>
+      </div>
+      {failed && (
+        <p role="status">
+          Some project health data is unavailable. Refresh to try again.
+        </p>
+      )}
+      <div className="pw-head pw-section">
+        <h2>All projects</h2>
+        <Find name="project" value={query} set={setQuery} />
+      </div>
+      <div className="pw-grid">
+        {pageItems.map((p) => {
+          const app = summary(p);
+          const latest = recent(p, app?.environments)[0];
+          return (
+            <Link
+              key={p.id}
+              className="pw-panel pw-card"
+              to={nativeProjectPath(p)}
+            >
+              <div className="pw-row">
+                <Mark project={p} />
+                <h2>{title(p)}</h2>
+                <ArrowUpRight size={17} className="ml-auto text-slate-400" />
+              </div>
+              <p>
+                {app?.description ||
+                  [p.sourceProject, p.sourceApp || p.name]
+                    .filter(Boolean)
+                    .join(" / ")}
+              </p>
+              <div className="pw-row pw-mini">
+                {p.services.slice(0, 5).map((s) => (
+                  <Mark key={s.id} service={s} />
+                ))}
+                {p.services.length}{" "}
+                {p.services.length === 1 ? "service" : "services"}
+              </div>
+              <div className="pw-head pw-footer">
+                {p.services.length ? (
+                  <StatusBadge status={app?.status?.phase ?? "unknown"} />
+                ) : (
+                  "No services"
+                )}
+                <small>{latest ? relative(latest.date) : p.name}</small>
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+      {!total && (
+        <p className="pw-panel pw-pad">
+          {projects.length ? "No matching projects." : "No projects yet."}
+        </p>
+      )}
+      <Pagination
+        page={page}
+        pageCount={pageCount}
+        onPage={setPage}
+        className="mt-4"
+      />
+      {!busy && <Activity rows={rows} />}
+    </div>
+  );
+}
+
+const tabs = {
+  overview: "Overview",
+  deployments: "Deployments",
+  previews: "Previews",
+  variables: "Variables & secrets",
+  settings: "Settings",
+};
+export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
+  const { user } = useAuth();
+  const [params, change] = useSearchParams();
+  const tab = params.get("tab") || "overview";
+  const [query, search] = useState("");
+  const [filter, choose] = useState("");
+  const [app, set] = useState<AppDetail>();
+  const [error, fail] = useState("");
+  const [revision, refresh] = useState(0);
+  const path = legacyAppPath(p);
+  const catalog = useNativeProjects();
+  const navigate = useNavigate();
+  const [danger, confirm] = useState<"rename" | "delete">();
+  const [input, type] = useState("");
+  const [pending, lock] = useState(false);
+  const action = params.get("action");
+  async function reload() {
+    if (app) set((await getApp(app.project, app.name)).app);
+  }
+  async function manage(operation: () => Promise<unknown>, leave = false) {
+    if (pending) return;
+    fail("");
+    lock(true);
+    try {
+      await operation();
+      if (leave) {
+        catalog.refresh();
+        navigate("/", { replace: true });
+      } else await reload();
+    } catch (err) {
+      fail(err instanceof Error ? err.message : "Operation failed.");
+    } finally {
+      lock(false);
+    }
+  }
+  useEffect(() => {
+    let live = true;
+    set(undefined);
+    fail("");
+    if (p.sourceProject && p.sourceApp)
+      getApp(p.sourceProject, p.sourceApp)
+        .then((r) => {
+          if (live) set(r.app);
+        })
+        .catch(() => {
+          if (live) fail("Runtime data unavailable. Refresh to try again.");
+        });
+    return () => {
+      live = false;
+    };
+  }, [p.id, p.sourceProject, p.sourceApp, revision]);
+  const envs = app?.environments ?? [];
+  const stable = envs
+    .filter((e) => e.envType !== "preview")
+    .sort((a, b) => a.order - b.order);
+  const previews = envs.filter((e) => e.envType === "preview");
+  const current =
+    envs.find((e) => e.envName === params.get("environment")) ?? stable[0];
+  const services = p.services
+    .map((s) => {
+      const c = app?.components?.find((c) => c.name === s.sourceComponent);
+      const states = stable.map((e) => {
+        const component = s.sourceComponent
+          ? e.status?.components?.find((c) => c.component === s.sourceComponent)
+          : undefined;
+        const status = s.sourceComponent ? component : e.status;
+        return {
+          e,
+          status,
+          image: s.sourceComponent
+            ? component?.tag || component?.image
+            : e.release?.tag || e.release?.image,
+        };
+      });
+      const health = states.some((r) => r.status?.phase === "degraded")
+        ? "Degraded"
+        : states.length && states.every((r) => r.status?.phase === "healthy")
+          ? "Healthy"
+          : "Pending";
+      return {
+        s,
+        states,
+        health,
+        template: s.sourceComponent ? c?.template : app?.template?.name,
+      };
+    })
+    .filter(
+      ({ s, template, health }) =>
+        (!filter || health === filter) &&
+        [s.name, s.kind, template]
+          .join(" ")
+          .toLowerCase()
+          .includes(query.trim().toLowerCase()),
+    );
+  return (
+    <div className="pw">
+      <div className="pw-head">
+        <div className="pw-row pw-hero">
+          <Mark project={p} />
+          <div>
+            <h1>{title(p)}</h1>
+            <p>
+              {app?.description || p.name} · {p.services.length}{" "}
+              {p.services.length === 1 ? "service" : "services"}
+            </p>
+          </div>
+        </div>
+        <div className="pw-row">
+          <button
+            className="pw-btn"
+            title="Refresh"
+            aria-label="Refresh"
+            onClick={() => refresh((n) => n + 1)}
+          >
+            <RefreshCw size={16} />
+          </button>
+          {path && (
+            <>
+              <Link className="pw-link" to={path}>
+                Open legacy app <ArrowUpRight size={16} />
+              </Link>
+              {app?.components?.length ? (
+                <button
+                  className="pw-btn"
+                  onClick={() => change({ tab: "add" })}
+                >
+                  Manage services
+                </button>
+              ) : null}
+              <Link
+                to={"/templates?target=" + encodeURIComponent(p.id)}
+                className="pw-btn pw-main"
+              >
+                <Plus size={16} />
+                Add service
+              </Link>
+            </>
+          )}
+        </div>
+      </div>
+      <nav className="pw-tabs" aria-label="Project sections">
+        {Object.entries(tabs).map(([key, label]) => (
+          <button
+            key={key}
+            aria-pressed={key === tab}
+            onClick={() => change({ tab: key })}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      {error && <p role="alert">{error}</p>}
+      {tab === "overview" && (
+        <>
+          <div className="pw-head pw-section">
+            <h2>Services · {p.services.length}</h2>
+            <button
+              className="pw-link"
+              onClick={() => change({ tab: "deployments", action: "compare" })}
+            >
+              <GitCompare size={16} />
+              Compare releases
+            </button>
+          </div>
+          <div className="pw-row mb-4">
+            <Find name="service" value={query} set={search} />
+            <select
+              className="pw-btn"
+              aria-label="Service health"
+              value={filter}
+              onChange={(e) => choose(e.target.value)}
+            >
+              <option value="">All statuses</option>
+              <option>Healthy</option>
+              <option>Degraded</option>
+              <option>Pending</option>
+            </select>
+          </div>
+          <div className="pw-grid">
+            {services.map(({ s, states, template }) => {
+              const to = nativeServicePath(p, s);
+              return (
+                <article className="pw-panel pw-service" key={s.id}>
+                  <Link to={to} className="pw-row">
+                    <Mark service={s} />
+                    <div>
+                      <h2>{s.name}</h2>
+                      <small>
+                        {template || s.kind} ·{" "}
+                        {s.stateful ? "Stateful" : "Stateless"}
+                        {s.enabled === false ? " · Disabled" : ""}
+                      </small>
+                    </div>
+                    <ArrowUpRight
+                      className="ml-auto text-slate-400"
+                      size={16}
+                    />
+                  </Link>
+                  {states.map(({ e, status, image }) => (
+                    <Link
+                      className="pw-head"
+                      key={e.envName}
+                      to={to + "?env=" + encodeURIComponent(e.envName)}
+                    >
+                      <div>
+                        <strong>{e.envName}</strong>
+                        <small>
+                          {image?.split("/").pop() || e.namespace}
+                          {status &&
+                            " · " +
+                              status.available +
+                              "/" +
+                              status.replicas +
+                              " ready"}
+                        </small>
+                      </div>
+                      <StatusBadge status={status?.phase ?? "unknown"} />
+                    </Link>
+                  ))}
+                </article>
+              );
+            })}
+          </div>
+          {!services.length && (
+            <p className="pw-panel pw-pad">
+              {p.services.length
+                ? "No matching services."
+                : "Add your first service to get started."}
+            </p>
+          )}
+          {app && <Activity rows={recent(p, envs)} />}
+        </>
+      )}
+      {tab !== "overview" && !path && (
+        <p>This project has no linked application.</p>
+      )}
+      {path && tab === "add" && app && (
+        <WorkspaceAddService
+          app={app}
+          environment={current?.envName}
+          onSaved={async () => {
+            change({ tab: "overview" });
+            catalog.refresh();
+            refresh((n) => n + 1);
+          }}
+        />
+      )}
+      {path && tab === "settings" && app && (
+        <>
+          <section className="pw-head mb-4">
+            <h2>Delivery, notifications and targets</h2>
+            <select
+              aria-label="Settings environment"
+              className="pw-btn"
+              value={current?.envName ?? ""}
+              onChange={(e) => change({ tab, environment: e.target.value })}
+            >
+              {stable.map((e) => (
+                <option key={e.envName}>{e.envName}</option>
+              ))}
+            </select>
+          </section>
+          <section className="pw-panel pw-service">
+            <Link
+              className="pw-head"
+              to={
+                "/projects/" +
+                encodeURIComponent(p.sourceProject!) +
+                "/settings"
+              }
+            >
+              Source project settings · {p.sourceProject}
+              <ArrowUpRight size={16} />
+            </Link>
+            {user?.role === "org_admin" && (
+              <Link className="pw-head" to="/settings/org?tab=bindings">
+                Access · Organization role bindings
+                <ArrowUpRight size={16} />
+              </Link>
+            )}
+          </section>
+          <div className="mt-4">
+            <SettingsTab
+              key={current?.envName}
+              data={app}
+              currentEnv={current ?? null}
+              project={app.project}
+              onSaved={reload}
+              onRename={() => {
+                type("");
+                confirm("rename");
+              }}
+              onDelete={() => {
+                type("");
+                confirm("delete");
+              }}
+            />
+          </div>
+          {danger && (
+            <dialog
+              ref={(d) => {
+                if (d && !d.open) d.showModal();
+              }}
+              className="m-auto rounded-xl p-6 max-w-md backdrop:bg-black/40"
+              onCancel={(e) => {
+                e.preventDefault();
+                if (!pending) confirm(undefined);
+              }}
+            >
+              <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void manage(
+                    () =>
+                      danger === "rename"
+                        ? renameApp(app.project, app.name, input)
+                        : deleteApp(app.project, app.name),
+                    true,
+                  );
+                }}
+              >
+                <h2>
+                  {danger === "rename" ? "Rename" : "Delete"} {app.project}/
+                  {app.name}
+                </h2>
+                <p>
+                  {danger === "rename"
+                    ? "All services will redeploy under the new name. Re-enter app secrets and update hardcoded references."
+                    : "This permanently removes every service, environment and GitOps manifest for this app."}
+                </p>
+                <label>
+                  {danger === "rename"
+                    ? "New name"
+                    : "Type " + app.name + " to confirm"}
+                  <input
+                    className="w-full border rounded p-2"
+                    required
+                    disabled={pending}
+                    value={input}
+                    onChange={(e) => type(e.target.value)}
+                  />
+                </label>
+                {error && <p role="alert">{error}</p>}
+                <button
+                  type="button"
+                  className="pw-btn"
+                  disabled={pending}
+                  onClick={() => confirm(undefined)}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="pw-btn text-red-700"
+                  disabled={
+                    pending ||
+                    (danger === "rename"
+                      ? input === app.name ||
+                        !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(input)
+                      : input !== app.name)
+                  }
+                >
+                  Confirm {danger}
+                </button>
+              </form>
+            </dialog>
+          )}
+        </>
+      )}
+      {path && app && (tab === "previews" || tab === "deployments") && (
+        <WorkspaceRelease
+          app={app}
+          environment={current?.envName}
+          onChanged={() =>
+            void reload().catch(() => fail("Refresh to see changes."))
+          }
+        />
+      )}
+      {path && tab === "previews" && app && (
+        <div className="mt-4">
+          <fieldset disabled={pending}>
+            <PreviewsTab
+              previewEnvs={previews}
+              onDeletePreview={(name) =>
+                void manage(() => deleteAppPreview(app.project, app.name, name))
+              }
+            />
+          </fieldset>
+        </div>
+      )}
+      {path && tab === "deployments" && (
+        <>
+          <div className="pw-head pw-section">
+            <h2>Deployments</h2>
+            <div className="pw-row">
+              {[
+                ["deployments", "History"],
+                ["compare", "Compare environments"],
+                ["reviews", "Change reviews"],
+              ].map(([key, label]) => (
+                <button
+                  className="pw-btn"
+                  key={key}
+                  aria-pressed={(action || "deployments") === key}
+                  onClick={() =>
+                    change({
+                      tab,
+                      action: key ?? "deployments",
+                      environment: current?.envName ?? "",
+                    })
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="pw-grid mb-5">
+            {envs.map((e) => (
+              <button
+                key={e.envName}
+                className="pw-panel pw-card"
+                aria-pressed={current === e}
+                onClick={() =>
+                  change({
+                    tab,
+                    environment: e.envName,
+                    action: action || "deployments",
+                  })
+                }
+              >
+                <div className="pw-head">
+                  <strong>{e.envName}</strong>
+                  <StatusBadge status={e.status.phase} />
+                </div>
+                <small>
+                  {e.release?.tag || e.release?.image || e.namespace} ·{" "}
+                  {e.status.available}/{e.status.replicas} ready
+                </small>
+              </button>
+            ))}
+          </div>
+          {app && !current && <p>No stable deployments yet.</p>}
+          {app && action === "compare" ? (
+            <CompareEnvironments data={app} onSaved={reload} />
+          ) : app && action === "reviews" ? (
+            <ChangeReviews
+              key={current?.envName}
+              project={app.project}
+              app={app.name}
+              environment={
+                current?.envType === "preview" ? "" : (current?.envName ?? "")
+              }
+            />
+          ) : (
+            current && (
+              <Suspense fallback="Loading deployment history…">
+                <History
+                  key={current.envName}
+                  project={p.sourceProject!}
+                  appName={p.sourceApp!}
+                  envName={current.envName}
+                  onChanged={async () => refresh((n) => n + 1)}
+                />
+              </Suspense>
+            )
+          )}
+        </>
+      )}
+      {path && tab === "variables" && app && (
+        <Suspense fallback="Loading variables…">
+          <Variables
+            project={p.sourceProject!}
+            appName={p.sourceApp!}
+            environments={envs}
+            selectedEnvName={null}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}

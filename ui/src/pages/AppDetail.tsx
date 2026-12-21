@@ -907,22 +907,25 @@ function EnvPipelineBar({
 // AppDetail page
 // ---------------------------------------------------------------------------
 
-export function AppDetail() {
-  const { project, app: appName } = useParams<{
+export function AppDetail({ release }: { release?: import("../components/WorkspaceRelease").ReleaseContext } = {}) {
+  const params = useParams<{
     project: string;
     app: string;
   }>();
+  const project = release?.app.project ?? params.project;
+  const appName = release?.app.name ?? params.app;
   const navigate = useNavigate();
 
-  const [data, setData] = useState<AppDetailType | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loaded, setData] = useState<AppDetailType | null>(null);
+  const data = release?.app ?? loaded;
+  const [loading, setLoading] = useState(!release);
   const [error, setError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     const tab = new URLSearchParams(window.location.search).get("tab");
     return TABS.find(item => item.id === tab)?.id ?? "overview";
   });
-  const [selectedEnvName, setSelectedEnvName] = useState<string | null>(null);
+  const [selectedEnvName, setSelectedEnvName] = useState<string | null>(release?.environment ?? release?.app.environments.find(e => e.envType !== "preview")?.envName ?? null);
   useAssistantEnvironment(`/projects/${encodeURIComponent(project ?? "")}/apps/${encodeURIComponent(appName ?? "")}`, selectedEnvName);
   // Freshly-fetched detail for the selected environment; falls back to the
   // summary embedded in the app detail response when unavailable.
@@ -1039,7 +1042,7 @@ export function AppDetail() {
   const [retemplateWarnings, setRetemplateWarnings] = useState<RetemplateWarning[] | null>(null);
 
   useEffect(() => {
-    if (!project || !appName) return;
+    if (release || !project || !appName) return;
     let cancelled = false;
 
     getApp(project, appName)
@@ -1067,7 +1070,7 @@ export function AppDetail() {
     };
   }, [project, appName]);
 
-  useReadView(project && appName ? `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}` : undefined, async (isCurrent) => {
+  useReadView(!release && project && appName ? `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}` : undefined, async (isCurrent) => {
     if (!project || !appName) return;
     const res = await getApp(project, appName).catch(error => {
       if (isCurrent() && error instanceof ApiError && (error.status === 404 || error.status === 403)) {
@@ -1080,7 +1083,7 @@ export function AppDetail() {
     // Refresh runtime observations without replacing editable configuration.
     setData(previous => previous ? { ...previous, environments: res.app.environments } : res.app);
   });
-  useReadView(project && appName && selectedEnvName ? `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}/environments/${encodeURIComponent(selectedEnvName)}` : undefined, async (isCurrent) => {
+  useReadView(!release && project && appName && selectedEnvName ? `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}/environments/${encodeURIComponent(selectedEnvName)}` : undefined, async (isCurrent) => {
     if (!project || !appName || !selectedEnvName) return;
     const result = await getAppEnvironment(project, appName, selectedEnvName).catch(error => {
       if (isCurrent() && error instanceof ApiError && error.status === 404) setSelectedEnvDetail(null);
@@ -1238,7 +1241,7 @@ export function AppDetail() {
   // fresh runtime data. Errors are silently swallowed; the embedded summary
   // from the app detail response is used as fallback.
   useEffect(() => {
-    if (!project || !appName || !selectedEnvName) {
+    if (release || !project || !appName || !selectedEnvName) {
       setSelectedEnvDetail(null);
       return;
     }
@@ -1331,11 +1334,12 @@ export function AppDetail() {
       ? selectedEnvDetail
       : currentEnvSummary;
   const overallStatus = overallPhase(data.environments);
-  const primaryUrl = currentEnv?.urls[0];
+  const primaryUrl = currentEnv?.urls?.[0];
 
   return (
     <ArgoLinks project={data.project} app={data.name} env={currentEnv?.envName}>
     <div className="app-details space-y-5">
+      {!release && <>
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1.5 text-sm text-gray-400">
         <Link to="/" className="hover:text-gray-600">
@@ -1349,9 +1353,10 @@ export function AppDetail() {
         <span className="text-gray-600">{appName}</span>
       </nav>
 
+      </>}
       {/* App header */}
       <div className="app-details-heading flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
+        {!release && <div className="min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="truncate text-2xl font-semibold text-gray-900">
               {data.displayName ?? data.name}
@@ -1421,10 +1426,13 @@ export function AppDetail() {
               <span className="text-gray-400">{data.description}</span>
             )}
           </div>
-        </div>
+        </div>}
 
         {/* Quick actions */}
         <div className="flex flex-shrink-0 flex-wrap gap-2">
+          {release && upgradeRows.length > 0 && (
+            <button className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium" onClick={() => setShowUpgradeDialog(true)}>Manage template versions</button>
+          )}
           {primaryUrl && (
             <a
               href={primaryUrl}
@@ -1583,6 +1591,7 @@ export function AppDetail() {
         </div>
       )}
 
+      {release && <PinControls project={data.project} app={data.name} currentEnv={currentEnv} environments={data.environments} isDirect={data.deliveryMode === "direct"} onChanged={async () => release.onChanged()} />}
       {/* Preview form */}
       {showPreviewForm && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-5">
@@ -1620,7 +1629,8 @@ export function AppDetail() {
                     toast.success("Preview created", {
                       description: `Preview environment "${previewName.trim()}" is being provisioned.`,
                     });
-                    navigate("/previews");
+                    if (release) release.onChanged();
+                    else navigate("/previews");
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : "Failed to create";
                     setPreviewError(msg);
@@ -1731,7 +1741,7 @@ export function AppDetail() {
                 app={appName}
                 onDone={() => {
                   setShowPromoteModal(false);
-                  if (promoteTarget) setSelectedEnvName(promoteTarget);
+                  if (!release && promoteTarget) setSelectedEnvName(promoteTarget);
                 }}
               />
             ) : (
@@ -1805,6 +1815,7 @@ export function AppDetail() {
                           freight: promoteFreight.trim() || undefined,
                         });
                         setPromoteResult(result);
+                        release?.onChanged();
                         if (result.kargoPromotion) {
                           toast.info("Kargo promotion initiated", {
                             description: `Promoting to ${promoteTarget} — tracking phase…`,
@@ -2064,7 +2075,8 @@ export function AppDetail() {
                       toast.success(`Re-published ${appName} from suparship's stored state`);
                       setShowUpgradeDialog(false);
                       const refreshed = await getApp(project, appName);
-                      setData(refreshed.app);
+                      if (release) release.onChanged();
+                      else setData(refreshed.app);
                       void checkDrift(true);
                       return;
                     }
@@ -2096,7 +2108,8 @@ export function AppDetail() {
                     if (pendingUpgrades.length === 0) {
                       setShowUpgradeDialog(false);
                       const refreshed = await getApp(project, appName);
-                      setData(refreshed.app);
+                      if (release) release.onChanged();
+                      else setData(refreshed.app);
                       return;
                     }
                     const res = await upgradeAppComponents(
@@ -2118,7 +2131,8 @@ export function AppDetail() {
                     setShowUpgradeDialog(false);
                     // Refresh app detail so the pins reflect the new state.
                     const refreshed = await getApp(project, appName);
-                    setData(refreshed.app);
+                    if (release) release.onChanged();
+                      else setData(refreshed.app);
                   } catch (err) {
                     toast.error(err instanceof Error ? err.message : "Upgrade failed");
                   } finally {
@@ -2150,6 +2164,7 @@ export function AppDetail() {
         </div>
       )}
 
+      {!release && <>
       {/* Delete app confirmation modal */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -2416,6 +2431,7 @@ export function AppDetail() {
         />
       )}
       {activeTab === "traffic" && <TrafficTab />}
+      </>}
     </div>
     </ArgoLinks>
   );
@@ -2658,7 +2674,7 @@ function ValuesLayers({
 }
 
 
-function AppValuesEditor({
+export function AppValuesEditor({
   data,
   project,
   currentEnvName,
@@ -3795,7 +3811,7 @@ function ClusterOverridesEditor({
             value: String(v),
           }));
           envMap[cluster] = {
-            replicas: existing?.replicas ? String(existing.replicas) : "",
+            replicas: existing?.replicas != null ? String(existing.replicas) : "",
             rows,
           };
         }
@@ -3841,21 +3857,27 @@ function ClusterOverridesEditor({
     try {
       const payload: NonNullable<UpdateAppRequest["clusterOverrides"]> = {};
       for (const env of fanoutEnvs) {
-        const envPayload: Record<string, ClusterValueOverride> = {};
+        const envPayload: Record<string, ClusterValueOverride> = {...data.clusterOverrides?.[env.name]};
         for (const cluster of env.clusters) {
           const cd = draft[env.name]?.[cluster];
           if (!cd) continue;
+          const existing = envPayload[cluster];
           const values: Record<string, unknown> = {};
           for (const r of cd.rows) {
-            if (r.key.trim()) values[r.key.trim()] = r.value;
+            const key = r.key.trim();
+            if (!key) continue;
+            // Preserve types of nested YAML and scalar values the user left alone.
+            const original = existing?.values?.[key];
+            values[key] = original !== undefined && String(original) === r.value ? original : r.value;
           }
-          const ov: ClusterValueOverride = {};
+          const ov: ClusterValueOverride = {...existing};
+          delete ov.replicas;
+          delete ov.values;
           const n = parseInt(cd.replicas, 10);
           if (cd.replicas.trim() && !Number.isNaN(n)) ov.replicas = n;
           if (Object.keys(values).length > 0) ov.values = values;
-          if (ov.replicas !== undefined || ov.values) {
-            envPayload[cluster] = ov;
-          }
+          if (Object.keys(ov).length) envPayload[cluster] = ov;
+          else delete envPayload[cluster];
         }
         payload[env.name] = envPayload;
       }
@@ -4032,7 +4054,7 @@ function ClusterOverridesEditor({
 // PinControls promotes a PR preview's image to a stable env without merging and
 // pins it (CD paused for that env), or unpins a pinned env. Shown when a preview
 // is selected (offer pin) or a pinned stable env is selected (offer unpin).
-function PinControls({
+export function PinControls({
   project,
   app,
   currentEnv,
@@ -4320,7 +4342,7 @@ function OverviewTab({
 // editing lives per component on the Overview tab, so this tab is settings-only.
 // ---------------------------------------------------------------------------
 
-function SettingsTab({
+export function SettingsTab({
   data,
   currentEnv,
   project,
@@ -4404,7 +4426,7 @@ function SettingsTab({
 // Tab: Deployments
 // ---------------------------------------------------------------------------
 
-function DeploymentsTab({
+export function DeploymentsTab({
   project,
   appName,
   envName,
@@ -4494,7 +4516,7 @@ function DeploymentsTab({
         </div>
       )}
 
-      {!loading && !unavailable && historyData?.history.length === 0 && (
+      {!loading && !unavailable && historyData?.history?.length === 0 && (
         <div className="px-5 py-10 text-center">
           <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-gray-100 text-gray-400">
             {icons.clock}
@@ -4509,7 +4531,7 @@ function DeploymentsTab({
         </div>
       )}
 
-      {!loading && !unavailable && historyData && historyData.history.length > 0 && (
+      {!loading && !unavailable && historyData && historyData.history?.length > 0 && (
         <ul className="divide-y divide-gray-50">
           {historyData.history.map((entry) => (
             <DeploymentHistoryRow key={entry.id} entry={entry} />
@@ -4743,7 +4765,7 @@ function DeploymentHistoryRow({ entry }: { entry: DeploymentHistoryEntry }) {
 // Tab: Previews
 // ---------------------------------------------------------------------------
 
-function PreviewsTab({
+export function PreviewsTab({
   previewEnvs,
   baseEnv,
   onDeletePreview,
@@ -4877,7 +4899,7 @@ interface LogsTabProps {
   environments: AppEnvironmentSummary[];
 }
 
-function LogsTab({
+export function LogsTab({
   project,
   appName,
   selectedEnvName,
@@ -5212,14 +5234,16 @@ function componentVisibilityBadge(comp: ComponentSummary) {
  *  - 1+ components → expanded by default so the runtime topology is always
  *    immediately visible without requiring extra interaction.
  */
-function ComponentsTable({
+export function ComponentsTable({
   data,
   components,
   currentEnv,
   project,
   onSaved,
   onUpgrade,
+  onCompare,
 }: {
+  onCompare?: () => void;
   data: AppDetailType;
   components: ComponentSummary[];
   currentEnv: AppEnvironmentSummary | null;
@@ -5315,6 +5339,11 @@ function ComponentsTable({
     focusedLink.current = location.key;
     visitEnvironment(target, envPanelEnv);
     const section = new URLSearchParams(location.search).get("section");
+    if (section === "settings") {
+      setFocusedManageIndex(components.findIndex(c => c.name === target));
+      beginManage();
+      return;
+    }
     setCardSection(sections => ({...sections, [target]: section === "env" ? "env" : "values"}));
     setActiveComponent(target);
   }, [location.key, location.search, envPanelEnv, components]);
@@ -5945,6 +5974,7 @@ function ComponentsTable({
                 <button aria-pressed={cardSection[comp.name] === "values"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
                 <button aria-pressed={cardSection[comp.name] === "env"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
                 <button aria-pressed={false} className="component-editor-tab" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Component settings</button>
+                {onCompare && <button type="button" className="component-editor-tab" onClick={() => { setActiveComponent(null); onCompare(); }}>Compare environments</button>}
                 </div>
                 <ComponentValuesPanel
                   data={data}
@@ -7086,7 +7116,7 @@ function ResolvedSecretsPanel({
   );
 }
 
-function EnvVarsTab({project, appName, environments, selectedEnvName}: {
+export function EnvVarsTab({project, appName, environments, selectedEnvName}: {
   project: string; appName: string; environments: AppEnvironmentSummary[]; selectedEnvName: string | null;
 }) {
   const visible = useContext(EditorVisibility);

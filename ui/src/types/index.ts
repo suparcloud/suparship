@@ -678,6 +678,7 @@ export interface Diagnostic {
 }
 
 export interface AppStatusSummary {
+  clusters?: (Omit<AppStatusSummary, "clusters"> & {clusterRef:string; image?:string; tag?:string})[];
   phase: string;
   replicas: number;
   available: number;
@@ -839,6 +840,7 @@ export interface ComponentScaling {
 
 // ClusterValueOverrideDTO mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverrideDTO {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;

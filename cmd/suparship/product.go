@@ -17,6 +17,7 @@ func init() {
 	services := &cobra.Command{Use: "service", Short: "Inspect Project Services"}
 	rootCmd.AddCommand(projects, services)
 	var namespace string
+	var report bool
 	var projectSlugs map[string]string
 	inventory := &cobra.Command{Use: "import SOURCE_SCOPE", Short: "Plan the import of legacy Apps, optionally staging separate native records", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -38,6 +39,12 @@ func init() {
 		if err != nil {
 			return err
 		}
+		if report {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+				Inventory product.Inventory     `json:"inventory"`
+				Aliases   []product.SourceAlias `json:"aliases"`
+			}{plan.Inventory(input), plan.Aliases})
+		}
 		if namespace != "" {
 			dyn, err := k8s.NewDynamicClient(cfg, cluster)
 			if err != nil {
@@ -50,8 +57,10 @@ func init() {
 		// Do not emit source data, secret refs or user membership.
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"projects": len(plan.Projects), "services": len(plan.Services), "environments": len(plan.Environments), "aliases": plan.Aliases, "stagedNamespace": namespace})
 	}}
+	inventory.Flags().BoolVar(&report, "inventory", false, "Report source mappings and configuration counts without staging or revealing values")
 	inventory.Flags().StringVar(&namespace, "stage-namespace", "", "Write native records to this existing restricted namespace without switching writers")
 	inventory.Flags().StringToStringVar(&projectSlugs, "project-slug", nil, "Explicit mapping from stable Project ID to collision-free slug")
+	inventory.MarkFlagsMutuallyExclusive("inventory", "stage-namespace")
 	projects.AddCommand(inventory)
 	registerProductCatalogCommands(projects, services)
 	var selected []string

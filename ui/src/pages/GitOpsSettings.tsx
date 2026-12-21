@@ -1,3 +1,4 @@
+import {useOutletContext} from "react-router-dom";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -221,6 +222,7 @@ function CredentialFields({
 }
 
 export function GitOpsSettings() {
+  const preview=useOutletContext<boolean>();
   const [config, setConfig] = useState<GitOpsConfig | null>(null);
   const [credentialsSet, setCredentialsSet] = useState(false);
   const [credentials, setCredentials] = useState<GitOpsCredentials>({});
@@ -349,6 +351,11 @@ export function GitOpsSettings() {
         </p>
       </div>
 
+      {preview && config && <dl className="settings-facts">
+        <div><dt>Provider</dt><dd>{config.provider||"Choose a provider"}</dd></div>
+        <div><dt>Branch</dt><dd>{config.branch||"Default"}</dd></div>
+        <div><dt>Manifest directory</dt><dd>{config.subPath||"Repository root"}</dd></div>
+      </dl>}
       {config && (
         <div className="max-w-xl space-y-6 rounded-lg border border-gray-200 bg-white p-6">
           {/* Provider */}

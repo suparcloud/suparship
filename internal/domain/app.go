@@ -569,7 +569,9 @@ type EnvironmentOverride struct {
 // on top of the environment's overlay when publishing that cluster (fan-out
 // deployMode "all"). String leaves may use ((platform.*))/((vars.*)) tokens.
 type ClusterValueOverride struct {
-	Values map[string]any `json:"values,omitempty" yaml:"values,omitempty"`
+	// Composed charts have independent values schemas. Scope each overlay to its component.
+	ComponentValues map[string]map[string]any `json:"componentValues,omitempty" yaml:"componentValues,omitempty"`
+	Values          map[string]any            `json:"values,omitempty" yaml:"values,omitempty"`
 }
 
 // AllClustersSentinel is the EnvironmentOverride.TargetClusters value meaning
@@ -968,6 +970,8 @@ type AppReleaseRef struct {
 // environment instance. It is derived from cluster observations and MUST NOT
 // be stored as desired config.
 type AppRuntimeStatus struct {
+	// Clusters contains independent workload observations before aggregation.
+	Clusters []ClusterRuntimeStatus `json:"clusters,omitempty"`
 	// Phase is a coarse health indicator. One of the domain Status* constants.
 	Phase string `json:"phase"`
 	// Replicas is the total number of desired pod replicas.
@@ -986,6 +990,18 @@ type AppRuntimeStatus struct {
 	// component apps, where the env-level fields above already describe the sole
 	// workload. Lets the UI show which component of a composed app is degraded.
 	Components []ComponentRuntimeStatus `json:"components,omitempty"`
+}
+
+// ClusterRuntimeStatus describes a single target. Unknown means no observation.
+type ClusterRuntimeStatus struct {
+	ClusterRef   string                   `json:"clusterRef"`
+	Phase        string                   `json:"phase"`
+	Replicas     int32                    `json:"replicas"`
+	Available    int32                    `json:"available"`
+	LastDeployed string                   `json:"lastDeployed,omitempty"`
+	Image        string                   `json:"image,omitempty"`
+	Tag          string                   `json:"tag,omitempty"`
+	Components   []ComponentRuntimeStatus `json:"components,omitempty"`
 }
 
 // ComponentRuntimeStatus is one composed component's live health — the same

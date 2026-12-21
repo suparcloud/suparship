@@ -1,3 +1,7 @@
+import { useContext } from "react";
+import { DraftContext } from "../components/TemplateDraft";
+
+import { useOutletContext } from "react-router-dom";
 import { DeveloperPreview, UseTemplate } from "../components/TemplateJourney";
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -28,14 +32,27 @@ import type {
 } from "../types";
 
 // CodeMirror is heavy; only the override editor needs it.
+const TemplateBuilder = lazy(() =>
+  import("./TemplateBuilder").then((m) => ({ default: m.TemplateBuilder })),
+);
 const ValuesEditor = lazy(() => import("../components/ValuesEditor"));
 
-function SecretInputCard({ input }: { input: TemplateSecretInput }) {
+export function SecretInputCard({ input }: { input: TemplateSecretInput }) {
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-4">
       <div className="flex items-center gap-2">
-        <svg className="h-4 w-4 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+        <svg
+          className="h-4 w-4 text-amber-500"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"
+          />
         </svg>
         <h4 className="text-sm font-semibold text-gray-900">{input.title}</h4>
       </div>
@@ -46,7 +63,10 @@ function SecretInputCard({ input }: { input: TemplateSecretInput }) {
         <span className="font-mono">{input.name}</span>
         <span className="mx-2">&middot;</span>
         <span>
-          Ref: <code className="rounded bg-white px-1 py-0.5 font-mono text-gray-600">{input.secretRef}</code>
+          Ref:{" "}
+          <code className="rounded bg-white px-1 py-0.5 font-mono text-gray-600">
+            {input.secretRef}
+          </code>
         </span>
       </div>
     </div>
@@ -54,6 +74,11 @@ function SecretInputCard({ input }: { input: TemplateSecretInput }) {
 }
 
 export function TemplateDetail() {
+  const { name } = useParams();
+  return <Detail key={name} />;
+}
+function Detail() {
+  const builder = useOutletContext<boolean>();
   const { user: viewer } = useAuth();
   const [panel, setPanel] = useState("Overview");
   const admin = viewer?.role === "org_admin";
@@ -156,6 +181,40 @@ export function TemplateDetail() {
     }
   }
 
+  if (builder && admin)
+    return (
+      <TemplateBuilder
+        base={template}
+        onPublished={setTemplate}
+        actions={
+          <>
+            <button
+              className="tb-secondary"
+              onClick={async () => {
+                try {
+                  setTemplate(
+                    await updateTemplateMetadata(template.name, {
+                      disabled: !template.disabled,
+                    }),
+                  );
+                } catch (e) {
+                  toast.error(String(e));
+                }
+              }}
+            >
+              {template.disabled ? "Enable" : "Disable"}
+            </button>
+            <button
+              className="tb-secondary text-red-700"
+              disabled={deleting}
+              onClick={handleDelete}
+            >
+              Delete template
+            </button>
+          </>
+        }
+      />
+    );
   return (
     <div className="space-y-8">
       {/* Breadcrumb */}
@@ -201,7 +260,11 @@ export function TemplateDetail() {
                 });
                 setTemplate(updated);
               } catch (err) {
-                alert(err instanceof Error ? err.message : "Failed to update template");
+                alert(
+                  err instanceof Error
+                    ? err.message
+                    : "Failed to update template",
+                );
               }
             }}
             className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
@@ -219,40 +282,74 @@ export function TemplateDetail() {
         </div>
       </div>
 
-      {!template.disabled && <UseTemplate key={template.name} template={template} />}
-      <nav aria-label="Template builder" className="flex flex-wrap gap-2 border-b border-gray-200">
-        {(admin ? ["Overview", "Platform overrides", "Developer values", "Delivery", "Preview", "All sections"] : ["Overview", "Developer values", "Delivery", "Preview", "All sections"]).map(label =>
-          <button key={label} type="button" aria-pressed={panel===label} onClick={()=>setPanel(label)}
-            className={`border-b-2 px-3 py-3 text-sm font-medium ${panel===label?"border-blue-600 text-blue-700":"border-transparent text-gray-600 hover:text-gray-900"}`}>{label}</button>)}
+      {!template.disabled && (
+        <UseTemplate key={template.name} template={template} />
+      )}
+      <nav
+        aria-label="Template builder"
+        className="flex flex-wrap gap-2 border-b border-gray-200"
+      >
+        {(admin
+          ? [
+              "Overview",
+              "Platform overrides",
+              "Developer values",
+              "Delivery",
+              "Preview",
+              "All sections",
+            ]
+          : [
+              "Overview",
+              "Developer values",
+              "Delivery",
+              "Preview",
+              "All sections",
+            ]
+        ).map((label) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={panel === label}
+            onClick={() => setPanel(label)}
+            className={`border-b-2 px-3 py-3 text-sm font-medium ${panel === label ? "border-blue-600 text-blue-700" : "border-transparent text-gray-600 hover:text-gray-900"}`}
+          >
+            {label}
+          </button>
+        ))}
       </nav>
-      <div hidden={panel!=="Overview" && panel!=="All sections"} className="space-y-6">
-      <MetadataSection template={template} onUpdated={setTemplate} />
-      {/* Template inputs are deprecated and not shown — apps are configured via
+      <div
+        hidden={panel !== "Overview" && panel !== "All sections"}
+        className="space-y-6"
+      >
+        <MetadataSection template={template} onUpdated={setTemplate} />
+        {/* Template inputs are deprecated and not shown — apps are configured via
           the values editor, and the effective-values preview is the real "what
           deploys" reference. */}
 
-      {/* Secret inputs */}
-      {template.secretInputs.length > 0 && (
-        <Section title="Secrets" subtitle="References to Kubernetes Secrets — values are never stored in Git.">
-          <div className="space-y-3">
-            {template.secretInputs.map((si) => (
-              <SecretInputCard key={si.name} input={si} />
-            ))}
-          </div>
-        </Section>
-      )}
-
+        {/* Secret inputs */}
+        {template.secretInputs.length > 0 && (
+          <Section
+            title="Secrets"
+            subtitle="References to Kubernetes Secrets — values are never stored in Git."
+          >
+            <div className="space-y-3">
+              {template.secretInputs.map((si) => (
+                <SecretInputCard key={si.name} input={si} />
+              ))}
+            </div>
+          </Section>
+        )}
       </div>
-      <div hidden={panel!=="Platform overrides" && panel!=="All sections"}>
+      <div hidden={panel !== "Platform overrides" && panel !== "All sections"}>
         <PlatformOverridesEditor templateName={template.name} />
       </div>
-      <div hidden={panel!=="Developer values" && panel!=="All sections"}>
+      <div hidden={panel !== "Developer values" && panel !== "All sections"}>
         <DeveloperValuesSection template={template} onUpdated={setTemplate} />
       </div>
-      <div hidden={panel!=="Delivery" && panel!=="All sections"}>
+      <div hidden={panel !== "Delivery" && panel !== "All sections"}>
         <ImagesSection template={template} onUpdated={setTemplate} />
       </div>
-      {panel==="Preview" && <DeveloperPreview template={template} />}
+      {panel === "Preview" && <DeveloperPreview template={template} />}
     </div>
   );
 }
@@ -269,9 +366,16 @@ const clusterScope = (ref: string) => `cluster:${ref}`;
 // external sync can't clobber it. The editor holds the override layer; a read-only
 // pane shows the effective values (chart ⊕ template ⊕ override). Hidden for
 // non-admins.
-function PlatformOverridesEditor({ templateName }: { templateName: string }) {
+export function PlatformOverridesEditor({
+  templateName,
+}: {
+  templateName: string;
+}) {
   const { user } = useAuth();
   const isAdmin = user?.role === "org_admin";
+  const draft = useContext(DraftContext);
+  const [original, setOriginal] = useState<TemplateOverride>();
+  const [loadError, setLoadError] = useState(false);
 
   const [envs, setEnvs] = useState<string[]>([]);
   const [clusters, setClusters] = useState<Cluster[]>([]);
@@ -290,9 +394,14 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
   useEffect(() => {
     if (!isAdmin) return;
     let cancelled = false;
-    fetchTemplateOverride(templateName)
+    (draft?.creating
+      ? Promise.resolve<TemplateOverride>({})
+      : fetchTemplateOverride(templateName)
+    )
       .then((ov) => {
         if (cancelled) return;
+        setOriginal(ov);
+        ov = draft?.override ?? ov;
         setAllText(stringifyOverlay(ov.defaultValues));
         setPreviewText(stringifyOverlay(ov.previewDefaultValues));
         const envNext: Record<string, string> = {};
@@ -307,11 +416,15 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
         setClusterTexts(clNext);
       })
       .catch(() => {
-        /* no override yet */
+        if (!cancelled) setLoadError(true);
       });
     listOrgEnvironments()
       .then((res) =>
-        setEnvs((res.environments ?? []).map((e) => e.name).filter((n) => n !== "preview")),
+        setEnvs(
+          (res.environments ?? [])
+            .map((e) => e.name)
+            .filter((n) => n !== "preview"),
+        ),
       )
       .catch(() => setEnvs([]));
     listClusters()
@@ -326,7 +439,10 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
   }, [isAdmin, templateName]);
 
   // Build the full override from the live editor text across all scopes.
-  function buildOverride(): { override: TemplateOverride; error: string | null } {
+  function buildOverride(): {
+    override: TemplateOverride;
+    error: string | null;
+  } {
     const all = parseYamlOverlay(allText);
     if (all.error) return { override: {}, error: `All-envs: ${all.error}` };
     const prev = parseYamlOverlay(previewText);
@@ -350,35 +466,59 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
         envValues: Object.keys(envs.out).length > 0 ? envs.out : undefined,
         clusterValues: Object.keys(cls.out).length > 0 ? cls.out : undefined,
         previewDefaultValues:
-          prev.value && Object.keys(prev.value).length > 0 ? prev.value : undefined,
+          prev.value && Object.keys(prev.value).length > 0
+            ? prev.value
+            : undefined,
       },
       error: null,
     };
   }
 
   // Which (env, cluster) to preview for the active scope.
-  const previewEnv =
-    scope.startsWith("env:") ? scope.slice(4) : scope === ALL_ENVS ? (envs[0] ?? "") : "";
+  const previewEnv = scope.startsWith("env:")
+    ? scope.slice(4)
+    : scope === ALL_ENVS
+      ? (envs[0] ?? "")
+      : "";
   const previewCluster = scope.startsWith("cluster:") ? scope.slice(8) : "";
 
   // Debounced effective preview (chart ⊕ template ⊕ live override).
   useEffect(() => {
-    if (!isAdmin || (!previewEnv && !previewCluster)) return;
+    if (!isAdmin || draft?.creating || (!previewEnv && !previewCluster)) return;
     const { override, error } = buildOverride();
     if (error) return; // keep last good preview
+    let live = true;
+    setPreview("");
     const handle = setTimeout(() => {
-      previewTemplateEffectiveValues(templateName, previewEnv, previewCluster, override)
+      previewTemplateEffectiveValues(
+        templateName,
+        previewEnv,
+        previewCluster,
+        override,
+      )
         .then((res) => {
+          if (!live) return;
           setPreview(stringifyOverlay(res.values));
           setChartAvailable(res.chartDefaultsAvailable);
         })
         .catch(() => {
-          /* keep last good preview */
+          if (live) setPreview("# Effective values unavailable");
         });
     }, 400);
-    return () => clearTimeout(handle);
+    return () => {
+      live = false;
+      clearTimeout(handle);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, templateName, previewEnv, previewCluster, allText, envTexts, clusterTexts]);
+  }, [
+    isAdmin,
+    templateName,
+    previewEnv,
+    previewCluster,
+    allText,
+    envTexts,
+    clusterTexts,
+  ]);
 
   if (!isAdmin) return null;
 
@@ -417,10 +557,17 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
     }
     setSaving(true);
     try {
+      if (draft && original) {
+        draft.stageOverride(original, override);
+        toast.success("Overrides added to draft");
+        return;
+      }
       await updateTemplateOverride(templateName, override);
       toast.success("Platform overrides saved — applies on next publish.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save overrides");
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save overrides",
+      );
     } finally {
       setSaving(false);
     }
@@ -430,24 +577,37 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
     <div>
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-gray-900">Platform overrides</h2>
-          <p className="mt-0.5 mb-4 max-w-2xl text-sm text-gray-500">
-            Org-specific Helm values layered on top of this template's defaults,
-            per environment and per cluster — applied to every app using it. Sits
-            below per-app overrides (developers can still override). Stored
-            separately from the template, so an external sync won't clobber it.
-            Simple per-cluster values can use{" "}
-            <code className="font-mono">{"((platform.cluster))"}</code> or
-            cluster-scoped <code className="font-mono">{"((vars.*))"}</code>; these
-            blocks are for complex cluster-specific (e.g. cloud) annotations.
-          </p>
+          <h2 className="text-lg font-semibold text-gray-900">
+            Platform overrides
+          </h2>
+          {loadError && (
+            <p role="alert">Unable to load overrides. Reload before editing.</p>
+          )}
+          {draft?.creating ? (
+            <p className="my-3 text-sm text-slate-600">
+              Set defaults in the uploaded template. Cluster overrides are
+              available after import.
+            </p>
+          ) : (
+            <p className="mt-0.5 mb-4 max-w-2xl text-sm text-gray-500">
+              Org-specific Helm values layered on top of this template's
+              defaults, per environment and per cluster — applied to every app
+              using it. Sits below per-app overrides (developers can still
+              override). Stored separately from the template, so an external
+              sync won't clobber it. Simple per-cluster values can use{" "}
+              <code className="font-mono">{"((platform.cluster))"}</code> or
+              cluster-scoped <code className="font-mono">{"((vars.*))"}</code>;
+              these blocks are for complex cluster-specific (e.g. cloud)
+              annotations.
+            </p>
+          )}
         </div>
         <button
           onClick={save}
-          disabled={saving || yamlError !== null}
+          disabled={saving || yamlError !== null || !original}
           className="shrink-0 rounded-md bg-gray-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50"
         >
-          {saving ? "Saving…" : "Save overrides"}
+          {saving ? "Saving…" : draft ? "Apply to draft" : "Save overrides"}
         </button>
       </div>
 
@@ -456,6 +616,7 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
           Scope
         </span>
         <select
+          aria-label="Override scope"
           value={scope}
           onChange={(e) => {
             setScope(e.target.value);
@@ -474,7 +635,7 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
               ))}
             </optgroup>
           )}
-          {clusters.length > 0 && (
+          {!draft?.creating && clusters.length > 0 && (
             <optgroup label="Clusters">
               {clusters.map((c) => (
                 <option key={c.name} value={clusterScope(c.name)}>
@@ -503,15 +664,21 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
             onChange={setActiveText}
             onValidChange={(_, err) => setYamlError(err)}
           />
-          {scope === PREVIEW_SCOPE ? (
+          {draft?.creating ? (
+            <p className="text-sm text-slate-500">
+              Effective chart values are available after import.
+            </p>
+          ) : scope === PREVIEW_SCOPE ? (
             <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-4 text-sm text-gray-500">
               <p className="font-medium text-gray-700">Preview defaults</p>
               <p className="mt-1">
                 Applied to <span className="font-medium">every preview</span> of
                 apps using this template, layered on the preview's base env and{" "}
-                <span className="font-medium">below each app's own preview
-                override</span> — apps can still modify or extend. Preview-only:
-                stable envs are unaffected.
+                <span className="font-medium">
+                  below each app's own preview override
+                </span>{" "}
+                — apps can still modify or extend. Preview-only: stable envs are
+                unaffected.
               </p>
             </div>
           ) : (
@@ -530,8 +697,8 @@ function PlatformOverridesEditor({ templateName }: { templateName: string }) {
               />
               {!chartAvailable && (
                 <p className="mt-1 text-xs text-gray-400">
-                  Chart defaults aren't readable for this template; preview shows
-                  template + overrides only.
+                  Chart defaults aren't readable for this template; preview
+                  shows template + overrides only.
                 </p>
               )}
               <p className="mt-1 text-xs text-gray-400">
@@ -556,7 +723,7 @@ const IMAGE_STRATEGIES = ["", "NewestBuild", "SemVer", "Digest", "Lexical"];
 // drives external-CD (Kargo): which repository each service watches and which
 // Helm values key holds its tag. Editable in place only for imported/BYO
 // templates (synced/built-in mappings come from the source's template.yaml).
-function ImagesSection({
+export function ImagesSection({
   template,
   onUpdated,
 }: {
@@ -565,6 +732,7 @@ function ImagesSection({
 }) {
   const { user } = useAuth();
   const isOrgAdmin = user?.role === "org_admin";
+  const draft = useContext(DraftContext);
   const inPlace = template.editable === true;
 
   const [editing, setEditing] = useState(false);
@@ -590,15 +758,20 @@ function ImagesSection({
         tagPattern: r.tagPattern?.trim() || undefined,
         selectionStrategy: r.selectionStrategy || undefined,
       }));
-      const updated = await updateTemplateMetadata(template.name, {
-        images: cleaned,
-      });
+      const updated = await (draft?.stage ?? updateTemplateMetadata)(
+        template.name,
+        {
+          images: cleaned,
+        },
+      );
       onUpdated(updated);
-      toast.success("Image mappings updated");
+      toast.success(draft ? "Images added to draft" : "Image mappings updated");
       setEditing(false);
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Failed to update image mappings",
+        err instanceof ApiError
+          ? err.message
+          : "Failed to update image mappings",
       );
     } finally {
       setSaving(false);
@@ -639,7 +812,7 @@ function ImagesSection({
               disabled={saving}
               className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
             >
-              {saving ? "Saving…" : "Save"}
+              {saving ? "Saving…" : draft ? "Apply to draft" : "Save"}
             </button>
           </div>
         )}
@@ -647,8 +820,9 @@ function ImagesSection({
 
       {!inPlace && (
         <p className="mb-3 rounded-md bg-blue-50 px-3 py-2 text-xs text-blue-700">
-          This template is managed by its source. Image mappings you set here are
-          saved as a local override (sync-safe) — a re-sync won't clobber them.
+          This template is managed by its source. Image mappings you set here
+          are saved as a local override (sync-safe) — a re-sync won't clobber
+          them.
         </p>
       )}
 
@@ -718,7 +892,9 @@ function ImagesSection({
               <select
                 className="rounded-md border border-gray-300 px-2 py-1 text-xs"
                 value={r.selectionStrategy ?? ""}
-                onChange={(e) => setRow(i, { selectionStrategy: e.target.value })}
+                onChange={(e) =>
+                  setRow(i, { selectionStrategy: e.target.value })
+                }
               >
                 {IMAGE_STRATEGIES.map((s) => (
                   <option key={s} value={s}>
@@ -727,7 +903,9 @@ function ImagesSection({
                 ))}
               </select>
               <button
-                onClick={() => setRows((cur) => cur.filter((_, idx) => idx !== i))}
+                onClick={() =>
+                  setRows((cur) => cur.filter((_, idx) => idx !== i))
+                }
                 className="justify-self-start rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
               >
                 Remove
@@ -738,7 +916,13 @@ function ImagesSection({
             onClick={() =>
               setRows((cur) => [
                 ...cur,
-                { name: "", repository: "", tagKey: "", tagPattern: "", selectionStrategy: "" },
+                {
+                  name: "",
+                  repository: "",
+                  tagKey: "",
+                  tagPattern: "",
+                  selectionStrategy: "",
+                },
               ])
             }
             className="rounded-md border border-dashed border-gray-300 px-3 py-1 text-xs font-medium text-gray-500 hover:bg-gray-50"
@@ -757,7 +941,7 @@ function ImagesSection({
 // their title/category/description are saved as a sync-safe override (the source
 // isn't touched and a re-sync won't clobber it); the passthrough toggle is only
 // available for in-place edits.
-function MetadataSection({
+export function MetadataSection({
   template,
   onUpdated,
 }: {
@@ -766,6 +950,7 @@ function MetadataSection({
 }) {
   const { user } = useAuth();
   const isOrgAdmin = user?.role === "org_admin";
+  const draft = useContext(DraftContext);
   // inPlace edits rewrite the template body (imported/BYO). Otherwise the edit
   // is persisted as a sync-safe metadata override (synced/built-in).
   const inPlace = template.editable === true;
@@ -790,17 +975,24 @@ function MetadataSection({
   async function save() {
     setSaving(true);
     try {
-      const updated = await updateTemplateMetadata(template.name, {
-        title,
-        category,
-        description,
-        // Delivery mode is supported on both paths — in place for imported
-        // templates, as a sync-safe override for synced ones.
-        deliveryMode,
-      });
+      const updated = await (draft?.stage ?? updateTemplateMetadata)(
+        template.name,
+        {
+          title,
+          category,
+          description,
+          // Delivery mode is supported on both paths — in place for imported
+          // templates, as a sync-safe override for synced ones.
+          deliveryMode,
+        },
+      );
       onUpdated(updated);
       toast.success(
-        inPlace ? "Template metadata updated" : "Metadata override saved",
+        draft
+          ? "Metadata added to draft"
+          : inPlace
+            ? "Template metadata updated"
+            : "Metadata override saved",
       );
       setEditing(false);
     } catch (err) {
@@ -832,7 +1024,7 @@ function MetadataSection({
               disabled={saving}
               className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
             >
-              {saving ? "Saving…" : "Save"}
+              {saving ? "Saving…" : draft ? "Apply to draft" : "Save"}
             </button>
           </div>
         </div>
@@ -862,7 +1054,9 @@ function MetadataSection({
             />
           </label>
           <label className="block">
-            <span className="text-xs font-medium text-gray-600">Description</span>
+            <span className="text-xs font-medium text-gray-600">
+              Description
+            </span>
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -880,7 +1074,9 @@ function MetadataSection({
               className="mt-1 w-full max-w-2xl rounded-md border border-gray-300 px-3 py-1.5 text-sm"
             >
               <option value="pipeline">Pipeline (Kargo + promotion)</option>
-              <option value="direct">Direct (deploy each env from values)</option>
+              <option value="direct">
+                Direct (deploy each env from values)
+              </option>
             </select>
             <span className="mt-1 block text-xs text-gray-400">
               Apps created from this template default to this. "Direct" suits
