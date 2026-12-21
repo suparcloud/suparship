@@ -120,6 +120,9 @@ Use fictional inputs only. Notification tests, review checks, invitations, crede
 
 ### Projects and services
 
+- [Project overview](projects-services.html#0/-1/Overview/0) shows staging and production together. Select an environment on a service card to open that deployment. Project deployment history has its own environment filter.
+- [Service overview](projects-services.html#0/0/Overview/0) and Deployments share selectable environment cards. Logs, metrics, networking and storage keep the selection in a compact selector. Variables and secrets use their own scope controls.
+
 - In [Add service](projects-services.html#0/-1/Templates/0), choose **studio.web** to try the shared configuration drawer. Enter a service name, change a form field and switch to values.yaml. Select production to prepare overrides for all targets or one cluster. Review the resolved values for each cluster before deploying staging. Production waits for promotion or direct deployment. Close keeps a draft for that project and template in this tab. Discard draft starts over.
 - Choose **queue-consumer** to try a template without a developer form. The editor starts with inherited values. Close and reopen to recover a draft, insert a variable or inspect effective YAML, then review each cluster. Only changed keys are saved. Lists replace their inherited list. Removing a key restores its default. Templates with fields keep the guided form.
 - On an existing service, use **Edit configuration** from [Overview](projects-services.html#0/0/Overview/0) or Settings. Select an environment and choose all target clusters or a single cluster. The developer form and values.yaml share a draft for each scope. Blue highlights show overrides. Expand the drawer to compare the editor and effective values side by side. The preview selector changes which cluster you inspect without changing the save target. Production pipeline edits go through Approvals.

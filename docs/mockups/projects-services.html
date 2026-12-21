@@ -90,6 +90,16 @@ details.dx{margin-top:14px}
 .serviceMenu.alignStart .panel{left:0;right:auto}
 .serviceMenu .panel>*{display:block;width:100%;text-align:left;padding:10px 12px;font-size:14px}
 .serviceMenu .panel>*:hover{background:#edf3ff}
+.environmentCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px;margin-bottom:20px}
+.environmentCards .card[aria-pressed=true]{background:#f0f5ff;border-color:var(--blue);box-shadow:inset 0 2px var(--blue)}
+.environmentCards strong,.projectService strong{font-size:16px}
+.environmentCards [aria-pressed=true] strong{color:var(--blue)}
+.environmentCards .between{margin-bottom:8px}
+.environmentCards small,.projectService small{display:block;margin-top:3px;overflow-wrap:anywhere;font-weight:400}
+.projectService button.flat{width:100%;text-align:left;justify-content:flex-start;white-space:normal;padding:14px 17px}
+.projectService button.between{border-top:1px solid var(--line);justify-content:space-between;border-radius:0}
+.projectService button:hover{background:#f0f5ff}
+@media(max-width:540px){.environmentCards{gap:8px}.environmentCards .card{padding:12px 15px}.environmentCards .between{margin-bottom:3px}}
 </style>
 <aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><dialog id="configDrawer" aria-labelledby="drawerTitle"></dialog><div role="status" class="toast" id="toast"></div>
 <script>/* yaml — Copyright Eemeli Aro <eemeli@gmail.com>
@@ -247,7 +257,7 @@ function msg(t){clearTimeout(timer);$('toast').textContent=t;timer=setTimeout(()
 function closeModal(){$('modal').close()}
 function modal(label,body,submit='',action=''){let d=$('modal');d.innerHTML=`<form onsubmit="event.preventDefault();${action}"><div class="between"><h2>${label}</h2><button type="button" class="flat" aria-label="Close" onclick="closeModal()">${I('X')}</button></div>${body}${submit?`<div class="actions"><button type="button" onclick="closeModal()">Cancel</button><button class="primary">${submit}</button></div>`:''}</form>`;d.showModal()}
 function guide(){tour()}
-function spark(i){let c=colors[i],d=Array.from({length:26},(_,j)=>[j*4,21+Math.round(Math.sin(j*1.31+i)*5+Math.cos(j*.48+i)*6)-j*.23].join(',')).join(' ');return `<svg class="spark" viewBox="0 0 100 40" aria-hidden="true"><polygon points="0,40 ${d} 100,40" fill="${c}" opacity=".08"/><polyline fill="none" stroke="${c}" stroke-width="2" points="${d}"/></svg>`}
+function spark(i){let c=colors[i],offset=s&&env?3:0,d=Array.from({length:26},(_,j)=>[j*4,21+Math.round(Math.sin(j*1.31+i+offset)*5+Math.cos(j*.48+i+offset)*6)-j*.23].join(',')).join(' ');return `<svg class="spark" viewBox="0 0 100 40" aria-hidden="true"><polygon points="0,40 ${d} 100,40" fill="${c}" opacity=".08"/><polyline fill="none" stroke="${c}" stroke-width="2" points="${d}"/></svg>`}
 function stats(items){return `<div class="panel stats">${items.map(([l,v],i)=>`<div class="between"><div><span class="sub">${l}</span><div class="num">${v}</div></div>${spark([0,3,1][i])}</div>`).join('')}</div>`}
 function render(){
 p=projects[pi];s=p?.services[si]
@@ -269,14 +279,37 @@ if(tab==='Approvals')return '<h1>Approvals</h1><p>Review production changes acro
 return `<div class="head"><div><h1>Projects</h1><p>Manage services and releases across your workspace.</p></div>${btn('New project','newProject()','primary','Plus')}</div>${stats([['Projects',projects.length],['Services',projects.flatMap(x=>x.services).length],['Deployments · 24h',historyRows.filter(x=>!x[4].includes('day')&&x[4]!=='Yesterday').length]])}${title('All projects',`<div class="search">${I('Search')}<input placeholder="Find a project" aria-label="Find a project" oninput="filterProjects(this.value)"></div>`)}<div class="grid" id="projects">${projects.map((x,i)=>`<button class="card" onclick="go(${i})"><div class="between"><div class="row">${icon(x.m)}<h2>${x.name}</h2></div>${I('ArrowUpRight')}</div><p style="margin:15px 0">${x.desc}</p><div class="row">${x.services.map(a=>icon(a.k,'sm')).join('')}<span class="sub">${x.services.length} services</span></div><div class="divider"></div><div class="between">${x.services.length?ok():'No services'}<small>${historyRows.find(r=>r[0]===i)?.[4]||'Just created'}</small></div></button>`).join('')}</div><p id="empty" hidden style="display:none">No matching projects.</p>${title('Recent deployments',btn('View all',"go(-1,-1,'Deployments')",'flat link','ArrowRight'))}${activity(historyRows.slice(0,4))}`
 }
 function filterProjects(q){let n=0;[...$('projects').children].forEach((a,i)=>{a.hidden=!projects[i].name.toLowerCase().includes(q.toLowerCase());a.style.display=a.hidden?'none':'block';if(!a.hidden)n++});$('empty').style.display=n?'none':'block'}
-const envSelect=()=>`<select aria-label="Environment" onchange="env=+this.value;go(pi,si,tab)"><option value="0">Staging</option><option value="1" ${env?'selected':''}>Production</option></select>`
+const envSelect=(label='Environment')=>`<select aria-label="${label}" onchange="env=+this.value;go(pi,si,tab)"><option value="0">Staging</option><option value="1" ${env?'selected':''}>Production</option></select>`
+function serviceEnvironments(){
+ const d=s.delivery||{}
+ return `<div class="environmentCards" role="group" aria-label="Service environment">${[0,1].map(e=>{
+ const n=stage(e),live=s.versions[e],targets=serviceTargets(s,n,p)
+ const detail=live?ver(s,e)+' · '+s.rep[e]+(s.rep[e]===1?' replica':' replicas'):s.chart[0].mode==='Direct'?'Ready for direct deployment':'Awaiting first promotion'
+ return `<button class="card" aria-label="${envName(e)}" aria-pressed="${e===env}" onclick="env=${e};go(pi,si,tab)">
+ <span class="between"><strong>${envName(e)}</strong>${live?ok('Healthy'):'Not deployed'}</span>
+ <span>${esc(detail)}</span>
+ <small>${esc(targets.join(', ')||'No target clusters')}${tab==='Deployments'?' · '+esc(d.gates?.[n]||'Rollout health'):''}</small></button>`
+ }).join('')}</div>`
+}
+function projectServices(){
+ return title('Services · '+p.services.length,btn('Compare releases',"go(pi,-1,'Deployments')",'flat link','GitCompare'))+`<div class="grid">${p.services.map((y,i)=>`
+ <article class="panel projectService">
+ <button class="row flat" onclick="env=0;go(pi,${i})">${icon(y.k)}<span><strong>${esc(y.name)}</strong><small>${esc(y.chart[0].name)}</small></span></button>
+ ${[0,1].map(e=>`<button class="between flat" aria-label="${esc(y.name)} · ${envName(e)}" onclick="env=${e};go(pi,${i})">
+ <span>${envName(e)}<small>${ver(y,e)}${y.versions[e]?' · '+y.rep[e]+(y.rep[e]===1?' replica':' replicas'):''}</small></span>
+ ${y.versions[e]?ok('Healthy'):'Pending'}</button>`).join('')}
+ </article>`).join('')||'<div class="panel pad">Add your first service to deploy to staging.</div>'}</div>`
+}
+
 function workspace(){
  if(!s&&tab==='Templates')return templates()
 let db=s?.k===3, tabs=s?['Overview','Deployments','Variables','Logs','Metrics',...(db?['Storage']:s.k===2?[]:['Networking']),'Settings']:['Overview','Deployments','Previews','Variables','Settings']
 if(!tabs.includes(tab))tab='Overview'
 let direct=s?.chart[0].mode==='Direct';let ready=!s||s.versions[env]
-let header=`<div class="head"><div class="row">${icon(s?s.k:p.m,'big')}<div><h1>${s?.name||p.name}</h1><p>${s?s.chart[env].name+' '+s.chart[env].version+' · '+ver(s,env):p.desc}</p></div></div><div class="group">${envSelect()}${!s?btn('Add service','newService()','','Plus'):''}${direct?(db&&ready?btn('Connect','connect()'):'')+btn('Deploy values','directDeploy()','primary'):db?(!s.versions[1]?btn('Promote','review()','primary'):'')+(ready?btn('Connect','connect()','primary','Cable'):''):(!env&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn(s?'Deploy':'Deploy project','deploy()','','Rocket'):'')+((s||tab!=='Deployments')&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn('Promote','review()','primary','ArrowUpRight'):'')}</div></div><div class="tabs">${tabs.map(t=>btn(t==='Variables'?'Variables &amp; secrets':t,`go(pi,si,'${t}')`,'tab '+(tab===t?'active':''))).join('')}</div>`
-if(p.pin&&!env)header+=`<div class="notice row">${I('Pin')}Staging is pinned to ${p.pin}. Deployments are paused.${btn('Unpin',"p.pin='';render()")}</div>`
+const usage=s?[['CPU usage',(s.cpu+env*11)+'%'],['Memory',(s.mem+env*8)+'%']]:[]
+let header=`<div class="head"><div class="row">${icon(s?s.k:p.m,'big')}<div><h1>${s?.name||p.name}</h1><p>${s?s.chart[env].name+' '+s.chart[env].version+' · '+ver(s,env):p.desc}</p></div></div><div class="group">${s&&['Logs','Metrics','Networking','Storage'].includes(tab)?envSelect():''}${!s?btn('Add service','newService()','','Plus'):''}${direct?(db&&ready?btn('Connect','connect()'):'')+btn('Deploy values','directDeploy()','primary'):db?(!s.versions[1]?btn('Promote','review()','primary'):'')+(ready?btn('Connect','connect()','primary','Cable'):''):((!s||!env)&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn(s?'Deploy':'Deploy project','deploy()','','Rocket'):'')+((s||tab!=='Deployments')&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn('Promote','review()','primary','ArrowUpRight'):'')}</div></div><div class="tabs">${tabs.map(t=>btn(t==='Variables'?'Variables &amp; secrets':t,`go(pi,si,'${t}')`,'tab '+(tab===t?'active':''))).join('')}</div>`
+if(s&&['Overview','Deployments'].includes(tab))header+=serviceEnvironments()
+if(p.pin&&(!s||!env))header+=`<div class="notice row">${I('Pin')}Staging is pinned to ${p.pin}. Deployments are paused.${btn('Unpin',"p.pin='';render()")}</div>`
 if(p.approvals.length)header+=`<div class="notice row">${I('Clock')}${p.approvals.length} production request awaiting review${btn('Review',"go(-1,-1,'Approvals')")}</div>`
 if(tab==='Settings')return header+(s?serviceOptions():projectOptions())
 if(tab==='Variables')return header+workloadPanel()
@@ -284,11 +317,11 @@ if(tab==='Deployments'&&s&&!ready)return header+deployments(historyRows.filter(a
 
 if(!ready&&direct)return header+'<div class="panel pad">No deployment here yet. Deploy values to start this environment.</div>'
 if(!ready)return header+'<div class="panel pad"><h2>Awaiting first promotion</h2><p>This service is available in staging. Production requires a reviewed release.</p><br>'+btn('View staging',"env=0;go(pi,si)")+'</div>'
-let rows=historyRows.filter(a=>a[0]===pi&&(si<0||si===a[1])&&a[2]===env)
+let rows=historyRows.filter(a=>a[0]===pi&&(si<0||si===a[1])&&(!s&&tab==='Overview'||a[2]===env))
 if(tab==='Deployments')return header+deployments(rows)
 if(tab==='Previews')return header+title('Preview environments',btn('Create preview','preview()','primary','Plus'))+(p.previews.length?table(['Branch','URL','Services','Staging'],p.previews.map((v,i)=>[v,esc((orgDemo.secure?'https://':'http://')+v.toLowerCase().replace(/[^a-z0-9-]/g,'-')+'.'+slug(p)+'.'+defaults.domain),btn('Inspect preview',`previewServices(${i})`),btn(p.pin===v?'Unpin':'Pin to staging',`pin(${i})`)])):'<div class="panel pad">Create an isolated environment to review a branch before release.</div>')
 if(tab==='Logs')return header+title('Runtime logs',`<div class="search">${I('Search')}<input aria-label="Filter logs" placeholder="Filter logs" oninput="logs(this.value)"></div>`)+'<pre id="logs">'+logText('')+'</pre>'
-if(tab==='Metrics')return header+stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],['Restarts',0]])+title('Resource usage · last hour')+`<div class="panel pad stack">${['CPU','Memory'].map((v,i)=>`<div class="between"><b>${v}</b>${spark(i)}</div>`).join('')}</div>`
+if(tab==='Metrics')return header+stats([...usage,['Restarts',0]])+title('Resource usage · last hour')+`<div class="panel pad stack">${['CPU','Memory'].map((v,i)=>`<div class="between"><b>${v}</b>${spark(i)}</div>`).join('')}</div>`
 if(tab==='Storage'&&s.resolved&&!s.resolved[env].persistence?.enabled)return header+'<p>Persistence disabled in this environment.</p>'
 if(tab==='Storage')return header+title('Persistent volume',btn('Create backup','backup()','','Archive'))+`<div class="panel pad"><div class="between"><b>${p.name.toLowerCase()}-${s.name}</b>${ok('Bound')}</div><div class="statbar"><div style="width:${Math.min(100,320/s.values[env])}%"></div></div>${Math.min(3.2,s.values[env])} GiB sample usage · Capacity ${s.resolved?esc(s.resolved[env].persistence?.size):s.values[env]+' GiB'}</div>`+title('Backups')+table(['Created','Type','Status'],[...(s.backups?.[env]||[]).map(()=>['Just now','Manual',ok('Complete')]),['Today, 02:00 UTC','Scheduled',ok('Complete')]])
 if(tab==='Networking'&&s.delivery?.exposure==='Disabled')return header+'<p>Exposure disabled in workload settings.</p>'
@@ -296,8 +329,8 @@ if(tab==='Networking'&&s.delivery?.exposure==='Internal')return header+title('En
 if(tab==='Networking')return header+title('Endpoints')+table(['Type','Address','Port'],[['Public',domain(),orgDemo.secure?443:80],['Internal',s.name+'.internal',8080]])
 
 
-if(s)return header+title('Service overview',serviceActions())+`<div class="panel pad"><div class="between"><div><h2>Current deployment</h2><div class="group">${ok('Healthy')}${ok('Synced')}<small>${esc(serviceTargets(s,stage(env)).join(', '))}</small></div></div>${btn('View infrastructure','showInfrastructure()')}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${title('Environments')}${table(['Environment','Version','Health','Replicas',''],[0,1].map(e=>[envName(e),ver(s,e),s.versions[e]?ok():'Pending',s.versions[e]?s.rep[e]+'/'+s.rep[e]:'—',btn('View logs',`env=${e};go(pi,si,'Logs')`,'flat link')]))}${title('Recent deployments')}${activity(rows)}`
-return header+title('Services · '+p.services.length,btn('Compare releases',"go(pi,-1,'Deployments')",'flat link','GitCompare'))+`<div class="grid">${p.services.map((y,i)=>`<button class="card" onclick="go(pi,${i})"><div class="between"><div class="row">${icon(y.k)}<div><h3>${y.name}</h3><small>${y.chart[env].name+' · '+y.chart[env].version}</small></div></div>${y.versions[env]?ok():'Pending'}</div><div class="divider"></div><div class="between"><div><b>${ver(y,env)}</b><small>${y.versions[env]?y.rep[env]+' replicas · '+y.cpu+'% CPU':'Awaiting approval'}</small></div>${y.versions[env]?spark(y.k):''}</div></button>`).join('')||'<div class="panel pad">Add your first service to deploy to staging.</div>'}</div>`+title('Recent deployments')+activity(rows.slice(0,4))
+if(s)return header+title(envName(env)+' overview',serviceActions())+`<div class="panel pad"><div class="between"><div><h2>Current deployment</h2><div class="group">${ok('Healthy')}${ok('Synced')}<small>${esc(serviceTargets(s,stage(env)).join(', '))}</small></div></div>${btn('View infrastructure','showInfrastructure()')}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([...usage,[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${btn('View logs',"go(pi,si,'Logs')",'flat link')}${title('Recent deployments')}${activity(rows)}`
+return header+projectServices()+title('Recent deployments')+activity(rows.slice(0,4))
 }
 function domain(){
  if(s.delivery?.exposure==='Disabled')return 'Disabled'
@@ -306,7 +339,7 @@ function domain(){
  const base=p.environments?.[n]?.domain||cluster?.[5]?.external?.[2]||cluster?.[2]||orgDemo.routing.external?.[2]||envRow(n)?.[6]||defaults.domain
  return esc((orgDemo.secure?'https://':'http://')+s.name+'.'+(env?'':'staging.')+slug(p)+'.'+base)
 }
-function logText(q){return ['Starting '+s.name+' '+ver(s,env),'Configuration loaded','Connected to private network','Health probe passed',s.k===3?'Database ready for connections':'Ready to accept work','Health probe passed','Heartbeat OK'].map((t,i)=>'12:0'+i+':14  INFO  '+t).filter(t=>t.toLowerCase().includes(q.toLowerCase())).join('\n')||'No matching entries'}
+function logText(q){return ['Starting '+envName(env)+' · '+s.name+' '+ver(s,env),'Configuration loaded','Connected to private network','Health probe passed',s.k===3?'Database ready for connections':'Ready to accept work','Health probe passed','Heartbeat OK'].map((t,i)=>'12:0'+i+':14  INFO  '+t).filter(t=>t.toLowerCase().includes(q.toLowerCase())).join('\n')||'No matching entries'}
 function logs(q){$('logs').textContent=logText(q)}
 function ship(ids,e){record(p,ids,e);for(let i of ids){let a=p.services[i];if(e){if(a.extraValues)a.extraValues[1]=cloneData(a.extraValues[0]);a.values[1]=a.values[0];a.chart[1]=a.chart[0];a.versions[1]=a.versions[0];a.rep[1]=a.chart[0].web&&!a.explicit?a.chart[0].prod:a.rep[0];if(a.mirrored)a.mirrored[1]=a.mirrored[0];a.log[1]=a.log[0];if(!a.resolved&&a.productionValues&&Object.keys(a.productionValues).length)applyLegacyInputs(a,1,{rawDelta:mergeMaps(valuesInputs(a,0).rawDelta,a.productionValues)})
  if(a.resolved){const promoted=promotionInputs(a);let next=resolveChart(a.chart[0],promoted,p,1,defaults,undefined,a.name);if(a.chart[0].mode==='Pipeline'&&a.delivery?.managed!==false){let key=a.chart[0].tagKey,tag=readPath(a.resolved[0],key);if(key&&tag!=null)writePath(next,key,tag)}setChart(a,1,promoted,next)}}else if(a.k!==3){a.versions[0]=a.versions[0].replace(/[0-9]+$/,n=>String(+n+1))}historyRows.unshift([pi,i,e,a.versions[e],'Just now'])}seq++
@@ -2416,7 +2449,7 @@ function removeProduction(){
 }
 
 function serviceOptions(){
- const d=s.delivery||{},t=s.chart[0],n=stage(env),r=d.reviews?.[n]||{}
+ const d=s.delivery||{},t=s.chart[0]
  return title('Service configuration',valuesButton())+`<div class="panel pad"><b>${esc(s.chart[env].name)} · ${s.chart[env].version}</b><p>${s.versions[env]?'Edit service values and cluster overrides in the configuration drawer.':'Deploy this environment to configure its values.'}</p></div>`+deliveryPanel()+
  fold('Workload & previews',`${esc(t.name)} · ${revision(t)} · ${d.type||['Web','API','Worker','Database'][s.k]}`,`
  ${orgSelect('type','Workload type',['Web','API','Worker','Database','Job','Cron'],d.type||['Web','API','Worker','Database'][s.k])}
@@ -2427,35 +2460,43 @@ function serviceOptions(){
  ${btn('Save workload','saveWorkload()','primary')}
  ${btn('Change template','switchTemplate()')}`)+
  fold('Image tracking','Kargo repository rules',imageRules())+
- fold('Notifications & change reviews',`Slack, GitHub and peer reviews · ${esc(n)}`,`
+ fold('Notifications & change reviews','Slack, GitHub and peer reviews',`
  <p>Leave overrides blank to inherit organization settings. Tests use saved settings and stay in the demo.</p>
  ${infraField('channelOverride','Slack channel',d.channel,esc(orgDemo.notifications.channel))}
  <label>Alert delay in minutes<input type="number" min="0" id="delayOverride" value="${esc(d.delay||'')}" placeholder="${esc(orgDemo.notifications.delay)}"></label>
  ${infraField('githubOverride','GitHub repository',d.github,'owner/repo')}
- ${toggle('peer','Enable peer review for '+n,r.enabled)}
- ${infraField('reviewPath','Values path',r.path??pathFor(p,s,env))}
+ ${[0,1].map(e=>{
+ const r=d.reviews?.[stage(e)]||{}
+ return `<details><summary>${envName(e)} · Peer reviews ${r.enabled?'enabled':'disabled'}</summary>
+ ${toggle('peer'+e,'Enable peer review for '+stage(e),r.enabled)}
+ ${infraField('reviewPath'+e,'Values path',r.path??pathFor(p,s,e))}
+ ${r.enabled&&s.versions[e]?btn('Request peer review',`peerReview(${e})`):''}
+ ${(r.requests||[]).map((item,i)=>`<div class="between">${esc(item.path)} · ${esc(item.version)} ${item.approved?ok('Reviewed'):btn('Mark reviewed',`s.delivery.reviews[stage(${e})].requests[${i}].approved=true;render()`)}</div>`).join('')}</details>`
+ }).join('')}
  ${btn('Save notifications & reviews','saveAlerts()','primary')}
  <div class="group">${btn('Test Slack',"msg('Simulated Slack message to '+(s.delivery?.channel||orgDemo.notifications.channel))")}
  <input type="number" min="1" id="testPR" aria-label="Pull request" placeholder="PR number">
  ${btn('Test PR comment',"testComment()")}</div>
- ${r.enabled?btn('Request peer review','peerReview()'):''}
- ${(r.requests||[]).map((item,i)=>`<div class="between">${esc(item.path)} · ${esc(item.version)} ${item.approved?ok('Reviewed'):btn('Mark reviewed',`s.delivery.reviews[stage(env)].requests[${i}].approved=true;render()`)}</div>`).join('')}`)+dangerPanel()
+`)+dangerPanel()
 }
 function saveAlerts(){
  if(!$('delayOverride').checkValidity())return $('delayOverride').reportValidity()
- const d=s.delivery??={},n=stage(env)
+ const d=s.delivery??={}
  Object.assign(d,{channel:infraValue('channelOverride'),delay:infraValue('delayOverride'),github:infraValue('githubOverride')})
  d.reviews??={}
- d.reviews[n]={...d.reviews[n],enabled:checked('peer'),path:infraValue('reviewPath')}
+ for(const e of [0,1]){
+ const n=stage(e)
+ d.reviews[n]={...d.reviews[n],enabled:checked('peer'+e),path:infraValue('reviewPath'+e)}
+ }
  render();msg('Preferences saved')
 }
 function testComment(){
  const repo=s.delivery?.github||orgDemo.notifications.repository
  msg(repo&&+$('testPR').value>0&&$('testPR').checkValidity()?'Simulated comment on '+repo+' #'+infraValue('testPR'):'Save a repository and enter a PR number')
 }
-function peerReview(){
- const r=s.delivery.reviews[stage(env)]
- modal('Request peer review',`<p>${esc(r.path)} · ${envName(env)}</p><pre>${yaml(s,env)}</pre>`,'Submit for review',"let r=s.delivery.reviews[stage(env)];(r.requests??=[]).push({path:r.path,version:s.versions[env]});doneInfra('Review requested')")
+function peerReview(e){
+ const r=s.delivery.reviews[stage(e)]
+ modal('Request peer review',`<p>${esc(r.path)} · ${envName(e)}</p><pre>${yaml(s,e)}</pre>`,'Submit for review',`let r=s.delivery.reviews[stage(${e})];(r.requests??=[]).push({path:r.path,version:s.versions[${e}]});doneInfra('Review requested')`)
 }
 function saveWorkload(){
  const d=s.delivery??={}
@@ -2612,14 +2653,13 @@ function projectDeployments(rows){
  table(['Service','Staging','Production','Promotion'],p.services.map((y,i)=>{
  const status=y.chart[0].mode==='Direct'?'Direct deployment':!changed.includes(i)?ok('Up to date'):waiting?'Awaiting approval':p.pin?'Paused':'Changed'
  return [btn(y.name,`go(pi,${i},'Deployments')`,'flat link'),ver(y,0),ver(y,1),status]
- }))+title(envName(env)+' deployment history')+activity(rows)
+ }))+title(envName(env)+' deployment history',envSelect('Deployment history environment'))+activity(rows)
 }
 function deployments(rows){
  if(!s)return projectDeployments(rows)
  const d=s.delivery||{},images=[...new Set([s.versions[env],...rows.map(r=>r[3])].filter(Boolean))]
  const validation=d.validation&&d.validation!=='Off'&&d.include!==false
- return `<div class="grid">${[0,1].map(e=>`<button class="card" onclick="env=${e};go(pi,si,'Deployments')"><h3>${envName(e)}</h3>${ver(s,e)}<small>${serviceTargets(s,stage(e)).join(', ')} · ${esc(d.gates?.[stage(e)]||'Rollout health')}</small></button>`).join('')}
- ${validation?`<div class="panel pad"><h3>Release validation</h3>${d.validation} · ${ok('Verified')}<small>${esc(d.gates?.['release-validation']||'Rollout health')}</small></div>`:''}</div>
+ return `${validation?`<div class="panel pad"><h3>Release validation</h3>${d.validation} · ${ok('Verified')}<small>${esc(d.gates?.['release-validation']||'Rollout health')}</small></div>`:''}
  ${s.versions[env]?deliveryInfo():''}
  ${title('Previous images · '+envName(env))}
  ${table(['Release','Last deployed',''],images.map(v=>[esc(v)+(v===s.versions[env]?' · current':''),rows.find(r=>r[3]===v)?.[4]||'Earlier',v===s.versions[env]?btn('Redeploy','redeploy()'):btn('Roll back',`rollback(pi,si,env,'${v}')`)]))}
