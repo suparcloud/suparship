@@ -424,6 +424,11 @@ func ValidateDeliveryEvidence(ctx context.Context, client dynamic.Interface, sto
 	if len(evidenceIDs) != len(required) {
 		return errors.New("incomplete or extra upstream evidence")
 	}
+	// One stage must prove all clusters of a service together. Combining
+	// partial successes from different promotions can hide a failed rollout.
+	type stageService struct{ stage, service string }
+	type execution struct{ promotion, freight, applied string }
+	runs := map[stageService]execution{}
 	var snapshotFreight, snapshotCommit, verificationRun string
 	seen := map[targetKey]bool{}
 	for _, id := range evidenceIDs {
@@ -439,6 +444,12 @@ func ValidateDeliveryEvidence(ctx context.Context, client dynamic.Interface, sto
 			return errors.New("upstream verification does not match the approved Service pins and targets")
 		}
 		seen[e.Target.key()] = true
+		key := stageService{e.Target.Stage, e.Target.ServiceID}
+		run := execution{e.Promotion, e.Freight, e.AppliedCommit}
+		if prior, ok := runs[key]; ok && prior != run {
+			return errors.New("cluster verifications must cover the same service promotion and applied commit")
+		}
+		runs[key] = run
 		if req.Policy == StrictSnapshotEvidence {
 			if e.SnapshotID != req.Plan.Result.ID || e.VerificationRunID == "" {
 				return errors.New("strict verification requires the exact result snapshot")

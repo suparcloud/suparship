@@ -1,3 +1,4 @@
+import { ReleaseTargets } from "../components/ReleaseTargets";
 import { useAssistantEnvironment } from "../components/Assistant";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { AppChangeReviewSettings } from "../components/ChangeReviewSettings";
@@ -963,7 +964,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
       setVerifiedPromotionAvailable(result.available);
       setPromotionCandidates(result.releases);
       setCandidateLabels(Object.fromEntries((result.details ?? []).map(release => [release.name, `${[...new Set(release.images.map(image => image.Tag))].join(", ") || release.name} · ${new Date(release.createdAt).toLocaleString()} · ${release.name.slice(0, 12)}`])));
-      setPromoteFreight(result.releases[0] ?? "");
+      setPromoteFreight(release && result.available ? "" : result.releases[0] ?? "");
     }).catch(() => {
       if (!cancelled) { setVerifiedPromotionAvailable(true); setPromoteError("Could not load verified releases. Close and retry."); }
     }).finally(() => { if (!cancelled) setCandidatesLoading(false); });
@@ -1546,6 +1547,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                   setPromoteFreight("");
                   setPromoteError(null);
                   setPromoteResult(null);
+                  setCandidatesLoading(true);
                   setShowPromoteModal(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-gray-700"
@@ -1789,11 +1791,16 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                   </div>
                 </div>
 
+                {release && <>
+                  <ReleaseTargets env={data.environments.find(e => e.envName === promoteSource)} />
+                  <ReleaseTargets env={data.environments.find(e => e.envName === promoteTarget)} />
+                </>}
                 {verifiedPromotionAvailable && <label className="mt-4 block text-sm">
                   Verified release
                   <select className="mt-1 w-full rounded border px-3 py-2" value={promoteFreight}
                     onChange={(event) => setPromoteFreight(event.target.value)} disabled={promoteSubmitting || candidatesLoading}>
                     {promotionCandidates.length === 0 && <option value="">{candidatesLoading ? "Loading verified releases…" : promoteError ? "Release verification unavailable" : "No verified releases available"}</option>}
+                    {release && promotionCandidates.length > 0 && <option value="" disabled>Select a verified release</option>}
                     {promotionCandidates.map(release => <option key={release} value={release}>{candidateLabels[release] ?? release}</option>)}
                   </select>
                   <span className="mt-1 block text-xs text-slate-500">Promotes this release without changing the upstream environment. Verification is checked again when submitted.</span>
@@ -4430,11 +4437,13 @@ export function DeploymentsTab({
   project,
   appName,
   envName,
+  clusterScope,
   onChanged,
 }: {
   project: string;
   appName: string;
   envName: string;
+  clusterScope?: string;
   onChanged: () => Promise<void>;
 }) {
   const [historyData, setHistoryData] = useState<AppDeploymentHistoryResponse | null>(null);
@@ -4476,6 +4485,7 @@ export function DeploymentsTab({
   return (
     <div className="space-y-4">
     <RollbackPanel
+      clusterScope={clusterScope}
       project={project}
       appName={appName}
       envName={envName}
@@ -4553,11 +4563,13 @@ function RollbackPanel({
   project,
   appName,
   envName,
+  clusterScope,
   onChanged,
 }: {
   project: string;
   appName: string;
   envName: string;
+  clusterScope?: string;
   onChanged: () => Promise<void>;
 }) {
   const [data, setData] = useState<RollbackCandidatesResponse | null>(null);
@@ -4591,6 +4603,7 @@ function RollbackPanel({
     if (
       !window.confirm(
         `Roll back ${envName} to ${label}?\n\n` +
+          (clusterScope ? `Project ${project}/${appName} · ${clusterScope}\nFreight ${c.freight}\nAll services in this environment may change.\n\n` : "") +
           "The image is re-promoted through the normal pipeline steps, and CD " +
           "for this environment is paused until you resume it — new builds " +
           "won't deploy here while the rollback holds.",
@@ -4618,6 +4631,7 @@ function RollbackPanel({
     if (
       !window.confirm(
         `Redeploy ${label} to ${envName}?\n\n` +
+          (clusterScope ? `Project ${project}/${appName} · ${clusterScope}\nFreight ${c.freight}\nAll services in this environment may change.\n\n` : "") +
           "The current image is promoted again through the normal pipeline " +
           "steps, which rewrites its image tags in Git. CD stays on.",
       )

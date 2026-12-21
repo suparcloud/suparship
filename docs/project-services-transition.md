@@ -79,3 +79,39 @@ In the admin preview, open **Templates → New template** to inspect a Helm arch
 **Apply to draft** stages a section in memory for this signed-in user. Applied changes survive in-app navigation. Reloading or signing out clears drafts. Review the YAML before publishing. Versions lists chart versions available from the registry. A metadata edit does not create a chart version.
 
 New archives support a form trial and template defaults before import. Full effective chart values and separate cluster overrides require registration. For existing templates, publication checks the current template and any edited overlay against their starting values. These checks cannot prevent concurrent writes after the read. Metadata and platform values are separate requests. If only the second request fails, retry the remaining overrides from Review. Availability and deletion continue to act directly on published templates.
+
+### Shipnotes release verification on Kind
+
+The enrolled demo uses the existing project-release runner from 0168501.
+Its approval directory and migration inventory are separate from the
+transition CLI's `project delivery` records. Keep that runner deployed
+until its callback contract is migrated. The live test used operator
+approval through that runner. The workspace uses the existing app APIs.
+
+The staging Stage must track both demo-shipnotes-staging-cluster and
+demo-shipnotes-shipnotes-east. Its AnalysisRun checks the original
+cluster. Before approving production, run the read-only check below with
+the exact candidate Freight, staging branch commit and API digest.
+After promotion, repeat with the production branch commit. The check
+also calls the notes endpoint on each cluster and expects the demo's
+2/3 staging replica counts and 2 production replicas.
+
+```sh
+hack/dev/verify-shipnotes-release.sh staging "$freight" "$staging_commit" "$api_digest"
+hack/dev/verify-shipnotes-release.sh prod "$freight" "$prod_commit" "$api_digest"
+```
+
+The local exercise promoted API-only Freight
+`3da84bd6643a7ce6652ebf4e696cc3a59491ca07` and restored the baseline with
+`7d9daa6ba6911a98cb5c77d1b0ba4b5d4a7b9355`. A temporary six-pod quota
+prevented east from adding a surge pod during staging rollback.
+Kargo rejected a server-side dry run of the production Promotion until
+the staging Freight was verified. The quota was removed before the
+successful rollback. Both environments retained their own configuration.
+
+The archived runner's Promotion names can sort behind prior membership
+checks. This exercise submitted additional Argo-only checks for the same
+Freight and exact deployment commits. Configuration publication now requests
+these checks automatically for previously checked release targets. If a
+check fails after Git accepts the atomic push, inspect the server warning
+and reconcile Kargo with the deployed revision before another approval.

@@ -36,6 +36,7 @@ const (
 
 // PublisherConfig holds the configuration for the GitOps publisher.
 type PublisherConfig struct {
+	RecheckRelease func(context.Context, ReleaseConfigRevision) error
 	// ReviewGuard reconciles merged proposals and rejects stale publication.
 	ReviewGuard func(context.Context, string, bool) error
 	// RepoURL is the Git repository URL for cloning and pushing (host-accessible URL).
@@ -798,7 +799,11 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 	// to every component image) + per-env Stages whose promotion writes each
 	// component's tag into its own components/<name>/values.yaml. Direct apps have
 	// no promotion — drop any Kargo CRs a pipeline→direct switch left behind.
-	if app.Spec.IsDirect() {
+	owners, err := p.appReleaseOwners(repoDir, app)
+	if err != nil {
+		return err
+	}
+	if len(owners) > 0 || app.Spec.IsDirect() {
 		if err := p.cleanupKargoCRs(repoDir, app); err != nil {
 			return fmt.Errorf("cleanup kargo CRs for %s/%s: %w", app.ProjectName, app.Name, err)
 		}
@@ -1027,6 +1032,10 @@ func componentPublishTagKeys(c domain.ComponentSpec, env AppPublishEnv) []string
 }
 
 func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	owners, err := p.appReleaseOwners(repoDir, app)
+	if err != nil {
+		return err
+	}
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -1397,7 +1406,17 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 			// Main multi-source Application — the non-stateful components. Skip writing
 			// it when the app is all-stateful (it would carry only the $appvalues ref
 			// source, no chart sources).
-			if manifest := BuildComposedApplication(app, composedOpts); len(manifest.Spec.Sources) > 1 {
+			mainOpts := composedOpts
+			owner, enrolled := owners[env.EnvName]
+			if enrolled {
+				mainOpts.KargoStage = KargoNamespaceForProject(owner.Project) + ":" + owner.Stage
+			}
+			if manifest := BuildComposedApplication(app, mainOpts); len(manifest.Spec.Sources) > 1 {
+				if enrolled {
+					for i := range manifest.Spec.Sources {
+						manifest.Spec.Sources[i].TargetRevision = owner.Destination.Branch
+					}
+				}
 				if err := p.saveActiveApplication(repoDir, app, env, targetName+"-application.yaml", manifest); err != nil {
 					return err
 				}
@@ -4447,8 +4466,27 @@ func (p *Publisher) commitAndPush(ctx context.Context, repoDir, msg string) erro
 
 	slog.Debug("gitops: pushing to origin", "branch", p.cfg.Branch)
 	pushStart := time.Now()
-	if err := p.git(ctx, repoDir, "push", "origin", p.cfg.Branch); err != nil {
+	refs, err := p.releaseConfigRefs(ctx, repoDir)
+	if err != nil {
+		return err
+	}
+	push := []string{"push", "origin", p.cfg.Branch}
+	if len(refs) > 0 {
+		push = []string{"push", "--atomic", "origin", p.cfg.Branch}
+		for _, ref := range refs {
+			push = append(push, ref.Commit+":refs/heads/"+ref.Branch)
+		}
+	}
+	if err := p.git(ctx, repoDir, push...); err != nil {
 		return fmt.Errorf("push to gitops repo: %w", err)
+	}
+	// The push is durable. A failed health refresh must never roll back stored config.
+	if p.cfg.RecheckRelease != nil {
+		for _, ref := range refs {
+			if err := p.cfg.RecheckRelease(ctx, ref); err != nil {
+				slog.Warn("release health recheck required", "stage", ref.Stage, "revision", ref.Commit, "error", err)
+			}
+		}
 	}
 	// Breakdown so a slow publish can be pinned to add/status (working-tree
 	// scan size) vs push (network) rather than lumped into write_commit_push.

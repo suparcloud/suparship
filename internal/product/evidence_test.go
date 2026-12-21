@@ -96,16 +96,23 @@ func TestDeliveryEvidence(t *testing.T) {
 		}
 		create(evidenceFreightGVR, "Freight", name, map[string]any{"origin": map[string]any{"kind": "Warehouse", "name": "release"}, "commits": []any{map[string]any{"repoURL": req.Repository, "id": commit}}, "status": map[string]any{"verifiedIn": v}})
 	}
-	promotion := func(name, f string, tgt DeliveryTarget, applied string) {
+	promotion := func(name, f string, tgt DeliveryTarget, applied string, additional ...DeliveryTarget) {
+		var apps []any
+		for _, app := range append([]DeliveryTarget{tgt}, additional...) {
+			apps = append(apps, map[string]any{"name": app.Application, "namespace": app.ApplicationNamespace, "desiredRevisions": []any{applied, applied}})
+		}
 		t.Helper()
-		create(evidencePromotionGVR, "Promotion", name, map[string]any{"spec": map[string]any{"stage": tgt.Stage, "freight": f}, "status": map[string]any{"phase": "Succeeded", "finishedAt": verifiedAt.Add(-time.Second).Format(time.RFC3339), "healthChecks": []any{map[string]any{"uses": "argocd-update", "config": map[string]any{"apps": []any{map[string]any{"name": tgt.Application, "namespace": tgt.ApplicationNamespace, "desiredRevisions": []any{applied, applied}}}}}}}})
+		create(evidencePromotionGVR, "Promotion", name, map[string]any{"spec": map[string]any{"stage": tgt.Stage, "freight": f}, "status": map[string]any{"phase": "Succeeded", "finishedAt": verifiedAt.Add(-time.Second).Format(time.RFC3339), "healthChecks": []any{map[string]any{"uses": "argocd-update", "config": map[string]any{"apps": apps}}}}})
 	}
 	prodStage := func(tgt DeliveryTarget) {
 		create(evidenceStageGVR, "Stage", tgt.Stage, map[string]any{"spec": map[string]any{"requestedFreight": []any{map[string]any{"origin": map[string]any{"kind": "Warehouse", "name": "release"}, "sources": map[string]any{"stages": []any{tgt.ServiceID + "-staging"}}}}}})
 	}
 	prodStage(req.Targets[0])
 	freight("candidate", sha("c"), "api-staging")
-	promotion("api-promotion", "candidate", req.UpstreamTargets[0], sha("d"))
+	east := req.UpstreamTargets[0]
+	east.Cluster = "east"
+	east.Application = "api-east"
+	promotion("api-promotion", "candidate", req.UpstreamTargets[0], sha("d"), east)
 	evidence := VerificationEvidence{ProjectID: req.ProjectID, Generation: req.Generation, ServiceReleaseID: a2.ID, SnapshotID: candidate.ID, Target: req.UpstreamTargets[0], KargoNamespace: req.KargoNamespace, Repository: req.Repository, Freight: "candidate", Promotion: "api-promotion", ManifestCommit: sha("c"), AppliedCommit: sha("d"), VerifiedAt: verifiedAt}
 	e, err := StoreVerificationEvidence(ctx, client, store, evidence, a2, candidate, now)
 	if err != nil {
@@ -125,6 +132,42 @@ func TestDeliveryEvidence(t *testing.T) {
 	if err = check(req, releases, []string{e.ID}, approval.ID, now); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("cluster coverage and rollback", func(t *testing.T) {
+		multi := req
+		multi.UpstreamTargets = []DeliveryTarget{e.Target, east}
+		a, err := StoreDeliveryApproval(ctx, store, multi, now.Add(time.Hour), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check(multi, releases, []string{e.ID}, a.ID, now) == nil {
+			t.Fatal("missing east accepted")
+		}
+		retry := evidence
+		retry.Target = east
+		verified, err := StoreVerificationEvidence(ctx, client, store, retry, a2, candidate, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = check(multi, releases, []string{verified.ID, e.ID}, a.ID, now); err != nil {
+			t.Fatal("complete promotion rejected", err)
+		}
+		promotion("east-retry", "candidate", east, e.AppliedCommit)
+		retry.Promotion = "east-retry"
+		r, err := StoreVerificationEvidence(ctx, client, store, retry, a2, candidate, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check(multi, releases, []string{e.ID, r.ID}, a.ID, now) == nil {
+			t.Fatal("partial successes from different rollouts accepted")
+		}
+		p, err := PlanRollback(multi, plan.Result)
+		if err != nil || p.Result.ID != base.ID || len(p.Changed) != 1 || p.Changed[0] != "api" {
+			t.Fatal("rollback failed", p, err)
+		}
+		if _, err = PlanRollback(multi, candidate); err == nil {
+			t.Fatal("intervening deployment ignored")
+		}
+	})
 	// Approval binds the exact immutable plan and target inputs, including tree.
 	for name, change := range map[string]func(*DeliveryRequest){
 		"generation": func(r *DeliveryRequest) { r.Generation = "next" }, "operation": func(r *DeliveryRequest) { r.OperationID = "other" }, "base commit": func(r *DeliveryRequest) { r.BaseCommit = sha("e") }, "tree": func(r *DeliveryRequest) { r.ResultTree = sha("e") }, "target digest": func(r *DeliveryRequest) { r.Targets[0].Digest = digest("f") }, "cluster": func(r *DeliveryRequest) { r.UpstreamTargets[0].Cluster = "foreign" }, "selection": func(r *DeliveryRequest) { r.Selected = []string{"web"} }, "plan": func(r *DeliveryRequest) { r.Plan.Changed = []string{"web"} }, "source stage": func(r *DeliveryRequest) { r.UpstreamTargets[0].Stage = "foreign" },

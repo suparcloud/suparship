@@ -1,3 +1,4 @@
+import { ReleaseTargets } from "./ReleaseTargets";
 import { AppDetail } from "../pages/AppDetail";
 import type { AppDetail as Details } from "../types";
 
@@ -18,6 +19,7 @@ export function WorkspaceRelease(props: ReleaseContext) {
       <p className="text-xs text-slate-600">
         These actions apply to the project and can affect all its services.
       </p>
+      <ReleaseTargets env={props.app.environments.find(e => e.envName === props.environment)} />
       <AppDetail
         key={JSON.stringify([
           props.app.project,

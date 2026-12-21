@@ -1,3 +1,4 @@
+import { releaseScope } from "../components/ReleaseTargets";
 import { NewProjectModal } from "./Dashboard";
 import { WorkspaceRelease } from "../components/WorkspaceRelease";
 import { WorkspaceAddService } from "../components/WorkspaceAddService";
@@ -803,6 +804,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
             current && (
               <Suspense fallback="Loading deployment history…">
                 <History
+                  clusterScope={releaseScope(current)}
                   key={current.envName}
                   project={p.sourceProject!}
                   appName={p.sourceApp!}

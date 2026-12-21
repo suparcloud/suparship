@@ -215,6 +215,7 @@ test("service workspace isolates cluster runtime and opens management in place",
   await page.keyboard.press("Escape");
   await main.getByRole("button",{name:"Manage deployment"}).click();
   await expect(main.getByRole("button",{name:"Deployments",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(main.getByText(/2 of 2 clusters need review/)).toContainText("west (unknown)");
   expect(new URL(page.url()).pathname).toBe(path);
   expect(writes).toEqual([]);
 });
@@ -262,6 +263,8 @@ test("workspace promotion only submits verified freight and the target",async ({
   const promote=page.getByRole("button",{name:"Promote to production",exact:true});
   await promote.first().click();
   await expect(promote).toHaveCount(2);
+  await expect(promote.last()).toBeDisabled();
+  await page.getByRole("combobox",{name:/Verified release/}).selectOption("tested-build");
   await promote.last().click();
   await expect.poll(()=>payloads).toEqual([{targetEnvironment:"production",freight:"tested-build"}]);
 });
@@ -281,4 +284,36 @@ test("workspace template handoff opens an unpublished draft inside the project",
   await expect(page.locator('input[value="queue"]').first()).toBeVisible();
   expect(new URL(page.url()).pathname).toBe(path);
   expect(writes).toEqual([]);
+});
+
+test("workspace rollback confirms cluster scope and submits only the selected freight", async ({page}) => {
+  await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview", "on"));
+  const clusters = ["east", "west"].map(clusterRef => ({clusterRef, ...environment.status}));
+  await page.route("**/projects/demo/apps/shipnotes", route => route.fulfill({json:{app:{
+    ...app, environments:[{...environment, status:{...environment.status, clusters}}],
+  }}}));
+  await page.route("**/staging/history", route => route.fulfill({json:{history:[]}}));
+  await page.route("**/staging/rollback-candidates", route => route.fulfill({json:{
+    available:true, candidates:[{freight:"previous-build", images:[{tag:"v1"}]}],
+  }}));
+  const requests = [];
+  await page.route("**/staging/rollback", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({json:{message:"queued", promotion:"rollback-1"}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=deployments");
+  const button = page.getByRole("button",{name:"Roll back",exact:true});
+  let message;
+  page.once("dialog", dialog => {
+    message = dialog.message();
+    return dialog.dismiss();
+  });
+  await button.click();
+  expect(message).toContain("demo/shipnotes · east, west");
+  expect(message).toContain("Freight previous-build");
+  expect(requests).toEqual([]);
+  page.once("dialog", dialog => dialog.accept());
+  await button.click();
+  await expect.poll(() => requests).toEqual([{freight:"previous-build"}]);
 });

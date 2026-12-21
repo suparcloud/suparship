@@ -1,3 +1,4 @@
+import { releaseScope } from "../components/ReleaseTargets";
 import { ClusterValues } from "../components/ClusterValues";
 import { ComponentDraftWorkspace } from "../components/ComponentDraftWorkspace";
 import { ComponentDrawer } from "../components/ComponentDrawer";
@@ -465,6 +466,7 @@ export function ServiceWorkspace({
                     onChanged={reload}
                   />
                   <DeploymentsTab
+                    clusterScope={releaseScope(env)}
                     key={name + revision}
                     project={project.sourceProject!}
                     appName={project.sourceApp!}

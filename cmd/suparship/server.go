@@ -505,6 +505,15 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			username, password, _ := gitopsConfigStore.GetCredentials(cmd.Context(), repoCfg)
 			pubCfg := repoCfg.ToPublisherConfig()
 			pubCfg.ReviewGuard = reviewGuard
+			if dynClient != nil {
+				repo := pubCfg.ArgoCDRepoURL
+				if repo == "" {
+					repo = pubCfg.RepoURL
+				}
+				pubCfg.RecheckRelease = func(ctx context.Context, rev gitops.ReleaseConfigRevision) error {
+					return recheckRelease(ctx, dynClient, repo, rev)
+				}
+			}
 			if reviews != nil {
 				if err := reviews.ValidateRepository(repoCfg.RepoURL, pubCfg.Branch); err != nil {
 					return err

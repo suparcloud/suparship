@@ -63,6 +63,7 @@ func init() {
 	inventory.MarkFlagsMutuallyExclusive("inventory", "stage-namespace")
 	projects.AddCommand(inventory)
 	registerProductCatalogCommands(projects, services)
+	registerDeliveryCommands(projects)
 	var selected []string
 	var base string
 	plan := &cobra.Command{Use: "plan CANDIDATE.json", Short: "Preview release composition without deploying", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
