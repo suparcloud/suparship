@@ -83,6 +83,13 @@ details.dx{margin-top:14px}
 #modal:has(#rawValues){width:min(800px,96vw)}
 #modal:has(#rawValues) pre{max-height:24vh;overflow:auto}
 #modal [role=alert]{color:#ae3526;overflow-wrap:anywhere}
+.serviceMenu{position:relative}
+.serviceMenu summary{cursor:pointer;list-style:none;font-weight:600;background:white;border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+.serviceMenu summary::after{content:' ▾'}
+.serviceMenu .panel{position:absolute;z-index:5;top:calc(100% + 6px);right:0;width:195px;padding:6px;box-shadow:0 10px 28px #17223920}
+.serviceMenu.alignStart .panel{left:0;right:auto}
+.serviceMenu .panel>*{display:block;width:100%;text-align:left;padding:10px 12px;font-size:14px}
+.serviceMenu .panel>*:hover{background:#edf3ff}
 </style>
 <aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><dialog id="configDrawer" aria-labelledby="drawerTitle"></dialog><div role="status" class="toast" id="toast"></div>
 <script>/* yaml — Copyright Eemeli Aro <eemeli@gmail.com>
@@ -222,7 +229,13 @@ let historyRows=[[0,1,0,'2.1.0','12 min ago'],[1,0,1,'3.2.1','48 min ago'],[0,0,
 let pi=-1,si=-1,tab='Overview',env=0,p,s,timer,seq=42,draft={},projectFilters=''
 const envName=e=>e?'Production':'Staging', ver=(a,e)=>a.versions[e]?(a.resolved?'Release ':a.k===3?'PostgreSQL ':'v')+a.versions[e]:'Not deployed'
 function go(a=-1,b=-1,c='Overview'){closeModal();$('rail').classList.remove('show');let hash=[a,b,c,env].join('/');if(location.hash.slice(1)===hash)render();else location.hash=hash}
-function navigate(){if(drawer.open)drawer.close();let [a,b,c,e]=decodeURIComponent(location.hash.slice(1)).split('/');pi=projects[a]?+a:-1;p=projects[pi];si=p?.services[b]?+b:-1;s=p?.services[si];tab=c||'Overview';env=e==='1'?1:0;closeModal();render();scrollTo(0,0)}
+function navigate(){if(drawer.open)drawer.close();let [a,b,c,e]=decodeURIComponent(location.hash.slice(1)).split('/');pi=projects[a]?+a:-1;p=projects[pi];si=p?.services[b]?+b:-1;s=p?.services[si];tab=c||'Overview';env=e==='1'?1:0;closeModal();render();scrollTo(0,0)
+ if(s&&['Infrastructure','Compare'].includes(c)){
+ history.replaceState(null,'',`#${pi}/${si}/Overview/${env}`)
+ if(c==='Infrastructure'&&s.versions[env])showInfrastructure()
+ if(c==='Compare'){editServiceValues(s.versions[env]?env:0);if(drawer.open)compareEnv()}
+ }
+}
 onhashchange=navigate
 function msg(t){clearTimeout(timer);$('toast').textContent=t;timer=setTimeout(()=>$('toast').textContent='',3700)}
 function closeModal(){$('modal').close()}
@@ -253,7 +266,7 @@ function filterProjects(q){let n=0;[...$('projects').children].forEach((a,i)=>{a
 const envSelect=()=>`<select aria-label="Environment" onchange="env=+this.value;go(pi,si,tab)"><option value="0">Staging</option><option value="1" ${env?'selected':''}>Production</option></select>`
 function workspace(){
  if(!s&&tab==='Templates')return templates()
-let db=s?.k===3, tabs=s?['Overview','Infrastructure','Settings','Compare','Deployments','Logs','Metrics','Variables',...(db?['Storage']:s.k===2?[]:['Networking'])]:['Overview','Deployments','Releases','Previews','Variables','Access','Settings']
+let db=s?.k===3, tabs=s?['Overview','Deployments','Variables','Logs','Metrics',...(db?['Storage']:s.k===2?[]:['Networking']),'Settings']:['Overview','Deployments','Releases','Previews','Variables','Access','Settings']
 if(!tabs.includes(tab))tab='Overview'
 let direct=s?.chart[0].mode==='Direct';let ready=!s||s.versions[env]
 let header=`<div class="head"><div class="row">${icon(s?s.k:p.m,'big')}<div><h1>${s?.name||p.name}</h1><p>${s?s.chart[env].name+' '+s.chart[env].version+' · '+ver(s,env):p.desc}</p></div></div><div class="group">${envSelect()}${!s?btn('Add service','newService()','','Plus'):''}${direct?(db&&ready?btn('Connect','connect()'):'')+btn('Deploy values','directDeploy()','primary'):db?(!s.versions[1]?btn('Promote','review()','primary'):'')+(ready?btn('Connect','connect()','primary','Cable'):''):(!env&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn(s?'Deploy':'Deploy project','deploy()','','Rocket'):'')+(p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn('Promote','review()','primary','ArrowUpRight'):'')}</div></div><div class="tabs">${tabs.map(t=>btn(t==='Variables'?'Variables &amp; secrets':t,`go(pi,si,'${t}')`,'tab '+(tab===t?'active':''))).join('')}</div>`
@@ -262,7 +275,7 @@ if(p.approvals.length)header+=`<div class="notice row">${I('Clock')}${p.approval
 if(tab==='Settings')return header+(s?serviceOptions():projectOptions())
 if(tab==='Variables')return header+workloadPanel()
 if(tab==='Deployments'&&s&&!ready)return header+deployments(historyRows.filter(a=>a[0]===pi&&a[1]===si&&a[2]===env))
-if(tab==='Compare'&&s)return header+compareEnv()
+
 if(!ready&&direct)return header+'<div class="panel pad">No deployment here yet. Deploy values to start this environment.</div>'
 if(!ready)return header+'<div class="panel pad"><h2>Awaiting first promotion</h2><p>This service is available in staging. Production requires a reviewed release.</p><br>'+btn('View staging',"env=0;go(pi,si)")+'</div>'
 let rows=historyRows.filter(a=>a[0]===pi&&(si<0||si===a[1])&&a[2]===env)
@@ -277,9 +290,9 @@ if(tab==='Storage')return header+title('Persistent volume',btn('Create backup','
 if(tab==='Networking'&&s.delivery?.exposure==='Disabled')return header+'<p>Exposure disabled in workload settings.</p>'
 if(tab==='Networking'&&s.delivery?.exposure==='Internal')return header+title('Endpoints')+table(['Type','Address','Port'],[['Internal',domain(),8080]])
 if(tab==='Networking')return header+title('Endpoints')+table(['Type','Address','Port'],[['Public',domain(),orgDemo.secure?443:80],['Internal',s.name+'.internal',8080]])
-if(tab==='Infrastructure')return header+infra()
 
-if(s)return header+title('Service overview',`<div class="group">${valuesButton()}${domain().startsWith('http')?`<a class="link" href="${domain()}" target="_blank" rel="noopener noreferrer">Open app ↗</a>`:''}${s.delivery?.previews===false?'':btn('Preview','preview()')}${btn('Sync to Git',"record(p,[si],env);render();msg('GitOps synced')")}${btn('Argo CD',"go(pi,si,'Infrastructure')")}</div>`)+`<div class="panel pad"><div class="between"><h2>Current deployment</h2>${ok()}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${title('Environments')}${table(['Environment','Version','Health','Replicas',''],[0,1].map(e=>[envName(e),ver(s,e),s.versions[e]?ok():'Pending',s.versions[e]?s.rep[e]+'/'+s.rep[e]:'—',btn('View logs',`env=${e};go(pi,si,'Logs')`,'flat link')]))}${title('Recent deployments')}${activity(rows)}`
+
+if(s)return header+title('Service overview',serviceActions())+`<div class="panel pad"><div class="between"><div><h2>Current deployment</h2><div class="group">${ok('Healthy')}${ok('Synced')}<small>${esc(serviceTargets(s,stage(env)).join(', '))}</small></div></div>${btn('View infrastructure','showInfrastructure()')}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${title('Environments')}${table(['Environment','Version','Health','Replicas',''],[0,1].map(e=>[envName(e),ver(s,e),s.versions[e]?ok():'Pending',s.versions[e]?s.rep[e]+'/'+s.rep[e]:'—',btn('View logs',`env=${e};go(pi,si,'Logs')`,'flat link')]))}${title('Recent deployments')}${activity(rows)}`
 return header+title('Services · '+p.services.length,btn('Compare releases',"go(pi,-1,'Releases')",'flat link','GitCompare'))+`<div class="grid">${p.services.map((y,i)=>`<button class="card" onclick="go(pi,${i})"><div class="between"><div class="row">${icon(y.k)}<div><h3>${y.name}</h3><small>${y.chart[env].name+' · '+y.chart[env].version}</small></div></div>${y.versions[env]?ok():'Pending'}</div><div class="divider"></div><div class="between"><div><b>${ver(y,env)}</b><small>${y.versions[env]?y.rep[env]+' replicas · '+y.cpu+'% CPU':'Awaiting approval'}</small></div>${y.versions[env]?spark(y.k):''}</div></button>`).join('')||'<div class="panel pad">Add your first service to deploy to staging.</div>'}</div>`+title('Recent deployments')+activity(rows.slice(0,4))
 }
 function domain(){
@@ -529,27 +542,66 @@ function yaml(y,e){if(y.resolved&&y.chart[e].generic)return esc(YAML.stringify(y
 function launch(){
  const {a,y}=draft,x=projects[a],b=x.services.push(y)-1
  historyRows.unshift([a,b,0,y.versions[0],'Just now'])
- record(x,[b],0);env=0;go(a,b,'Infrastructure')
+ record(x,[b],0);env=0;go(a,b,'Overview')
 }
-function infra(){
- const t=s.chart[env],app=appFor(p,s,env),kind=s.k===3&&!t.generic?'StatefulSet':'Deployment'
- return `<div class="grid">
- <div class="panel pad"><div class="between"><h2>Helm</h2>${icon(7,'sm')}</div><p>${t.name} · ${t.version}</p><small>${esc(t.owner)} · ${revision(t)}</small></div>
- <div class="panel pad"><div class="between"><h2>Argo CD</h2>${ok('Synced')}</div><p><a href="${esc((gitSettings.ui||gitDefaults.ui).replace(/\/$/,'')+'/applications/'+encodeURIComponent(app))}" target="_blank" rel="noopener noreferrer">${app} ↗</a></p><small>Application · Healthy</small></div>
- ${t.mode==='Direct'?'<div class="panel pad"><h2>Direct delivery</h2><p>Independent environment values</p></div>':`<div class="panel pad"><div class="between"><h2>Kargo</h2>${ok('Verified')}</div><p>Stage · ${app}</p><small>Freight · ${s.freight[env]}</small>${t.generic?'<p>'+esc(t.strategy+' · '+t.repo+' · '+t.tagKey+' · '+t.pattern)+'</p>':t.web?'<p>'+ (t.auto?t.strategy+' · Watching '+esc(t.repo)+' · image.tag · '+esc(t.pattern):'Manual image updates')+'</p>':''}</div>`}</div>
- ${targetHistory()}${title('GitOps source',btn('Commit history',"go(-1,-1,'GitOps')",'','GitCompare'))}
- <div class="panel pad"><b>${esc(ops.Repo[0].slice(0,2).join(" · "))} · ${s.revision[env]}</b><p>${pathFor(p,s,env)}</p><p>Chart · ${t.ref}</p></div>
- <div class="grid"><div>${title('Effective Helm values',valuesButton())}<pre>${yaml(s,env)}</pre></div>
- ${t.generic&&!t.example?'<div>'+title('Chart resources')+'<p>Local previews resolve values only. Render this chart with Helm to inspect its resources.</p></div></div>':`<div>${title('Sample manifest · excerpt')}<pre>apiVersion: apps/v1
+function argoLink(){
+ const app=appFor(p,s,env)
+ const url=(gitSettings.ui||gitDefaults.ui).replace(/\/$/,'')+'/applications/'+encodeURIComponent(app)
+ return `<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open Argo CD ↗</a>`
+}
+function serviceActions(){
+ return `<div class="group">${valuesButton()}
+ ${domain().startsWith('http')?`<a class="link" href="${domain()}" target="_blank" rel="noopener noreferrer">Open app ↗</a>`:''}
+ <details class="serviceMenu" ontoggle="if(this.open)this.classList.toggle('alignStart',this.getBoundingClientRect().right<210)"><summary>More actions</summary><div class="panel">
+ ${s.delivery?.previews===false?'':btn('Preview','preview()','flat')}
+ ${argoLink()}
+ ${btn('GitOps history',"go(-1,-1,'GitOps')",'flat')}
+ ${btn('Sync to Git',"record(p,[si],env);render();msg('GitOps synced')",'flat')}
+ </div></details></div>`
+}
+document.addEventListener('keydown',event=>{
+ const menu=document.querySelector('.serviceMenu[open]')
+ if(menu&&event.key==='Escape'){menu.open=false;menu.querySelector('summary').focus()}
+})
+document.addEventListener('click',event=>{
+ const menu=document.querySelector('.serviceMenu[open]')
+ if(menu&&!menu.querySelector('summary').contains(event.target))menu.open=false
+})
+function deliveryInfo(){
+ const t=s.chart[env]
+ if(t.mode==='Direct')return '<p>Direct delivery · Independent environment values</p>'
+ const rule=t.generic?[t.strategy,t.repo,t.tagKey,t.pattern].filter(Boolean).join(' · '):t.auto?'Watching '+t.repo+' · '+t.pattern:'Manual image updates'
+ return `<details class="panel pad title"><summary>Kargo · Promotion details · ${esc(s.freight[env])}</summary>
+ <p>${ok('Verified')} Stage · ${esc(appFor(p,s,env))}</p><p>${esc(rule)}</p></details>`
+}
+function showInfrastructure(){
+ const t=s.chart[env],kind=s.k===3&&!t.generic?'StatefulSet':'Deployment'
+ const c=serviceTargets(s,stage(env),p)[0]||activeFor(stage(env))
+ drawer.className='valueDrawer'
+ drawer.innerHTML=`<div class="between"><div><small>${esc(s.name)} · ${envName(env)}</small><h2 id="drawerTitle">Infrastructure</h2></div>
+ <div class="group">${btn('Expand',"this.textContent=drawer.classList.toggle('wide')?'Collapse':'Expand'")}${btn('Close','drawer.close()')}</div></div>
+ <div class="panel pad title"><h3>Helm · ${esc(t.name)} ${esc(t.version)} · ${revision(t)}</h3>
+ <small>${esc(t.owner)} · ${esc(t.ref)}</small>
+ <div class="divider"></div><h3>GitOps source</h3>
+ <p>${esc(ops.Repo[0].slice(0,2).join(' · '))} · ${esc(s.revision[env])}</p><code>${esc(pathFor(p,s,env))}</code>
+ <div class="divider"></div><div class="between"><b>${esc(appFor(p,s,env))}</b>${argoLink()}</div></div>
+ ${t.generic&&!t.example?'<p>Render this chart with Helm to inspect its resources.</p>':`
+ ${title('Resources and events')}
+ ${table(['Resource','Status','Latest event'],[[kind+'/'+s.name,ok('Ready'),'Rollout complete'],['Pod/'+s.name+'-0',ok('Running'),'Readiness check passed']])}
+ ${title('Sample manifest · '+esc(c))}
+ <pre>apiVersion: apps/v1
 kind: ${kind}
 metadata:
   name: ${s.name}
-  namespace: ${esc(workloadNamespace(slug(p),s.name,stage(env),activeFor(stage(env))))}
+  namespace: ${esc(workloadNamespace(slug(p),s.name,stage(env),c))}
 spec:
-  replicas: ${s.rep[env]}</pre></div></div>
- ${title('Resources and events')}
- ${table(['Resource','Status','Latest event'],[[kind+'/'+s.name,ok('Ready'),'Rollout complete'],['Pod/'+s.name+'-0',ok('Running'),'Readiness check passed']])}`}`
+  replicas: ${s.rep[env]}</pre>`}
+ ${targetHistory()}
+ <footer>${btn('Edit configuration','editServiceValues()','primary')}</footer>`
+ drawer.showModal()
+ drawer.scrollTop=0
 }
+
 function platform(){
  return `<h1>Delivery policies</h1><p>${esc(ops.General[0][0])} · Defaults for published templates</p>
  ${title('Environment pipeline')}
@@ -617,13 +669,21 @@ function applyDirect(){
  s.rep[env]=+$('count').value;s.versions[env]??=s.versions[0]
  record(p,[si],env);commits[0].direct=true
  historyRows.unshift([pi,si,env,s.versions[env],'Just now'])
- go(pi,si,'Infrastructure')
+ go(pi,si,'Overview')
 }
 function compareEnv(){
- return title('Compare environments',btn('Copy settings','carry()','primary'))+table(['Setting','Staging','Production'],[['Version',ver(s,0),ver(s,1)],['Replicas',s.rep[0],s.versions[1]?s.rep[1]:'—'],...compareConfig()])+`<div class="grid">${[0,1].map(e=>`<div>${title(envName(e))}<pre>${s.versions[e]?yaml(s,e):'Undeployed'}</pre></div>`).join('')}</div>`
+ drawer.innerHTML=drawerHeading()+`<div class="between">${title('Compare environments')}
+ ${btn('Back to editor','drawValues()','flat link')}</div>
+ <p>Saved values and variables for ${esc(s.name)}. Unsaved drafts stay in the editor.</p>
+ ${table(['Setting','Staging','Production'],[['Version',ver(s,0),ver(s,1)],['Replicas',s.rep[0],s.versions[1]?s.rep[1]:'—'],...compareConfig()])}
+ <div class="editorGrid">${[0,1].map(e=>`<section>${title(envName(e))}<pre>${s.versions[e]?yaml(s,e):'Undeployed'}</pre></section>`).join('')}</div>
+ <footer>${s.versions.every(Boolean)?btn('Copy settings','carry(editor.e)','primary'):'Deploy both environments to copy settings.'}</footer>`
+ drawer.scrollTop=0
 }
-
-
+function compareStep(name,body,back,label,action){
+ drawer.innerHTML=drawerHeading()+title(name)+body+`<footer class="between">${btn('Back',back)}${label?btn(label,action,'primary'):''}</footer>`
+ drawer.scrollTop=0
+}
 
 const cloneData=structuredClone
 const chartTabs=['Chart','Overrides','Form','Delivery','Preview','Overview','Versions']
@@ -825,7 +885,7 @@ function commitChart(){
  y.inputs??=[{},{}];y.resolved??=[{},{}];y.refs??=[]
  setChart(y,e,inputs,v)
  y.versions[e]='1.0.'+(++seq)
- record(projects[a],[b],e);if(!e)autoRequest(projects[a],[b]);historyRows.unshift([a,b,e,y.versions[e],'Just now']);go(a,b,'Infrastructure')
+ record(projects[a],[b],e);if(!e)autoRequest(projects[a],[b]);historyRows.unshift([a,b,e,y.versions[e],'Just now']);go(a,b,'Overview')
  commits[0].direct=y.chart[e].mode==='Direct'
 }
 for(const n of ['web','worker','postgres'])catalog.push(sample(n))
@@ -2477,7 +2537,8 @@ function newToken(){
  modal('Create demo token',field('Token name','[a-zA-Z0-9_\\-]+','ci')+orgSelect('tokenRole','Role',['viewer','developer','project_admin'],'developer')+'<label>Optional expiry<input id="expires" type="date"></label>','Create',`(p.tokens??=[]).push({name:infraValue('entry'),role:infraValue('tokenRole'),expiry:infraValue('expires')});render();modal('Copy once','<p>Simulated token</p><code>demo_'+crypto.randomUUID()+'</code>')`)
 }
 
-function carry(source=env){
+function carry(source=env,back=false){
+ const selected=back?draft.selected:[]
  const target=1-source,rows=[]
  const values=e=>s.chart[e].generic?s.inputs[e]:{replicas:s.rep[e],log:s.log[e],[s.chart[e].key]:s.values[e],rawDelta:s.extraValues?.[e]||{}}
  const from=values(source),to=values(target)
@@ -2492,9 +2553,9 @@ function carry(source=env){
  for(const [key,v] of vars(source))if(!secrets.has(key))rows.push({kind:'Variable',key,v,old:dest.get(key)})
  const changes=rows.filter(r=>JSON.stringify(r.v)!==JSON.stringify(r.old))
  draft={changes,target}
- modal('Compare saved configuration',`<div class="between">${orgSelect('source','Source',['Staging','Production'],envName(source),'carry(this.selectedIndex)')} → <b>${envName(target)}</b></div>
+ compareStep('Compare saved configuration',`<div class="between">${orgSelect('source','Source',['Staging','Production'],envName(source),'carry(this.selectedIndex)')} → <b>${envName(target)}</b></div>
  <p>Copy selected overrides and variables to this service. Secrets and image releases stay in place.</p>
- ${changes.length?table(['Setting','Current','Proposed'],changes.map(({key,v,old,kind},i)=>[toggle('copy'+i,kind+' · '+esc(key),false),esc(JSON.stringify(old)??'Inherit'),esc(JSON.stringify(v))])):'No differences to copy.'}<p id="copyError" role="alert"></p>`,changes.length?'Review selected changes':'','reviewCarry()')
+ ${changes.length?table(['Setting','Current','Proposed'],changes.map(({key,v,old,kind},i)=>[toggle('copy'+i,kind+' · '+esc(key),selected.some(r=>r.kind===kind&&r.key===key)),esc(JSON.stringify(old)??'Inherit'),esc(JSON.stringify(v))])):'No differences to copy.'}<p id="copyError" role="alert"></p>`,'compareEnv()',changes.length?'Review selected changes':'','reviewCarry()')
 }
 function reviewCarry(){
  const {changes,target}=draft,selected=changes.filter((_,i)=>checked('copy'+i))
@@ -2503,7 +2564,7 @@ function reviewCarry(){
  if(!s.versions[target])return $('copyError').textContent='Deploy the target environment first.'
  const pending=target&&s.chart[0].mode!=='Direct'
  draft.selected=selected
- modal('Review changes · '+envName(target),table(['Setting','Proposed'],selected.map(r=>[esc(r.key),esc(JSON.stringify(r.v))])),pending?'Request approval':'Apply changes',pending?'request(pi,[si]);p.approvals.at(-1).copy=draft.selected':'applyCopy(pi,si,draft.target,draft.selected)')
+ compareStep('Review changes · '+envName(target),table(['Setting','Proposed'],selected.map(r=>[esc(r.key),esc(JSON.stringify(r.v))])),'carry(1-draft.target,true)',pending?'Request approval':'Apply changes',pending?'request(pi,[si]);p.approvals.at(-1).copy=draft.selected':'applyCopy(pi,si,draft.target,draft.selected)')
 }
 function applyCopy(a,b,e,items){
  const x=projects[a],y=x.services[b],next=cloneData(y)
@@ -2522,7 +2583,7 @@ function applyCopy(a,b,e,items){
  try{
  if(next.resolved&&next.chart[e].generic)setChart(next,e,next.inputs[e],resolveChart(next.chart[e],next.inputs[e],x,e,defaults,undefined,next.name,next))
  }catch(err){return msg(err.message)}
- Object.assign(y,next);record(x,[b],e);env=e;go(a,b,'Compare');msg('Selected changes applied');return true
+ Object.assign(y,next);record(x,[b],e);drawer.close();env=e;go(a,b,'Overview');msg('Selected changes applied');return true
 }
 function deployments(rows){
  if(!s)return activity(rows)
@@ -2530,6 +2591,7 @@ function deployments(rows){
  const validation=d.validation&&d.validation!=='Off'&&d.include!==false
  return `<div class="grid">${[0,1].map(e=>`<button class="card" onclick="env=${e};go(pi,si,'Deployments')"><h3>${envName(e)}</h3>${ver(s,e)}<small>${serviceTargets(s,stage(e)).join(', ')} · ${esc(d.gates?.[stage(e)]||'Rollout health')}</small></button>`).join('')}
  ${validation?`<div class="panel pad"><h3>Release validation</h3>${d.validation} · ${ok('Verified')}<small>${esc(d.gates?.['release-validation']||'Rollout health')}</small></div>`:''}</div>
+ ${s.versions[env]?deliveryInfo():''}
  ${title('Previous images · '+envName(env))}
  ${table(['Release','Last deployed',''],images.map(v=>[esc(v)+(v===s.versions[env]?' · current':''),rows.find(r=>r[3]===v)?.[4]||'Earlier',v===s.versions[env]?btn('Redeploy','redeploy()'):btn('Roll back',`rollback(pi,si,env,'${v}')`)]))}
  ${title('Deployment history')}${activity(rows)}`
@@ -2644,7 +2706,7 @@ function drawValues(){
  </div>
  <p>${cluster?'Overrides '+envName(e)+' values on '+esc(c)+' only.':'Applies to all '+envName(e)+' targets. Cluster overrides take precedence.'} Drafts stay in this tab.</p>
  <div class="tabs">${t.fields.length?btn('Developer form',"switchValues('form')",'tab '+(form?'active':'')):''}
- ${btn('values.yaml',"switchValues('yaml')",'tab '+(!form?'active':''))}</div>
+ ${btn('values.yaml',"switchValues('yaml')",'tab '+(!form?'active':''))}${creation?'':btn('Compare environments','compareEnv()','tab','GitCompare')}</div>
  ${t.fields.length?'':'<p>This template uses YAML configuration.</p>'}
  <div class="editorGrid"><section>
  ${form?`<div id="valueFields" oninput="updateValues(true)">${chartFields(t,fields)}</div>`:`<div class="between"><b>values.yaml</b>${choices('valueToken',['Insert variable',...tokens],'Insert variable',"if(this.selectedIndex){let a=$('rawValues');a.setRangeText('(('+this.value+'))',a.selectionStart,a.selectionEnd,'end');a.focus();updateValues(true);this.selectedIndex=0}")}</div>
@@ -2818,7 +2880,7 @@ function applyServiceValues(a,b,e,inputs,cluster){
  if(e&&!cluster&&y.productionValues)y.productionValues=editorDelta(t,inputs)
  if(!cluster&&!e&&t.mode!=='Direct'&&y.k!==3)ship([b],0)
  else record(x,[b],e)
- env=e;go(a,b,'Infrastructure');msg('Service overrides saved')
+ env=e;go(a,b,'Overview');msg('Service overrides saved')
  return true
  }catch(err){msg(err.message);return false}
 }
