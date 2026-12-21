@@ -261,7 +261,7 @@ if(tab==='Networking'&&s.delivery?.exposure==='Internal')return header+title('En
 if(tab==='Networking')return header+title('Endpoints')+table(['Type','Address','Port'],[['Public',domain(),orgDemo.secure?443:80],['Internal',s.name+'.internal',8080]])
 if(tab==='Infrastructure')return header+infra()
 
-if(s)return header+title('Service overview',`<div class="group">${domain().startsWith('http')?`<a class="link" href="${domain()}" target="_blank" rel="noopener noreferrer">Open app ↗</a>`:''}${s.delivery?.previews===false?'':btn('Preview','preview()')}${btn('Sync to Git',"record(p,[si],env);render();msg('GitOps synced')")}${btn('Argo CD',"go(pi,si,'Infrastructure')")}</div>`)+`<div class="panel pad"><div class="between"><h2>Current deployment</h2>${ok()}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${title('Environments')}${table(['Environment','Version','Health','Replicas',''],[0,1].map(e=>[envName(e),ver(s,e),s.versions[e]?ok():'Pending',s.versions[e]?s.rep[e]+'/'+s.rep[e]:'—',btn('View logs',`env=${e};go(pi,si,'Logs')`,'flat link')]))}${title('Recent deployments')}${activity(rows)}`
+if(s)return header+title('Service overview',`<div class="group">${valuesButton()}${domain().startsWith('http')?`<a class="link" href="${domain()}" target="_blank" rel="noopener noreferrer">Open app ↗</a>`:''}${s.delivery?.previews===false?'':btn('Preview','preview()')}${btn('Sync to Git',"record(p,[si],env);render();msg('GitOps synced')")}${btn('Argo CD',"go(pi,si,'Infrastructure')")}</div>`)+`<div class="panel pad"><div class="between"><h2>Current deployment</h2>${ok()}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${title('Environments')}${table(['Environment','Version','Health','Replicas',''],[0,1].map(e=>[envName(e),ver(s,e),s.versions[e]?ok():'Pending',s.versions[e]?s.rep[e]+'/'+s.rep[e]:'—',btn('View logs',`env=${e};go(pi,si,'Logs')`,'flat link')]))}${title('Recent deployments')}${activity(rows)}`
 return header+title('Services · '+p.services.length,btn('Compare releases',"go(pi,-1,'Releases')",'flat link','GitCompare'))+`<div class="grid">${p.services.map((y,i)=>`<button class="card" onclick="go(pi,${i})"><div class="between"><div class="row">${icon(y.k)}<div><h3>${y.name}</h3><small>${y.chart[env].name+' · '+y.chart[env].version}</small></div></div>${y.versions[env]?ok():'Pending'}</div><div class="divider"></div><div class="between"><div><b>${ver(y,env)}</b><small>${y.versions[env]?y.rep[env]+' replicas · '+y.cpu+'% CPU':'Awaiting approval'}</small></div>${y.versions[env]?spark(y.k):''}</div></button>`).join('')||'<div class="panel pad">Add your first service to deploy to staging.</div>'}</div>`+title('Recent deployments')+activity(rows.slice(0,4))
 }
 function domain(){
@@ -276,11 +276,11 @@ function logs(q){$('logs').textContent=logText(q)}
 function settings(){if(s.resolved&&s.chart[env].generic)return chartSettings()
  let t=s.chart[env]
  if(t.mode==='Direct')return '<div class="panel pad"><h2>Environment values</h2><pre>'+yaml(s,env)+'</pre>'+btn('Edit replicas','directDeploy()')+'</div>'
- return `<div class="panel pad form"><h2>Helm configuration · ${s.chart[env].name} ${s.chart[env].version}</h2>${env||s.k===3?'<p>'+(s.k===3?'Database changes require a separate maintenance review.':'Production changes are promoted from staging.')+'</p>':`<form onsubmit="event.preventDefault();configure()">${controls(s.chart[0],s.rep[0],s.values[0])}
+ return `<div class="panel pad form"><h2>Helm configuration · ${s.chart[env].name} ${s.chart[env].version}</h2>${env||s.k===3?'<p>'+(s.k===3?'Database changes require a separate maintenance review.':'Promote a release from staging or request a production override above.')+'</p>':`<form onsubmit="event.preventDefault();configure()">${controls(s.chart[0],s.rep[0],s.values[0])}
 <label>Helm log level<select id="level">${['info','debug','warn','error'].map(l=>`<option ${s.log[0]===l?'selected':''}>${l}</option>`).join('')}</select></label>${btn('Review changes','','primary','GitCompare')}</form>`}</div>`}
 function configure(){let r=+$('rep').value,l=$('level').value;let value=+$('custom').value;if(value===s.values[0]&&r===s.rep[0]&&l===s.log[0])return msg('No changes to deploy');draft={r,l,value};modal('Review staging changes',`<code>${pathFor(p,s,0)}</code><p>${p.name} / ${s.name}</p><br>${table(['Setting','Current','Proposed'],[[s.chart[0].key,s.values[0],value],['Replicas',s.rep[0],r],['Log level',s.log[0],l]].filter(a=>a[1]!==a[2]))}`,'Deploy to staging','applySettings()')}
 function applySettings(){if(p.pin)return msg('Unpin staging first');s.values[0]=draft.value;s.rep[0]=draft.r;s.log[0]=draft.l;ship([si],0);go(pi,si);msg('Configuration deployed to staging')}
-function ship(ids,e){record(p,ids,e);for(let i of ids){let a=p.services[i];if(e){a.values[1]=a.values[0];a.chart[1]=a.chart[0];a.versions[1]=a.versions[0];a.rep[1]=a.chart[0].web&&!a.explicit?a.chart[0].prod:a.rep[0];if(a.mirrored)a.mirrored[1]=a.mirrored[0];a.log[1]=a.log[0];if(a.resolved){let next=resolveChart(a.chart[0],a.inputs[0],p,1,defaults,undefined,a.name);if(a.chart[0].mode==='Pipeline'&&a.delivery?.managed!==false){let key=a.chart[0].tagKey,tag=readPath(a.resolved[0],key);if(key&&tag!=null)writePath(next,key,tag)}setChart(a,1,a.inputs[0],next)}}else if(a.k!==3){a.versions[0]=a.versions[0].replace(/[0-9]+$/,n=>String(+n+1))}historyRows.unshift([pi,i,e,a.versions[e],'Just now'])}seq++
+function ship(ids,e){record(p,ids,e);for(let i of ids){let a=p.services[i];if(e){if(a.extraValues)a.extraValues[1]=cloneData(a.extraValues[0]);a.values[1]=a.values[0];a.chart[1]=a.chart[0];a.versions[1]=a.versions[0];a.rep[1]=a.chart[0].web&&!a.explicit?a.chart[0].prod:a.rep[0];if(a.mirrored)a.mirrored[1]=a.mirrored[0];a.log[1]=a.log[0];if(a.resolved){let next=resolveChart(a.chart[0],a.inputs[0],p,1,defaults,undefined,a.name);if(a.chart[0].mode==='Pipeline'&&a.delivery?.managed!==false){let key=a.chart[0].tagKey,tag=readPath(a.resolved[0],key);if(key&&tag!=null)writePath(next,key,tag)}setChart(a,1,a.inputs[0],next)}}else if(a.k!==3){a.versions[0]=a.versions[0].replace(/[0-9]+$/,n=>String(+n+1))}historyRows.unshift([pi,i,e,a.versions[e],'Just now'])}seq++
  if(!e)autoRequest(p,ids)
 }
 function autoRequest(x,ids){
@@ -290,7 +290,7 @@ function autoRequest(x,ids){
 function deploy(){if(p.pin)return msg('Unpin staging first');let ids=s?[si]:p.services.map((a,i)=>i).filter(i=>p.services[i].k!==3&&p.services[i].chart[0].mode!=="Direct");draft={ids};modal('Deploy to staging',`<p>Build a new patch version and sync each Argo CD Application.</p><div class="trace title">${ids.map(i=>pathFor(p,p.services[i],0)).join('<br>')}</div><p>Databases are managed separately.</p>`,'Deploy',"ship(draft.ids,0);closeModal();render();msg('Staging deployed')")}
 
 function compare(ids,x=p){return table(['Service','Staging','Production'],ids.map(i=>{let y=x.services[i];return [y.name,ver(y,0),ver(y,1)]}))}
-const signature=(x,ids)=>JSON.stringify([x.config,x.refs,x.environments,x.pattern,ids.map(i=>{let y=x.services[i];return [y.versions,y.rep,y.log,y.config,y.refs,y.values,y.inputs,y.delivery,y.name]})])
+const signature=(x,ids)=>JSON.stringify([x.config,x.refs,x.environments,x.pattern,ids.map(i=>{let y=x.services[i];return [y.versions,y.rep,y.log,y.config,y.refs,y.values,y.inputs,y.extraValues,y.delivery,y.name]})])
 function review(){
  if(p.pin)return msg('Unpin staging first')
  let ids=(s?[si]:p.services.map((_,i)=>i)).filter(i=>{let y=p.services[i];return y.chart[0].mode!=='Direct'&&y.versions[0]!==y.versions[1]})
@@ -312,6 +312,7 @@ function approvalList(){
 }
 function approve(a,i){
  pi=a;p=projects[a];let {ids,v,copy}=p.approvals[i]
+ if(copy?.[0]?.kind==='Overrides'){if(applyServiceValues(a,ids[0],1,copy[0].v))p.approvals.splice(i,1);return}
  if(copy){if(applyCopy(a,ids[0],1,copy))p.approvals.splice(i,1);return}
  p.approvals.splice(i,1)
  if(v)restore(a,ids[0],1,v)
@@ -406,12 +407,14 @@ function setup(a,i){if(catalog[i].generic)return chartConfig(a,i)
  ${field('Service name','[a-z][a-z0-9\\-]{0,22}[a-z0-9]',t.name)}
  ${controls(t,1,t.value)}<small>Generated from the published Helm schema</small>${createOptions(t)}<p role="alert" id="error"></p>`,'Review GitOps changes',`plan(${a},${i})`)
 }
+function legacyValues(y,e,c){
+ const x=projects.find(project=>project.services.includes(y))||p
+ const t=valuesTemplate(y,e)
+ if(!x)return editableValues(t,chartBase(t,e,c),valuesInputs(y,e))
+ return resolveChart(t,valuesInputs(y,e),x,e,defaults,c,y.name,y)
+}
 function yaml(y,e){if(y.resolved&&y.chart[e].generic)return esc(YAML.stringify(y.resolved[e]))
- let t=y.chart[e]
- return `replicaCount: ${y.rep[e]}
-${t.key}: ${y.values[e]}
-logLevel: ${y.log[e]}
-tag: "${y.versions[e]}"`
+ return esc(YAML.stringify(legacyValues(y,e)))
 }
 function plan(a,i){
  const t=catalog[i],x=projects[a],n=$('entry').value
@@ -434,7 +437,7 @@ function infra(){
  ${t.mode==='Direct'?'<div class="panel pad"><h2>Direct delivery</h2><p>Independent environment values</p></div>':`<div class="panel pad"><div class="between"><h2>Kargo</h2>${ok('Verified')}</div><p>Stage · ${app}</p><small>Freight · ${s.freight[env]}</small>${t.generic?'<p>'+esc(t.strategy+' · '+t.repo+' · '+t.tagKey+' · '+t.pattern)+'</p>':t.web?'<p>'+ (t.auto?t.strategy+' · Watching '+esc(t.repo)+' · image.tag · '+esc(t.pattern):'Manual image updates')+'</p>':''}</div>`}</div>
  ${targetHistory()}${title('GitOps source',btn('Commit history',"go(-1,-1,'GitOps')",'','GitCompare'))}
  <div class="panel pad"><b>${esc(ops.Repo[0].slice(0,2).join(" · "))} · ${s.revision[env]}</b><p>${pathFor(p,s,env)}</p><p>Chart · ${t.ref}</p></div>
- <div class="grid"><div>${title('Effective Helm values')}<pre>${yaml(s,env)}</pre></div>
+ <div class="grid"><div>${title('Effective Helm values',valuesButton())}<pre>${yaml(s,env)}</pre></div>
  ${t.generic&&!t.example?'<div>'+title('Chart resources')+'<p>Local previews resolve values only. Render this chart with Helm to inspect its resources.</p></div></div>':`<div>${title('Sample manifest · excerpt')}<pre>apiVersion: apps/v1
 kind: ${kind}
 metadata:
@@ -657,9 +660,7 @@ function chartBase(t,e,c){
 }
 function resolveChart(t,inputs,x,e,ctx=defaults,target,serviceName='service',owner=x.services.find(y=>y.name===serviceName)){
  const name=environmentName(e),n=name==='preview'?'staging':name,c=target||serviceTargets(owner,n,x)[0]||activeFor(n)
- const a=chartBase(t,e,c)
- if(!t.fields.length&&inputs.rawDelta)mergeMaps(a,inputs.rawDelta)
- for(let f of t.fields)if(Object.hasOwn(inputs,f.path))for(let k of [f.path,...(f.mirrors||[])])writePath(a,k,inputs[f.path])
+ const a=editableValues(t,chartBase(t,e,c),inputs)
  const patch=owner?.delivery?.patches?.[n]?.[c]
  if(patch)mergeMaps(a,mapOf(patch))
  if(t.example==='postgres'&&!scopedRows('Secrets',n,c).some(r=>r[0]==='POSTGRES_PASSWORD'))throw Error('Bind POSTGRES_PASSWORD in Platform operations first');if(t.example==='postgres'&&(!a.envFrom?.secrets?.length||a.auth?.password))throw Error('Leave auth.password empty and use a Secret reference')
@@ -702,6 +703,7 @@ function chartConfig(a,i,b=-1,e=0){
 function chartReview(a,i,b,e){
  try{
  let x=projects[a],y=x.services[b],t=y?.index===i?y.chart[e]:catalog[i],inputs=t.fields.length?readInputs(t):rawInputs(),name=y?.name||$('entry').value
+ if(t.fields.length&&y?.index===i&&y.inputs[e].rawDelta)inputs.rawDelta=cloneData(y.inputs[e].rawDelta)
  if(!y&&x.services.some(z=>z.name===name))throw Error('Service already exists')
  if(!serviceTargets(y,stage(e),x).length)throw Error('Choose a target cluster in delivery settings first')
  if(!y){
@@ -738,7 +740,7 @@ function commitChart(){
 }
 function chartSettings(){
  const t=s.chart[env]
- return `<div class="panel pad"><h2>${t.name} · ${t.version} · ${revision(t)}</h2><p>${t.mode} · ${envName(env)}</p>${env&&t.mode==='Pipeline'?'Promote changes from staging.':btn(t.fields.length?'Edit configuration':'Edit values.yaml',`chartConfig(pi,s.index,si,env)`)}<pre>${yaml(s,env)}</pre></div>`
+ return `<div class="panel pad"><h2>${t.name} · ${t.version} · ${revision(t)}</h2><p>${t.mode} · ${envName(env)}</p>${env&&t.mode==='Pipeline'?'Production overrides require approval.':t.fields.length?btn('Edit configuration',`chartConfig(pi,s.index,si,env)`):''}<pre>${yaml(s,env)}</pre></div>`
 }
 for(const n of ['web','worker','postgres'])catalog.push(sample(n))
 
@@ -961,7 +963,7 @@ function captureTargets(y,e){
 }
 function targetHistory(){
  const n=stage(env)
- const data=s.perCluster?.[env]||Object.fromEntries(serviceTargets(s,n).map(c=>[c,mergeMaps(mapOf(yaml(s,env)),mapOf(s.delivery?.patches?.[n]?.[c]||''))]))
+ const data=s.perCluster?.[env]||Object.fromEntries(serviceTargets(s,n).map(c=>[c,legacyValues(s,env,c)]))
  if(!data)return ''
  return title('Cluster values')+Object.entries(data).map(([name,v])=>`<details class="panel pad"><summary>${esc(name)} · ${esc(s.name)}</summary><pre>${esc(YAML.stringify(v))}</pre></details>`).join('')
 }
@@ -2155,10 +2157,10 @@ function difference(base,next){
 function rawEditor(t,x,y,e){
  const c=serviceTargets(y,stage(e))[0],base=chartBase(t,e,c)
  const key=[projects.indexOf(x),y?.name||'',e,t.name,revision(t)].join('/')
- const saved=YAML.stringify(mergeMaps(cloneData(base),y?.inputs[e].rawDelta||{}))
+ const saved=YAML.stringify(editableValues(t,base,y?valuesInputs(y,e):{}))
  editing={key,base,saved,t,x,y,e,c}
  const tokens=['platform.env','platform.cluster','platform.app','platform.component','platform.configMapName','platform.secretName',...configRows('Variables',stage(e),c,7,x,y||null).map(r=>'vars.'+r[0])]
- return `<p>This template has no developer form. Edit values.yaml for ${esc(c)}. Only differences from the platform defaults are saved. Removing a key restores inheritance. Drafts stay in this tab.</p>
+ return `<p>${y?'Edit service overrides for '+envName(e)+'.':'This template has no developer form.'} Defaults shown for ${esc(c)}. Only changes are saved. Cluster overrides apply last. Removing a key restores inheritance. Drafts stay in this tab.</p>
  <div class="between"><b>values.yaml</b>${choices('insert',['Insert variable',...tokens],'Insert variable',"if(this.selectedIndex){let a=$('rawValues');a.setRangeText('(('+this.value+'))',a.selectionStart,a.selectionEnd,'end');a.focus();inspectRaw();this.selectedIndex=0}")}</div>
  <textarea id="rawValues" aria-label="values.yaml" spellcheck="false" oninput="inspectRaw()">${esc(yamlDrafts.get(key)??saved)}</textarea>
  <div class="between">${btn('Reload saved values',"$('rawValues').value=editing.saved;inspectRaw()",'flat link')}${btn('Restore defaults',"$('rawValues').value=YAML.stringify(editing.base);inspectRaw()",'flat link')}</div>
@@ -2174,9 +2176,9 @@ function inspectRaw(){
  yamlDrafts.set(key,$('rawValues').value)
  $('rendered').textContent=$('delta').textContent=$('error').textContent=''
  try{
- const inputs=rawInputs(),keys=Object.keys(inputs.rawDelta)
+ const {rawDelta}=rawInputs(),keys=Object.keys(rawDelta),inputs=splitValues(t,rawDelta)
  $('changeCount').textContent=keys.length?'Overrides · '+keys.join(', '):'Using platform defaults'
- $('delta').textContent=YAML.stringify(inputs.rawDelta)
+ $('delta').textContent=YAML.stringify(rawDelta)
  $('rendered').textContent=YAML.stringify(resolveChart(t,inputs,x,e,defaults,c,y?.name||$('entry').value))
  }catch(err){$('error').textContent=err.message}
 }
@@ -2258,7 +2260,7 @@ function removeProduction(){
 
 function serviceOptions(){
  const d=s.delivery||{},t=s.chart[0],n=stage(env),r=d.reviews?.[n]||{}
- return '<div class="dxConfig">'+settings()+'</div>'+deliveryPanel()+
+ return title('Service configuration',valuesButton())+'<div class="dxConfig">'+settings()+'</div>'+deliveryPanel()+
  fold('Workload & previews',`${esc(t.name)} · ${revision(t)} · ${d.type||['Web','API','Worker','Database'][s.k]}`,`
  ${orgSelect('type','Workload type',['Web','API','Worker','Database','Job','Cron'],d.type||['Web','API','Worker','Database'][s.k])}
  ${orgSelect('exposure','Exposure',['Public','Internal','Disabled'],d.exposure|| (s.k<2?'Public':'Internal'))}
@@ -2396,7 +2398,7 @@ function newToken(){
 
 function carry(source=env){
  const target=1-source,rows=[]
- const values=e=>s.chart[e].generic?s.inputs[e]:{replicas:s.rep[e],log:s.log[e],[s.chart[e].key]:s.values[e]}
+ const values=e=>s.chart[e].generic?s.inputs[e]:{replicas:s.rep[e],log:s.log[e],[s.chart[e].key]:s.values[e],rawDelta:s.extraValues?.[e]||{}}
  const from=values(source),to=values(target)
  if(s.versions[source]&&s.versions[target]&&s.chart[source].name===s.chart[target].name)for(const key of Object.keys(from)){
  if(key==='rawDelta'){
@@ -2429,7 +2431,8 @@ function applyCopy(a,b,e,items){
  const store=ownerConfig(next),scope='Service · '+stage(e)
  store.Variables=store.Variables.filter(r=>r[0]!==key||r[1]!==scope)
  store.Variables.push([key,scope,v])
- }else if(kind==='YAML')(next.inputs[e].rawDelta??={})[key]=v
+ }else if(kind==='YAML'&&!next.chart[e].generic)(next.extraValues??=[{},{}])[e][key]=v
+ else if(kind==='YAML')(next.inputs[e].rawDelta??={})[key]=v
  else if(next.chart[e].generic)next.inputs[e][key]=v
  else if(key==='replicas')next.rep[e]=v
  else if(key==='log')next.log[e]=v
@@ -2496,6 +2499,106 @@ function previewServices(i){
  }catch(err){return `<p>${y.name} · ${esc(err.message)}</p>`}
  }).join('')
  modal('Preview · '+esc(branch),`<p>Namespace · ${esc(ns)}</p>${rows}`,'Delete preview',`if(p.pin===p.previews[${i}])p.pin='';p.previews.splice(${i},1);doneInfra('Preview removed')`)
+}
+
+function valuesButton(){
+ return s.versions[env]?btn('Edit values.yaml','editServiceValues()','','Braces'):''
+}
+function valuesTemplate(y,e){
+ const t=y.chart[e]
+ if(t.generic)return t
+ return {...t,fields:[],overlays:[],raw:YAML.stringify({
+ replicaCount:t.base||1,[t.key]:t.value,logLevel:'info',tag:y.versions[e]
+ })}
+}
+function valuesInputs(y,e){
+ if(y.chart[e].generic)return y.inputs[e]
+ return {rawDelta:{...y.extraValues?.[e],replicaCount:y.rep[e],[y.chart[e].key]:y.values[e],logLevel:y.log[e]}}
+}
+function editableValues(t,base,inputs){
+ const v=mergeMaps(cloneData(base),inputs?.rawDelta||{})
+ for(const f of t.fields)if(Object.hasOwn(inputs||{},f.path)){
+ for(const path of [f.path,...(f.mirrors||[])])writePath(v,path,inputs[f.path])
+ }
+ return v
+}
+function editServiceValues(){
+ if(p.pin&&(!env||s.chart[env].mode!=='Direct'))return modal('Staging pinned','Unpin the preview before changing pipeline values.')
+ if(!serviceTargets(s,stage(env)).length)return modal('No cluster selected','Choose deployment targets in Settings first.')
+ const t=valuesTemplate(s,env)
+ modal('Edit values.yaml',`<p>${s.name} · ${envName(env)} · ${t.name} ${t.version}</p>
+ ${rawEditor(t,p,s,env)}<p role="alert" id="error"></p>`,'Review GitOps changes','reviewServiceValues()')
+ inspectRaw()
+}
+function splitValues(t,delta){
+ const inputs={rawDelta:cloneData(delta)}
+ for(const f of t.fields){
+ const value=readPath(delta,f.path)
+ if(value===undefined)continue
+ if(f.type==='number'&&!Number.isFinite(value)||f.type==='boolean'&&typeof value!=='boolean'||f.type==='enum'&&!f.options.includes(value))throw Error('Invalid value for '+f.path)
+ inputs[f.path]=value
+ for(const path of [f.path,...(f.mirrors||[])]){
+ const parts=path.split('.'),parents=[inputs.rawDelta]
+ for(const k of parts.slice(0,-1))parents.push(parents.at(-1)?.[k])
+ for(let i=parts.length-1;i>=0;i--){
+ const parent=parents[i]
+ if(!parent||typeof parent!=='object')break
+ delete parent[parts[i]]
+ if(Object.keys(parent).length)break
+ }
+ }
+ }
+ return inputs
+}
+function reviewServiceValues(){
+ try{
+ const {t,key}=editing,delta=rawInputs().rawDelta
+ const inputs=splitValues(t,delta)
+ const targets=serviceTargets(s,stage(env))
+ const pending=env&&t.mode!=='Direct'
+ const previews=targets.map(c=>{
+ const v=resolveChart(t,inputs,p,env,defaults,c,s.name,s)
+ if(v.replicaCount!=null&&(!Number.isInteger(v.replicaCount)||v.replicaCount<0))throw Error('Replicas must be a nonnegative integer')
+ if(!t.generic){
+ if(!v.replicaCount||v.replicaCount>t.limit)throw Error('Choose between 1 and '+t.limit+' replicas')
+ if(!Number.isInteger(v[t.key])||v[t.key]<1||v[t.key]>65535)throw Error('Check '+t.key)
+ if(!['info','debug','warn','error'].includes(v.logLevel))throw Error('Use info, debug, warn or error for logLevel')
+ if(v.tag!==s.versions[env])throw Error('Change the release tag in Deployments.')
+ }
+ return `<h3>${esc(c)}</h3><pre>${esc(YAML.stringify(v))}</pre>`
+ }).join('')
+ draft={key,inputs}
+ modal('Review values.yaml · '+envName(env),`<p>${pathFor(p,s,env)}</p>
+ <h3>Service overrides</h3><pre>${esc(YAML.stringify(delta))}</pre>
+ ${previews}${btn('Back to editor','editServiceValues()','flat link')}`,pending?'Request approval':'Save overrides','saveServiceValues()')
+ }catch(err){$('error').textContent=err.message}
+}
+function saveServiceValues(){
+ const {key,inputs}=draft
+ if(env&&s.chart[env].mode!=='Direct'){
+ request(pi,[si])
+ p.approvals.at(-1).copy=[{kind:'Overrides',key:'values.yaml',v:inputs}]
+ }else if(!applyServiceValues(pi,si,env,inputs))return
+ yamlDrafts.delete(key)
+}
+function applyServiceValues(a,b,e,inputs){
+ const x=projects[a],y=x.services[b],t=valuesTemplate(y,e)
+ try{
+ if(t.generic){
+ const next=cloneData(y)
+ setChart(next,e,inputs,resolveChart(t,inputs,x,e,defaults,undefined,y.name,y))
+ Object.assign(y,next)
+ }else{
+ const {replicaCount,logLevel,[t.key]:value,...extras}=inputs.rawDelta
+ y.rep[e]=replicaCount??t.base??1;y.values[e]=value??t.value;y.log[e]=logLevel??'info'
+ ;(y.extraValues??=[{},{}])[e]=extras
+ y.explicit=replicaCount!==undefined
+ }
+ if(!e&&t.mode!=='Direct'&&y.k!==3)ship([b],0)
+ else record(x,[b],e)
+ env=e;go(a,b,'Infrastructure');msg('Service overrides saved')
+ return true
+ }catch(err){msg(err.message);return false}
 }
 
 navigate()
