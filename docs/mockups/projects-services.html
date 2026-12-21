@@ -566,16 +566,16 @@ function changeStep(i){
  phase=i;render();scrollTo(0,0)
 }
 function resolveChart(t,inputs,x,e,ctx=defaults,target,serviceName='service'){
- const name=environmentName(e),n=name==='preview'?'staging':name,c=target||targetsFor(n)[0]
+ const name=environmentName(e),n=name==='preview'?'staging':name,c=target||activeFor(n)
  const a=mergeMaps({},mapOf(t.raw))
  const envLayer=n==='staging'?t.overlays[1]:n==='prod'?t.overlays[2]:t.extra?.['env/'+n]
  for(let layer of [t.overlays[0],envLayer,t.extra?.['cluster/'+c],name==='preview'?t.overlays[3]:''])if(layer)mergeMaps(a,mapOf(layer))
  for(let f of t.fields)if(Object.hasOwn(inputs,f.path))for(let k of [f.path,...(f.mirrors||[])])writePath(a,k,inputs[f.path])
  if(t.example==='postgres'&&!scopedRows('Secrets',n,c).some(r=>r[0]==='POSTGRES_PASSWORD'))throw Error('Bind POSTGRES_PASSWORD in Platform operations first');if(t.example==='postgres'&&(!a.envFrom?.secrets?.length||a.auth?.password))throw Error('Leave auth.password empty and use a Secret reference')
  if(t.example==='postgres'&&a.persistence?.enabled&&!/^[1-9][0-9]*(Gi|Mi|Ti)$/.test(a.persistence.size))throw Error('Use a volume size such as 10Gi')
- const prefix=slug(x)+'-'+name
+ const prefix=(envRow(n)?.[7]||'{app}-{env}').replaceAll('{app}',slug(x)).replaceAll('{project}',slug(x)).replaceAll('{env}',name)
  const values=new Map(scopedRows('Variables',n,c).map(([k,,v])=>['vars.'+k,v]))
- for(let [k,v] of Object.entries({cluster:c,env:name,app:slug(x),component:serviceName,namespace:prefix,baseDomain:ops.Clusters.find(r=>r[0]===c)?.[2]||ctx.domain,configMapName:prefix+'-config',secretName:prefix+'-secrets',imageTag:a.image?.tag||'stable'}))values.set('platform.'+k,v)
+ for(let [k,v] of Object.entries({cluster:c,env:name,app:slug(x),component:serviceName,namespace:prefix,baseDomain:ops.Clusters.find(r=>r[0]===c)?.[2]||envRow(n)?.[6]||ctx.domain,configMapName:prefix+'-config',secretName:prefix+'-secrets',imageTag:a.image?.tag||'stable'}))values.set('platform.'+k,v)
  return JSON.parse(JSON.stringify(a,(k,v)=>typeof v==='string'?v.replace(/[(][(]([a-zA-Z0-9_.]+)[)][)]/g,(token,id)=>values.get(id)??token):v))
 }
 function chartFields(t,inputs={}){
@@ -613,7 +613,7 @@ function chartReview(a,i,b,e){
  Object.assign(y,{ownerIndex:a,inputs:[{},{}],resolved:[{},{}],refs:[],index:i})
  }
  draft={a,b,e,y,inputs,v}
- modal('Review '+envName(e),`<p>${pathFor(x,y,e)} · ${t.mode}</p>${targetsFor(stage(e)).map(c=>`<h3>${c}</h3><pre style="max-height:35vh">${esc(YAML.stringify(resolveChart(t,inputs,x,e,defaults,c,name)))}</pre>`).join("")}`,'Deploy to '+envName(e).toLowerCase(),'commitChart()')
+ modal('Review '+envName(e),`<p>${pathFor(x,y,e)} · ${t.mode}</p>${deployTo(stage(e)).map(c=>`<h3>${c}</h3><pre style="max-height:35vh">${esc(YAML.stringify(resolveChart(t,inputs,x,e,defaults,c,name)))}</pre>`).join("")}`,'Deploy to '+envName(e).toLowerCase(),'commitChart()')
  }catch(e){$('error').textContent=e.message}
 }
 function setChart(y,e,inputs,v){
@@ -641,7 +641,7 @@ for(const n of ['web','worker','postgres'])catalog.push(sample(n))
 
 
 const ops={
- Environments:[['staging','10','kind-dev'],['prod','20','eu-west, us-east']],
+ Environments:[['staging','10','kind-dev'],['prod','20','eu-west, us-east','eu-west','all','Production']],
  Clusters:[['kind-dev','Local','kind-dev.example'],['eu-west','Europe','eu.example'],['us-east','US','us.example']],
  Variables:[['LOG_LEVEL','env/prod','warn'],['LOG_LEVEL','cluster/us-east/env/prod','debug'],['REGION','Organization','eu-west'],['REGION','env/staging','local'],['REGION','cluster/us-east','us-east'],['LOG_LEVEL','Organization','info']],
  Secrets:[['POSTGRES_PASSWORD','Organization','shipnotes-db.password'],['CACHE_TOKEN','env/prod','demo-cache.token']],
@@ -671,20 +671,22 @@ const pagesOps={
 const groupsOps=[['Infrastructure','General','Environments','Clusters'],['Configuration','Variables','Backend'],['Delivery','Repo','Registries','Slack','AI'],['Access','Teams','Auth']]
 const singleOps=['General','Backend','Repo','Slack','AI','Auth']
 const namesEnv=()=>[...ops.Environments].sort((a,b)=>+a[1]-b[1]).map(r=>r[0])
-const targetsFor=n=>ops.Environments.find(r=>r[0]===n)[2].split(',').map(v=>v.trim())
+const targetsFor=n=>(envRow(n)?.[2]||'').split(',').map(v=>v.trim()).filter(Boolean)
 const choices=(id,items,selected,action='')=>`<select id="${id}" aria-label="${id}" onchange="${action}">${items.map(v=>`<option ${v===selected?'selected':''}>${esc(v)}</option>`).join('')}</select>`
 const opLink=k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'nav '+(k===tab?'active':''))
 function operator(){
  const key=tab==='Context'?'Operator':tab==='Secrets'?'Variables':tab
  let header=`<div class="head"><div><h1>Platform operations</h1><p>${esc(ops.General[0][0])} · Simulated settings in this tab</p></div>${btn('Template builder',"go(-1,-1,'Builder')",'primary','Boxes')}</div>
  <div class="tabs">${btn('Overview',"go(-1,-1,'Operator')",'tab '+(key==='Operator'?'active':''))}${groupsOps.flatMap(g=>g.slice(1)).map(k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'tab '+(key===k?'active':''))).join('')}</div>`
- let pipeline=`<div class="panel pad"><div class="between"><h2>Environment order</h2>${btn('Manage',"go(-1,-1,'Environments')",'flat link')}</div><div class="flow">${namesEnv().map((n,i)=>`<div class="trace"><small>Order ${ops.Environments.find(a=>a[0]===n)[1]}</small><h3>${n}</h3><p>${targetsFor(n).join(' · ')}</p></div>`).join(I('ArrowRight'))}</div><p>All environments are available in the builder. The release demo covers staging and prod.</p></div>`
+ let pipeline=`<div class="panel pad"><div class="between"><h2>Environment order</h2>${btn('Manage',"go(-1,-1,'Environments')",'flat link')}</div><div class="flow">${namesEnv().map((n,i)=>`<div class="trace"><small>Order ${ops.Environments.find(a=>a[0]===n)[1]}</small><h3>${n}</h3><p>${deployTo(n).join(' · ')||'Unassigned'}</p></div>`).join(I('ArrowRight'))}</div><p>All environments are available in the builder. The release demo covers staging and prod.</p></div>`
+ if(key==='Environments')return header+environmentsPage()
+ if(key==='Clusters')return header+clustersPage()
  if(key==='Variables')return header+sharedPanel()
  if(key==='Backend')return header+backendPage()
  if(key==='Operator')return header+pipeline+`<div class="grid title">${groupsOps.map(([label,...keys],i)=>`<div class="panel pad">${icon([7,2,4,5][i])}<h2 style="margin:12px 0">${label}</h2>${keys.map(opLink).join('')}</div>`).join('')}</div>`
  let [heading,...cols]=pagesOps[key]
  const hint={Variables:'Cluster values take precedence over environment and organization variables. Insert ((vars.NAME)) into Helm overrides.',Secrets:'References only. Bind a key at runtime via ((platform.secretName)). Secret contents never appear in the values preview.',Backend:'Select the simulated runtime provider. Changing it does not migrate data.',Clusters:'Register a cluster here, then assign it to one or more environments.',Teams:'Teams can be granted access from a Project’s Access tab.',Repo:'The GitOps history shows simulated changes under this repository and branch.',General:'Change reviews are separate from production promotion approval.'}
- return header+(key==='Environments'?pipeline:'')+title(heading,singleOps.includes(key)?'':btn('Add',`opEdit('${key}')`,'primary','Plus'))+
+ return header+title(heading,singleOps.includes(key)?'':btn('Add',`opEdit('${key}')`,'primary','Plus'))+
  table([...cols,''],ops[key].map((row,i)=>[...row.map(esc),btn('Edit',`opEdit('${key}',${i})`)]))+
  `<p>${hint[key]||'Example configuration only. No external requests or real credentials.'}</p><br>${btn('All settings',"go(-1,-1,'Operator')") } ${['Variables','Secrets','Clusters','Environments'].includes(key)?btn('Test in Worker',"startChart('worker')",'','ArrowRight'):''}`
 }
@@ -694,17 +696,14 @@ function opEdit(k,i=-1){
  enums.Secrets1=enums.Variables1
  modal(heading,`<p>Use fictional values and credential references only.</p>`+cols.map((l,j)=>{
  const id='op'+j
- if(k==='Environments'&&j===2)return `<h3>Target clusters</h3>${ops.Clusters.map(([n])=>`<label style="display:block"><input type="checkbox" name="cluster" value="${n}" ${row.length&&targetsFor(row[0]).includes(n)?'checked':''}> ${n}</label>`).join('')}`
  if(enums[k+j])return `<label>${l}${choices(id,enums[k+j],row[j])}</label>`
  return `<label>${l}<input id="${id}" required maxlength="120" value="${esc(row[j]||'')}" ${j===0&&i>=0&&['Environments','Clusters'].includes(k)?'readonly':''}></label>`
  }).join('')+'<p id="opError" role="alert"></p>','Save',`opSave('${k}',${i})`)
 }
 function opSave(k,i){
- let row=pagesOps[k].slice(1).map((_,j)=>$('op'+j)?.value.trim()||[...document.querySelectorAll('[name=cluster]:checked')].map(v=>v.value).join(', '))
+ let row=pagesOps[k].slice(1).map((_,j)=>$('op'+j)?.value.trim()||'')
  const error=t=>$('opError').textContent=t
  if(row.some(v=>!v)||row.some(v=>/[<>"'&]/.test(v)))return error('Complete all fields and choose at least one target. Use plain text.')
- if(['Environments','Clusters'].includes(k)&&(!/^[a-z][a-z0-9-]*$/.test(row[0])||row[0]==='preview'))return error('Use a lowercase name. Preview is reserved.')
- if(k==='Environments'&&(!/^[0-9]+$/.test(row[1])||ops[k].some((v,j)=>j!==i&&+v[1]===+row[1])))return error('Use a unique numeric order.')
  if(['Variables','Secrets'].includes(k)&&!/^[A-Z][A-Z0-9_]*$/.test(row[0]))return error('Use uppercase environment keys.')
  if(k==='Secrets'&&!/^[a-z0-9-]+[.][A-Za-z0-9_-]+$/.test(row[2]))return error('Use name.key')
  if(ops[k].some((v,j)=>j!==i&&v[0]===row[0]&&(!['Variables','Secrets'].includes(k)||v[1]===row[1])))return error('Already registered in this scope.')
@@ -732,10 +731,11 @@ function overrideEditor(m){
  <div><h3>Effective values</h3><pre id="effective" style="height:350px"></pre></div></div><div id="origins"></div>`
 }
 function targetControls(){
- return `<label>Environment${choices('scope',[...namesEnv(),'preview'],'staging','targetChange()')}</label><label>Cluster${choices('cluster',targetsFor('staging'),'','resolvePane()')}</label>`
+ return `<label>Environment${choices('scope',[...namesEnv(),'preview'],'staging','targetChange()')}</label><label>Cluster${choices('cluster',targetsFor('staging'),activeFor('staging'),'resolvePane()')}</label>`
 }
 function targetChange(){
- $('cluster').outerHTML=choices('cluster',targetsFor($('scope').value==='preview'?'staging':$('scope').value),'','resolvePane()')
+ const n=$('scope').value==='preview'?'staging':$('scope').value
+ $('cluster').outerHTML=choices('cluster',targetsFor(n),activeFor(n),'resolvePane()')
  resolvePane()
 }
 function selectLayer(i){
@@ -758,6 +758,7 @@ function resolvePane(){
  if(!$('effective')||!$('cluster'))return
  let e=$('scope').value,n=e==='preview'?'staging':e,c=$('cluster').value,t=cloneData(model)
  try{
+ if(!c)throw Error('Assign a cluster to this environment to preview its values.')
  if(phase===1)readLayers(t)
  $('effective').textContent=YAML.stringify(resolveChart(t,phase===4?readInputs(t):{},projects[0],e,defaults,c))
  $('origins').innerHTML=title('Resolved configuration')+table(['Variable','Value or reference','From'],[...scopedRows('Variables',n,c),...scopedRows('Secrets',n,c)].map(([k,scope,v])=>[esc(k),esc(v),esc(scope)]))+`<p>Secret backend · ${esc(ops.Backend[0][0])} · Secret contents are never substituted.</p>`
@@ -838,10 +839,10 @@ function saveField(i){
 function captureTargets(y,e){
  const t=y.chart[e],x=projects[y.ownerIndex],n=stage(e)
  y.perCluster??=[{},{}]
- y.perCluster[e]=Object.fromEntries(targetsFor(n).map(c=>[c,resolveChart(t,y.inputs[e],x,e,defaults,c,y.name)]))
+ y.perCluster[e]=Object.fromEntries(deployTo(n).map(c=>[c,resolveChart(t,y.inputs[e],x,e,defaults,c,y.name)]))
  if(t.example==='postgres'){
  y.refs=(y.refs||[]).filter(r=>r[1]!==envName(e)||r[2]!=='POSTGRES_PASSWORD')
- for(let c of targetsFor(n)){
+ for(let c of deployTo(n)){
  const ref=scopedRows('Secrets',n,c).find(r=>r[0]==='POSTGRES_PASSWORD')
  if(ref)y.refs.push(['Service · '+c,envName(e),ref[0],ops.Backend[0][0],ref[2]])
  }
@@ -1210,6 +1211,7 @@ function refreshShared(){$('sharedTables').innerHTML=sharedTables()}
 const displayValue=(kind,v)=>kind==='Secrets'?'••••••••':v===''?'<small>Empty string</small>':esc(v)
 function sharedTables(){
  const d=shared,scope=scopeKey()
+ if(d.level===3&&!targetsFor(d.n).length)return '<div class="panel pad">Assign a cluster to this environment to manage overrides.</div>'
  return ['Variables','Secrets'].map(kind=>{
  const secret=kind==='Secrets'
  if(secret&&d.level===2)return title('Shared secrets')+`<div class="panel pad"><p>Cluster secrets belong to a specific environment. ${d.n?'Choose Cluster + environment to manage them.':'Bind this cluster to an environment first.'}</p><br>${d.n?btn('Manage for '+d.n,"scopeChange('level',3)"):btn('Manage environments',"go(-1,-1,'Environments')")}</div>`
@@ -1264,6 +1266,150 @@ function deleteShared(kind,k){
  modal((prior?'Revert ':'Delete ')+k+'?',`<p>Remove the entry from ${esc(scopeTitle(scopeKey()))}. ${prior?'Restores '+displayValue(kind,prior[2])+' from '+esc(scopeTitle(prior[1]))+'.':'No parent value will be inherited.'} More specific overrides stay in place.</p>`,prior?'Revert override':'Delete key',`ops.${kind}=ops.${kind}.filter(r=>r[0]!=='${k}'||r[1]!==scopeKey());finishShared('Entry removed')`)
 }
 function finishShared(t){closeModal();$('modal').replaceChildren();shared.query='';render();msg(t)}
+
+
+const envRow=n=>ops.Environments.find(r=>r[0]===n)
+const activeFor=n=>envRow(n)?.[3]||targetsFor(n)[0]
+const deployTo=n=>envRow(n)?.[4]==='all'?targetsFor(n):targetsFor(n).slice().filter(c=>c===activeFor(n))
+const infraField=(id,label,v='',hint='')=>`<label>${label}<input id="${id}" placeholder="${hint}" value="${esc(v)}"></label>`
+const infraValue=id=>$(id).value.trim()
+const infraError=()=>'<p role="alert" id="infraError" style="color:#b43434"></p>'
+const invalidInfra=t=>$('infraError').textContent=t
+const validLabel=n=>/^[a-z][a-z0-9-]{0,62}$/.test(n)&&!n.endsWith('-')
+function doneInfra(message){closeModal();render();msg(message)}
+function openOverrides(n,c){
+ Object.assign(shared,{level:c?(n?3:2):1,n:n||boundTo(c)[0]||namesEnv()[0],c:c||targetsFor(n)[0],only:false,query:''})
+ go(-1,-1,'Variables')
+}
+function environmentsPage(){
+ return title('Environments',btn('Add environment','editEnvironment()','primary','Plus'))+
+ '<p>Lower orders come first. Assign multiple clusters and choose which receive deployments.</p>'+
+ namesEnv().map((n,i)=>{
+ const [,order,,,mode,label,domain,pattern]=envRow(n)
+ return `<section class="panel pad title"><div class="between"><div><small>Order ${order}</small><h2>${esc(label||n)}</h2>${label?esc(n):''}</div>
+ <div class="group">${i?btn('Move up',`moveEnv(${i},-1)`):''}${i<namesEnv().length-1?btn('Move down',`moveEnv(${i},1)`):''}
+ ${btn('Edit',`editEnvironment('${n}')`)}${btn('Delete',`dropInfra('Environments','${n}')`,'flat')}</div></div>
+ <p>${mode==='all'?'All clusters · one Argo CD Application per Service per cluster':'Active cluster only'} · ${esc(domain||ops.General[0][1])} · <code>${esc(pattern||'{app}-{env}')}</code></p>
+ <div class="flow">${targetsFor(n).map(c=>`<div class="trace"><h3>${c}</h3>${deployTo(n).includes(c)?ok('Deployment target'):'Standby'}${activeFor(n)===c?' · Active':''}<br>${btn('Overrides',`openOverrides('${n}','${c}')`,'flat link')}</div>`).join('')||'No clusters assigned'}</div>
+ ${btn('Variables &amp; secrets',`openOverrides('${n}')`,'flat link')}</section>`
+ }).join('')
+}
+function moveEnv(i,delta){
+ const rows=namesEnv().map(envRow),a=rows[i],b=rows[i+delta]
+ ;[a[1],b[1]]=[b[1],a[1]]
+ render();msg('Environment order updated')
+}
+function editEnvironment(n=''){
+ const r=envRow(n)||[]
+ modal(n?'Edit environment':'Add environment',`
+ <label>Name<input id="envId" value="${n}" ${n?'readonly':''} required></label>
+ ${infraField('envLabel','Display name',r[5])}
+ ${infraField('envOrder','Order',r[1]||String(Math.max(0,...ops.Environments.map(v=>+v[1]))+10))}
+ <h3>Assigned clusters</h3><p>Changing the active destination affects future deployments. Review existing workloads before switching.</p>
+ ${ops.Clusters.map(([c])=>`<div class="between"><label style="display:block"><input name="member" type="checkbox" value="${c}" ${targetsFor(n).includes(c)?'checked':''} onchange="syncActive()"> ${c}</label>
+ <label><input type="radio" name="active" aria-label="Active ${c}" value="${c}" ${activeFor(n)===c?'checked':''}> Active</label></div>`).join('')}
+ <label>Deploy mode<select id="deployMode"><option value="active">Active cluster only</option><option value="all" ${r[4]==='all'?'selected':''}>All clusters (fan out)</option></select></label>
+ ${infraField('envDomain','Base domain',r[6],'Inherit organization domain')}
+ ${infraField('envPattern','Namespace pattern',r[7],'{app}-{env}')}<p>Available tokens · {app}, {project}, {env}</p>${infraError()}`,'Save environment',`saveEnvironment('${n}')`)
+ syncActive()
+}
+const members=()=>Array.from(document.querySelectorAll('[name=member]:checked'),v=>v.value)
+function syncActive(){
+ const radios=Array.from(document.querySelectorAll('input[name=active]'))
+ for(const el of radios){
+ el.disabled=!members().includes(el.value)
+ el.parentElement.style.display=el.disabled?'none':'block'
+ if(el.disabled)el.checked=false
+ }
+ if(!radios.some(v=>v.checked)&&members().length)radios.find(v=>!v.disabled).checked=true
+}
+function saveEnvironment(old){
+ const n=infraValue('envId'),order=infraValue('envOrder'),cs=members()
+ if(!validLabel(n)||n==='preview'||(!old&&envRow(n)))return invalidInfra('Choose a unique lowercase DNS label. Preview is reserved.')
+ if(!/^\d+$/.test(order)||!Number.isSafeInteger(+order)||ops.Environments.some(r=>r[0]!==old&&+r[1]===+order))return invalidInfra('Use a unique nonnegative integer order.')
+ if(!cs.length&&['staging','prod'].includes(n))return invalidInfra('Keep a target for this environment while demo Services use it.')
+ const row=[n,String(+order),cs.join(', '),document.querySelector('[name=active]:checked')?.value||'',infraValue('deployMode'),infraValue('envLabel'),infraValue('envDomain'),infraValue('envPattern')]
+ if(old)ops.Environments[ops.Environments.indexOf(envRow(old))]=row
+ else ops.Environments.push(row)
+ doneInfra('Environment saved')
+}
+
+const demoServers=['eu-west','asia-south','us-west','cloud-iam']
+const serverFor=c=>'https://'+c+'.example:6443'
+function clustersPage(){
+ return title('Clusters',`<div class="group">${btn('Import from Argo CD','importClusters()')}${btn('Register cluster','registerCluster()','primary','Plus')}</div>`)+
+ '<p>Argo CD workload destinations · Connection status and certificates are simulated.</p>'+
+ ops.Clusters.map(([c,label,domain,url,eso,routing,cert],i)=>`
+ <section class="panel pad title"><div class="between"><div><h2>${esc(label||c)}</h2><small>${c}</small></div>${ok('Connected')}</div>
+ <p style="overflow-wrap:anywhere">${esc(url||serverFor(c))} · ESO namespace <code>${esc(eso||'external-secrets')}</code> · ${esc(domain||'Inherited domain')}</p>
+ <div class="flow">${boundTo(c).map(n=>btn(n+' · '+(activeFor(n)===c?'Active':deployTo(n).includes(c)?'Fan-out':'Standby'),`editEnvironment('${n}')`)).join('')||btn('Assign in Environments',"go(-1,-1,'Environments')")}</div>
+ <div class="group">${btn('Overrides',`openOverrides('','${c}')`)}${btn('Routing',`editRouting(${i})`)}${btn('Refresh cert',`refreshDemoCert(${i})`)}${btn('Remove',`dropInfra('Clusters','${c}')`,'flat')}</div>
+ ${cert?`<small>Sealing certificate refreshed · ${cert}</small>`:''}</section>`).join('')
+}
+function refreshDemoCert(i){
+ ops.Clusters[i][6]=new Date().toLocaleTimeString()
+ render();msg('Demo certificate refreshed')
+}
+function registerCluster(){
+ modal('Register cluster',`
+ <p>Simulation only. Use a dummy file. The demo never reads file contents or connects to the API server.</p>
+ ${infraField('clusterId','Name','','staging-cluster')}
+ ${infraField('clusterDisplay','Display name')}
+ ${infraField('apiServer','API server URL','','https://cluster.example:6443')}
+ <label>Kubeconfig<input type="file" id="kubeFile"></label>
+ <details><summary>Advanced options</summary>${infraField('esoNamespace','External Secrets namespace','','external-secrets')}
+ <p>Use a portable service account token for the workload cluster. Production credentials live in Kubernetes Secrets outside Git.</p></details>${infraError()}`,'Register','saveCluster()')
+}
+function saveCluster(){
+ const c=infraValue('clusterId'),url=infraValue('apiServer'),eso=infraValue('esoNamespace')
+ if(!validLabel(c)||ops.Clusters.some(r=>r[0]===c))return invalidInfra('Choose a unique lowercase DNS label.')
+ if(!/^https:\/\/[\w.-]+(:\d+)?\/?$/.test(url))return invalidInfra('Enter an HTTPS server URL without credentials.')
+ if(eso&&!validLabel(eso))return invalidInfra('Use a DNS label for the ESO namespace.')
+ if(!$('kubeFile').files.length)return invalidInfra('Choose a dummy kubeconfig file.')
+ ops.Clusters.push([c,infraValue('clusterDisplay'),'',url,eso])
+ doneInfra('Cluster registered')
+}
+function importClusters(){
+ modal('Import clusters from Argo CD',`<p>Reuse a registration to set up secret delivery. For cloud IAM or exec authentication, register with a token-based kubeconfig.</p>
+ ${demoServers.map(c=>{
+ const issue=ops.Clusters.some(r=>r[0]===c)?'Already registered':c==='cloud-iam'?'Requires token':'Ready'
+ return `<label style="display:block;margin:16px 0"><input type="checkbox" name="candidate" value="${c}" ${issue==='Ready'?'':'disabled'}> ${c} · ${issue}<small>${serverFor(c)}</small></label>`
+ }).join('')}${infraError()}`,'Import selected','addCandidates()')
+}
+function addCandidates(){
+ const selected=document.querySelectorAll('[name=candidate]:checked')
+ if(!selected.length)return invalidInfra('Select at least one available cluster.')
+ for(const {value:c} of selected)ops.Clusters.push([c,'','',serverFor(c)])
+ doneInfra('Imported '+selected.length+' clusters')
+}
+const routeFields=['Ingress class','Cluster issuer','Base domain','Gateway name','Gateway namespace','Gateway section name']
+function editRouting(i){
+ const [c,,domain,,,routes={}]=ops.Clusters[i]
+ modal('Routing · '+c,`<p>Blank fields inherit environment and organization defaults.</p>
+ ${infraField('routeDomain','Cluster base domain',domain)}
+ ${['internal','external'].map(m=>`<details class="title"><summary>${m==='internal'?'Internal':'External'} routing</summary>
+ ${routeFields.map((l,j)=>(j===3?'<h3>Gateway API</h3>':'')+infraField(m+j,l,routes[m]?.[j])).join('')}</details>`).join('')}`,'Save routing',`saveRouting(${i})`)
+}
+function saveRouting(i){
+ const row=ops.Clusters[i]
+ row[2]=infraValue('routeDomain')
+ row[5]=Object.fromEntries(['internal','external'].map(m=>[m,routeFields.map((_,j)=>infraValue(m+j))]))
+ doneInfra('Routing saved')
+}
+function dropInfra(kind,n){
+ const cluster=kind==='Clusters'
+ const reason=cluster&&boundTo(n).length?'Unassign this cluster from '+boundTo(n).join(', ')+' first.':
+ !cluster&&['staging','prod'].includes(n)?'Demo Services use this environment.':
+ !cluster&&backendDemo.onepassword.bindings.has(n)?'Remove the vault binding first.':
+ [...ops.Variables,...ops.Secrets].some(r=>r[1].split('/').some((v,i,a)=>v===n&&a[i-1]===(cluster?'cluster':'env')))?'Remove scoped variables and secrets first.':''
+ if(reason)return modal('In use · '+n,'<p>'+reason+'</p>')
+ modal('Remove '+n+'?', '<p>This removes the demo registration. Workload infrastructure stays intact.</p>','Confirm removal',`removeInfra('${kind}','${n}')`)
+}
+function removeInfra(kind,n){
+ ops[kind]=ops[kind].filter(r=>r[0]!==n)
+ if(kind==='Clusters')for(const d of [backendDemo.vault,backendDemo.onepassword])d.tokens.delete(n)
+ doneInfra('Removed '+n)
+}
 
 navigate()
 </script></body></html>

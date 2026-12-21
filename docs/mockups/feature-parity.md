@@ -81,3 +81,11 @@ All status, validation and sealing results are simulations. Use **Use sample** i
 Open [Variables & Secrets](projects-services.html#-1/-1/Variables/0). Choose **Cluster + environment**, production (prod) and us-east. Select the source for LOG_LEVEL to inspect how the organization default (info) becomes warn in prod and debug on this target. Revert the override to restore warn. Override REGION here and compare eu-west to verify isolation. Use **Defined here only** to hide inherited keys.
 
 Cluster-wide variables apply across bound environments. Cluster secrets require an environment and use its vault. Search by key, add multiple entries, rotate a masked secret or review what deletion restores. Use fictional data only. Changes live in memory and the demo retains synthetic references in place of secret contents.
+
+## Environments and clusters
+
+Open [Clusters](projects-services.html#-1/-1/Clusters/0) to import demo Argo CD registrations or register a destination with a dummy file. The mockup ignores file contents. Inspect the ESO namespace, simulate a sealing certificate refresh and set the cluster domain or internal and external routing overrides. Select **Overrides** to manage shared configuration.
+
+In [Environments](projects-services.html#-1/-1/Environments/0), add QA at order 15 between staging and prod. Assign two clusters, choose the active one and save. Use **Move up** or **Move down** to swap order with a neighbor. Switch to **All clusters (fan out)** to target both. Assignment controls available overrides and vault scopes even for standby clusters. The Helm preview uses the active cluster by default and allows inspecting standby destinations.
+
+Changes last until reload. The example Service delivery flow still uses staging and prod. Those environments must retain a target. New environments are available in platform settings and template previews. Routing configuration is simulated and no Kubernetes or Argo CD requests are sent.
