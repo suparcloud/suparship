@@ -41,3 +41,5 @@ The preview does not offer live native deployment commands. Do not replace
 an archived release runner or hand off a live Application on the strength
 of the catalog or disposable proof alone. Follow the
 [handoff and reversal gates](adr/0010-independent-services.md#handoff-reversal-and-release-gates).
+
+See the [BiglySales transition plan](project-services-transition.md) for coexistence, adoption and rollback gates.
