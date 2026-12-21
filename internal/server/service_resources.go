@@ -17,6 +17,11 @@ type resourceTotals struct {
 	Memory int64 `json:"memoryBytes"`
 }
 type clusterResources struct {
+	Interval int64           `json:"interval,omitempty"`
+	Window   string          `json:"window,omitempty"`
+	Restarts *int64          `json:"restarts,omitempty"`
+	History  []resourcePoint `json:"history,omitempty"`
+	Source   string          `json:"source,omitempty"`
 	Cluster  string          `json:"cluster"`
 	Pods     int             `json:"pods"`
 	Requests *resourceTotals `json:"requests,omitempty"`
@@ -46,6 +51,7 @@ func (ah *appHandler) serviceResources(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, errorResponse{Error: "Environment not found"})
 		return
 	}
+	scope := resourceKey{project: project, app: name, environment: environment, namespace: env.Namespace, instance: instance}
 	if env.EnvType == domain.AppEnvPreview && env.BaseEnv != "" {
 		environment = env.BaseEnv
 	}
@@ -60,6 +66,9 @@ func (ah *appHandler) serviceResources(w http.ResponseWriter, r *http.Request) {
 	for _, n := range missing {
 		result = append(result, clusterResources{Cluster: n})
 	}
+	if window := r.URL.Query().Get("range"); window == "default" || metricRanges[window] > 0 {
+		ah.attachHistory(ctx, scope, result, window)
+	}
 	writeJSON(w, 200, result)
 }
 
@@ -72,11 +81,15 @@ func readResources(ctx context.Context, c namedClient, namespace, instance strin
 	}
 	pending := map[string]bool{}
 	requests := resourceTotals{}
+	var restarts int64
 	for _, pod := range pods.Items {
 		if pod.Status.Phase != core.PodRunning || pod.DeletionTimestamp != nil {
 			continue
 		}
 		out.Pods++
+		for _, status := range pod.Status.ContainerStatuses {
+			restarts += int64(status.RestartCount)
+		}
 		for _, container := range pod.Spec.Containers {
 			pending[pod.Name+"/"+container.Name] = true
 			requests.CPU += container.Resources.Requests.Cpu().MilliValue()
@@ -84,6 +97,7 @@ func readResources(ctx context.Context, c namedClient, namespace, instance strin
 		}
 	}
 	out.Requests = &requests
+	out.Restarts = &restarts
 	rest := c.client.CoreV1().RESTClient()
 	if out.Pods == 0 || rest == nil {
 		return out

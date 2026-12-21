@@ -466,7 +466,7 @@ export function ServiceWorkspace({
                   ))}
               </section>
               {overview && (
-                <ServiceResources
+                <ServiceResources compact
                   key={JSON.stringify([
                     app.project,
                     app.name,

@@ -2,6 +2,7 @@ import {WorkspaceProfile} from "../components/WorkspaceProfile";
 import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { useSettingsFilter } from "../components/SettingsFilter";
 import { OrgChangeReviewSettings } from "../components/ChangeReviewSettings";
+import { MetricsSettings } from "../components/MetricsSettings";
 import { OrgIntegrationSettings } from "../components/IntegrationSettings";
 import { useCallback, useEffect, useState } from "react";
 import { PlatformConfiguration } from "../components/PlatformConfiguration";
@@ -2884,7 +2885,7 @@ export function OrgSettings() {
 
       <div className="space-y-6">
         {tab === "general" && <GeneralTab />}
-        {tab === "integrations" && <OrgIntegrationSettings />}
+        {tab === "integrations" && <><OrgIntegrationSettings />{preview && <MetricsSettings />}</>}
       {tab === "change-reviews" && <OrgChangeReviewSettings />}
 
         {tab === "environments" && <OrgEnvironmentsSection />}

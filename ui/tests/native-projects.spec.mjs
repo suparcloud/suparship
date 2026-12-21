@@ -442,3 +442,31 @@ test("project settings disclose source access and isolate release controls", asy
   await expect(main.getByRole("table",{name:"Service releases"})).toBeVisible();
   expect(writes).toEqual([]);
 });
+
+test("service trends aggregate cluster samples and preserve missing intervals", async ({page}) => {
+  const {writes}=await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  const ranges=[];
+  await page.route("**/apps/shipnotes/resources?*",route=>{
+    ranges.push(new URL(route.request().url()).searchParams.get("range"));
+    return route.fulfill({json:["east","west"].map((cluster,i)=>{
+      const usage={cpuMilli:i+2,memoryBytes:1048576};
+      return {cluster,usage,restarts:i,history:[100,115,200,215].map(at=>({at,usage,restarts:i}))};
+    })});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=metrics");
+  const chart=page.getByRole("region",{name:"Resource charts"});
+  await expect(chart.getByText("5 mCPU",{exact:true})).toBeVisible();
+  await expect(chart.getByRole("img",{name:"CPU usage trend"}).locator("polyline")).toHaveCount(2);
+  const slider=chart.getByRole("slider",{name:"CPU usage sample"});
+  await expect(slider).toHaveAttribute("aria-valuetext",/east 2 mCPU, west 3 mCPU/);
+  for(const range of ["15m","6h","24h"]){
+    await chart.getByRole("button",{name:range,exact:true}).click();
+    await expect(slider).toBeVisible();
+    expect(ranges[ranges.length-1]).toBe(range);
+  }
+  await page.locator("main").getByText("Overview",{exact:true}).first().click();
+  await expect(chart.getByRole("img")).toHaveCount(3);
+  await expect(chart.getByRole("slider")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
