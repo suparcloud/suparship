@@ -117,3 +117,13 @@ Start at [General](projects-services.html#-1/-1/General/0) for the demo organiza
 - [Private registries](projects-services.html#-1/-1/Registries/0) covers generic, Amazon ECR and Azure ACR authentication and environment access. [Platform health](projects-services.html#-1/-1/Health/0) shows sample prerequisites, credential status and downloadable JSON and YAML snapshots. [Delivery policies](projects-services.html#-1/-1/Platform/0) remains separate.
 
 Use fictional inputs only. Notification tests, review checks, invitations, credential storage and provider connections are simulated. Downloads include ordinary configuration and variables. The GitOps snapshot uses placeholder secret records and cannot restore a cluster.
+
+### Projects and services
+
+- In [Add service](projects-services.html#0/-1/Templates/0), choose **queue-consumer** to try a template without a developer form. The editor starts with inherited values. Close and reopen to recover a draft, insert a variable or inspect effective YAML, then review each cluster. Only changed keys are saved. Lists replace their inherited list. Removing a key restores its default. Templates with fields keep the guided form.
+- Expand **Variables, secrets & delivery** during creation to supply sample KEY=value entries for all environments or one environment. The existing Variables & secrets page manages overrides after deployment.
+- [Project settings](projects-services.html#0/-1/Settings/0) covers cluster selection, ordering, namespace patterns and simulated API tokens. Projects group services. Use Add service to compose a project and Releases to promote services together.
+- [Service settings](projects-services.html#0/0/Settings/0) keeps routine configuration visible. Expand sections for deployment targets, cluster YAML, release validation, image rules, template changes, previews, notifications and optional peer reviews. Production pipeline changes still require approval.
+- [Compare](projects-services.html#0/1/Compare/0) can copy selected saved settings and non-secret variables in either direction. [Deployments](projects-services.html#0/1/Deployments/0) shows previous releases and supports redeploy and rollback.
+
+The demo uses staging and production for release actions. Additional environments appear in settings. Validation, image discovery, delivery, notifications and reviews use simulated data. No Helm rendering, external writes or live checks run. Reloading resets the demo.
