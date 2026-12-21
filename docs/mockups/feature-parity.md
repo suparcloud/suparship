@@ -105,3 +105,15 @@ The selected cluster supplies the platform values. Project defaults and then Pro
 Open [GitOps repository](projects-services.html#-1/-1/Repo/0). Change provider to see token or username and password fields. Test a draft with fictional credentials, then save. Blank fields retain the saved credential status for the same provider. Switching providers clears draft credentials. The demo discards submitted credentials and simulates connection results locally.
 
 Set a folder such as `delivery/` to preview `delivery/envs/staging/shipnotes/frontend/values.yaml`. New demo commits retain the author, repository, branch and paths used at deployment time. The Argo CD UI URL controls Service links. Advanced settings cover the in-cluster repository address and a simulated registration delay. Clear the delay and save again to demonstrate recovery.
+
+## Organization workflows
+
+Start at [General](projects-services.html#-1/-1/General/0) for the demo organization identity and domain. The existing environment, backend and unified Variables & Secrets workflows remain available from the same navigation.
+
+- [Integrations](projects-services.html#-1/-1/Slack/0) covers Slack alerts, delay, successful deployments, saved-token replacement and disconnection, the Slack test and GitHub preview comments. [Change reviews](projects-services.html#-1/-1/Reviews/0) uses the selected GitOps repository and either the deployment identity or a named Kubernetes Secret.
+- [AI credentials](projects-services.html#-1/-1/AI/0) supports OpenAI and Anthropic Claude. Switch the secrets backend to see key availability change.
+- [Routing](projects-services.html#-1/-1/Routing/0) controls HTTPS and the internal and external ingress, TLS and Gateway API profiles. [Naming](projects-services.html#-1/-1/Naming/0) previews namespace and Argo CD patterns. The Service pattern uses the existing {app} token.
+- [Role bindings](projects-services.html#-1/-1/Bindings/0) summarizes access. Manage teams, members and identity provider group bindings under [Teams](projects-services.html#-1/-1/Teams/0). [Authentication](projects-services.html#-1/-1/Auth/0) includes OIDC, local users and example one-time invitations.
+- [Private registries](projects-services.html#-1/-1/Registries/0) covers generic, Amazon ECR and Azure ACR authentication and environment access. [Platform health](projects-services.html#-1/-1/Health/0) shows sample prerequisites, credential status and downloadable JSON and YAML snapshots. [Delivery policies](projects-services.html#-1/-1/Platform/0) remains separate.
+
+Use fictional inputs only. Notification tests, review checks, invitations, credential storage and provider connections are simulated. Downloads include ordinary configuration and variables. The GitOps snapshot uses placeholder secret records and cannot restore a cluster.

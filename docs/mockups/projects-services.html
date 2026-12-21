@@ -11,7 +11,7 @@ textarea{width:100%;background:#14213a;color:#def1ff;border:0;border-radius:8px;
 #sharedTools select{width:auto}
 #sharedTables .panel{border:0;border-radius:0;overflow:auto}
 .secretBadge{background:#fff8eb;color:#87530d;border:1px solid #f4d9a8;padding:3px 6px;border-radius:5px;font-size:12px}
-#configDrawer{margin:0 0 0 auto;max-width:min(100vw,740px);height:100dvh;max-height:100dvh;border-radius:14px 0 0 14px}
+#configDrawer,#modal.registryDrawer{margin:0 0 0 auto;max-width:min(100vw,740px);height:100dvh;max-height:100dvh;border-radius:14px 0 0 14px}
 #configDrawer.wide{max-width:min(100vw,1100px)}
 #configDrawer::backdrop{background:#18394824}
 #configDrawer footer{position:sticky;bottom:0;background:white;padding:16px 0}
@@ -28,6 +28,18 @@ textarea{width:100%;background:#14213a;color:#def1ff;border:0;border-radius:8px;
 #gitPath,#gitResult{display:block;overflow-wrap:anywhere;margin-top:10px}
 #gitExpiry{color:#975506}
 #gitResult:not(:empty){background:white;border-left:3px solid #168797;padding:12px}
+.orgSettings .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));gap:0 16px}
+.orgSettings label{min-width:0}
+.orgSettings input:not([type=checkbox]),.orgSettings select{width:100%;min-width:0}
+label.check[hidden],#ssoFields[hidden]{display:none}label.check{display:flex;align-items:center;gap:9px;margin:14px 0}
+label.check input{width:auto;margin:0}
+.orgSettings .panel{overflow-wrap:anywhere}
+.orgSettings .panel button{white-space:normal}
+.orgSettings .group{gap:8px}
+.orgSettings .panel p{margin:10px 0}
+.settingsNav{flex-wrap:wrap;gap:4px 17px}
+.settingsNav .tab{padding:7px 0}
+.orgSettings .panel small,.orgSettings .panel code{overflow-wrap:anywhere}
 </style>
 <aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><dialog id="configDrawer" aria-labelledby="drawerTitle"></dialog><div role="status" class="toast" id="toast"></div>
 <script>/* yaml — Copyright Eemeli Aro <eemeli@gmail.com>
@@ -181,7 +193,7 @@ const nav=(l,a,ic,on)=>btn(l,a,'nav '+(on?'active':''),ic)
 $('rail').innerHTML=`<img alt="suparship" src="${logo}"><div class="org">${icon(7,'sm')}<b>${esc(ops.General[0][0])}</b></div>${nav('Projects','go()','LayoutGrid',!p&&tab==='Overview')}${nav('Deployments',"go(-1,-1,'Deployments')",'Rocket',!p&&tab==='Deployments')}${nav('Approvals',"go(-1,-1,'Approvals')",'ListChecks',!p&&tab==='Approvals')}${nav('Templates',"go(-1,-1,'Templates')",'Boxes',tab==='Templates')}<div style="display:${developer?'none':'block'}"><div class="label">Platform</div>${[['Operator','Organization','Cog'],['Manage','Manage templates','Boxes'],['Platform','Delivery policies','ListChecks'],['GitOps','GitOps','GitCompare']].map(([id,l,ic])=>nav(l,`go(-1,-1,'${id}')`,ic,!p&&tab===id)).join('')}</div><div class="label">Projects</div>${projects.map((x,i)=>nav(icon(x.m,'sm')+x.name,'go('+i+')','',pi===i)).join('')}<div class="push"></div>${nav('Switch role','switchPerspective()','Cog',false)}${nav('Demo guide','guide()','CircleHelp',false)}<div class="divider"></div><div class="row" style="padding:0 8px"><span class="icon avatar">AM</span><div><b>Alex Morgan</b><small>${developer?'Developer':'Platform engineer'}</small></div></div>`
 $('bar').innerHTML=btn('',"$('rail').classList.toggle('show')",'menu flat','Menu')+btn('Projects','go()','flat','Layers')+(p?`<span class="sep">/</span>${btn(p.name,'go('+pi+')','flat')}`:'')+(s?`<span class="sep">/</span><b>${s.name}</b>`:'')+`<div class="push"></div>`+btn('Interactive demo','guide()','demo flat','CirclePlay')+btn('','guide()','flat','CircleHelp')
 document.title=(s?.name||p?.name||'Projects')+' • Suparship'
-$('main').innerHTML='<section>'+(!p?dashboard():workspace())+'</section>';if($('repoConfig'))previewRepo();if($('origins'))resolvePane();if($('fieldList'))fieldList();if($('identity')&&model){$('identity').readOnly=!!model.rev||savedDrafts.has(model.name)||upstreams.has(model.name);$('cv').readOnly=upstreams.has(model.name)}
+$('main').innerHTML='<section>'+(!p?dashboard():workspace())+'</section>';if($('projectPattern'))showNaming();if($('repoConfig'))previewRepo();if($('origins'))resolvePane();if($('fieldList'))fieldList();if($('identity')&&model){$('identity').readOnly=!!model.rev||savedDrafts.has(model.name)||upstreams.has(model.name);$('cv').readOnly=upstreams.has(model.name)}
 $('bar').lastElementChild.setAttribute('aria-label','Demo guide');$('bar').firstElementChild.setAttribute('aria-label','Navigation')
 }
 function activity(rows){return rows.length?table(['Service','Environment','Release','Status','Time',''],rows.map(([a,b,e,v,time])=>{let x=projects[a],y=x.services[b];return [`<div class="row">${icon(y.k,'sm')}<div><b>${y.name}</b><small>${x.name}</small></div></div>`,envName(e),`<code>${y.resolved?'Release ':y.k===3?'PostgreSQL ':'v'}${v}</code>`,ok('Deployed'),time,btn('Details',`detail(${a},${b},${e},'${v}')`,'flat link')]})):'<div class="panel pad">No deployments in this environment yet.</div>'}
@@ -209,21 +221,26 @@ if(!ready)return header+'<div class="panel pad"><h2>Awaiting first promotion</h2
 let rows=historyRows.filter(a=>a[0]===pi&&(si<0||si===a[1])&&a[2]===env)
 if(tab==='Deployments')return header+activity(rows)
 if(tab==='Releases')return header+title('Staging → Production',btn('Review release','review()','primary'))+compare(p.services.map((_,i)=>i))+title('Production history')+activity(historyRows.filter(a=>a[0]===pi&&a[2]===1))
-if(tab==='Previews')return header+title('Preview environments',btn('Create preview','preview()','primary','Plus'))+(p.previews.length?table(['Branch','Status','Staging'],p.previews.map((v,i)=>[v,ok('Ready'),btn(p.pin===v?'Unpin':'Pin to staging',`pin(${i})`)])):'<div class="panel pad">Create an isolated environment to review a branch before release.</div>')
-if(tab==='Access')return header+title('Project access',btn('Grant access','teamGrant()','','Plus'))+table(['Member','Role',''],[['Alex Morgan','Admin','You'],...(p.grants||[]).map((a,i)=>[a[0],a[1],btn('Remove',`p.grants.splice(${i},1);render()`)])])
+if(tab==='Previews')return header+title('Preview environments',btn('Create preview','preview()','primary','Plus'))+(p.previews.length?table(['Branch','URL','Status','Staging'],p.previews.map((v,i)=>[v,esc((orgDemo.secure?'https://':'http://')+v.toLowerCase().replace(/[^a-z0-9-]/g,'-')+'.'+slug(p)+'.'+defaults.domain),ok('Ready'),btn(p.pin===v?'Unpin':'Pin to staging',`pin(${i})`)])):'<div class="panel pad">Create an isolated environment to review a branch before release.</div>')
+if(tab==='Access')return header+title('Project access',btn('Grant access','teamGrant()','','Plus'))+table(['Member','Role',''],[['Alex Morgan','Admin','You'],...orgDemo.bindings.filter(r=>r[0]==='*'||r[0]===slug(p)).map(r=>[esc(r[2]),esc(r[3]),esc(r[1])]),...(p.grants||[]).map((a,i)=>[a[0],a[1],btn('Remove',`p.grants.splice(${i},1);render()`)])])
 if(tab==='Variables')return header+workloadPanel()
 if(tab==='Logs')return header+title('Runtime logs',`<div class="search">${I('Search')}<input aria-label="Filter logs" placeholder="Filter logs" oninput="logs(this.value)"></div>`)+'<pre id="logs">'+logText('')+'</pre>'
 if(tab==='Metrics')return header+stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],['Restarts',0]])+title('Resource usage · last hour')+`<div class="panel pad stack">${['CPU','Memory'].map((v,i)=>`<div class="between"><b>${v}</b>${spark(i)}</div>`).join('')}</div>`
 if(tab==='Storage'&&s.resolved&&!s.resolved[env].persistence?.enabled)return header+'<p>Persistence disabled in this environment.</p>'
 if(tab==='Storage')return header+title('Persistent volume',btn('Create backup','backup()','','Archive'))+`<div class="panel pad"><div class="between"><b>${p.name.toLowerCase()}-${s.name}</b>${ok('Bound')}</div><div class="statbar"><div style="width:${Math.min(100,320/s.values[env])}%"></div></div>${Math.min(3.2,s.values[env])} GiB sample usage · Capacity ${s.resolved?esc(s.resolved[env].persistence?.size):s.values[env]+' GiB'}</div>`+title('Backups')+table(['Created','Type','Status'],[...(s.backups?.[env]||[]).map(()=>['Just now','Manual',ok('Complete')]),['Today, 02:00 UTC','Scheduled',ok('Complete')]])
-if(tab==='Networking')return header+title('Endpoints')+table(['Type','Address','Port'],[['Public',domain(),443],['Internal',s.name+'.internal',8080]])
+if(tab==='Networking')return header+title('Endpoints')+table(['Type','Address','Port'],[['Public',domain(),orgDemo.secure?443:80],['Internal',s.name+'.internal',8080]])
 if(tab==='Compare')return header+compareEnv()
 if(tab==='Infrastructure')return header+infra()
 if(tab==='Settings')return header+settings()
 if(s)return header+`<div class="panel pad"><div class="between"><h2>Current deployment</h2>${ok()}</div><div class="divider"></div><div class="grid"><div><small>Image</small><b>${s.resolved?esc(s.resolved[env].image?.repository?String(s.resolved[env].image.repository)+':'+String(s.resolved[env].image.tag):'Chart-defined'):db?'postgres:16.4':p.name.toLowerCase()+'/'+s.name+':'+s.versions[env]}</b></div><div><small>Replicas</small><b>${s.rep[env]}/${s.rep[env]} ready</b></div><div><small>${db?'Internal host':'Endpoint'}</small><b class="wrap">${domain()}</b></div></div></div>${stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],[db?'Storage':'Restarts',db?(s.resolved?esc(s.resolved[env].persistence?.size||'—'):'3.2 GiB'):0]])}${title('Environments')}${table(['Environment','Version','Health','Replicas',''],[0,1].map(e=>[envName(e),ver(s,e),s.versions[e]?ok():'Pending',s.versions[e]?s.rep[e]+'/'+s.rep[e]:'—',btn('View logs',`env=${e};go(pi,si,'Logs')`,'flat link')]))}${title('Recent deployments')}${activity(rows)}`
 return header+title('Services · '+p.services.length,btn('Compare releases',"go(pi,-1,'Releases')",'flat link','GitCompare'))+`<div class="grid">${p.services.map((y,i)=>`<button class="card" onclick="go(pi,${i})"><div class="between"><div class="row">${icon(y.k)}<div><h3>${y.name}</h3><small>${y.chart[env].name+' · '+y.chart[env].version}</small></div></div>${y.versions[env]?ok():'Pending'}</div><div class="divider"></div><div class="between"><div><b>${ver(y,env)}</b><small>${y.versions[env]?y.rep[env]+' replicas · '+y.cpu+'% CPU':'Awaiting approval'}</small></div>${y.versions[env]?spark(y.k):''}</div></button>`).join('')||'<div class="panel pad">Add your first service to deploy to staging.</div>'}</div>`+title('Recent deployments')+activity(rows.slice(0,4))
 }
-function domain(){return s.k>=2?s.name+'.internal':s.name+'.'+(env?'':'staging.')+p.name.toLowerCase()+'.example.com'}
+function domain(){
+ if(s.k>=2)return s.name+'.internal'
+ const n=stage(env),cluster=ops.Clusters.find(r=>r[0]===activeFor(n))
+ const base=cluster?.[5]?.external?.[2]||cluster?.[2]||orgDemo.routing.external?.[2]||envRow(n)?.[6]||defaults.domain
+ return esc((orgDemo.secure?'https://':'http://')+s.name+'.'+(env?'':'staging.')+slug(p)+'.'+base)
+}
 function logText(q){return ['Starting '+s.name+' '+ver(s,env),'Configuration loaded','Connected to private network','Health probe passed',s.k===3?'Database ready for connections':'Ready to accept work','Health probe passed','Heartbeat OK'].map((t,i)=>'12:0'+i+':14  INFO  '+t).filter(t=>t.toLowerCase().includes(q.toLowerCase())).join('\n')||'No matching entries'}
 function logs(q){$('logs').textContent=logText(q)}
 function settings(){if(s.resolved)return chartSettings()
@@ -294,7 +311,7 @@ const commits=[]
 const slug=x=>x.name.toLowerCase().replaceAll(' ','-')
 const stage=e=>e===2?'preview':e?'prod':'staging'
 const pathFor=(x,y,e)=>`${ops.Repo[0][2]}/${stage(e)}/${slug(x)}/${y.name}/values.yaml`
-const appFor=(x,y,e)=>[slug(x),y.name,stage(e)].join('-')
+const appFor=(x,y,e)=>expandOrg(orgDemo.naming.argoPattern||'{project}-{app}-{cluster}',slug(x),y.name,stage(e),activeFor(stage(e)))
 function bind(y,t,value=t.value){
  y.chart=[t,t]
  y.values=[value,value]
@@ -379,16 +396,16 @@ function infra(){
 kind: ${kind}
 metadata:
   name: ${s.name}
-  namespace: ${slug(p)}-${stage(env)}
+  namespace: ${esc(workloadNamespace(slug(p),s.name,stage(env),activeFor(stage(env))))}
 spec:
   replicas: ${s.rep[env]}</pre></div></div>
  ${title('Resources and events')}
  ${table(['Resource','Status','Latest event'],[[kind+'/'+s.name,ok('Ready'),'Rollout complete'],['Pod/'+s.name+'-0',ok('Running'),'Readiness check passed']])}`}`
 }
 function platform(){
- return `<h1>Delivery policies</h1><p>Acme Studio · Defaults for published templates</p>
+ return `<h1>Delivery policies</h1><p>${esc(ops.General[0][0])} · Defaults for published templates</p>
  ${title('Environment pipeline')}
- ${table(['Environment','Cluster','Argo CD','Kargo'],[['Staging','kind-demo','Automatic sync','Verify health'],['Production','kind-demo','Automatic sync','Approval required']])}
+ ${table(['Environment','Cluster','Argo CD','Kargo'],namesEnv().map(n=>[n,deployTo(n).join(', ')||'Unassigned','Automatic sync',n==='prod'?'Approval required':'Verify health']))}
  ${title('Release controls')}
  <div class="panel pad"><h3>One Application per Service and environment</h3><p>Each Application follows its own environment path in ${esc(gitSettings.url)}.</p><div class="divider"></div>
  <h3>Promotion scope</h3><p>Promote one Service or all changed Services in a single Project commit. Each Application reconciles independently.</p><div class="divider"></div>
@@ -596,7 +613,7 @@ function resolveChart(t,inputs,x,e,ctx=defaults,target,serviceName='service'){
  for(let f of t.fields)if(Object.hasOwn(inputs,f.path))for(let k of [f.path,...(f.mirrors||[])])writePath(a,k,inputs[f.path])
  if(t.example==='postgres'&&!scopedRows('Secrets',n,c).some(r=>r[0]==='POSTGRES_PASSWORD'))throw Error('Bind POSTGRES_PASSWORD in Platform operations first');if(t.example==='postgres'&&(!a.envFrom?.secrets?.length||a.auth?.password))throw Error('Leave auth.password empty and use a Secret reference')
  if(t.example==='postgres'&&a.persistence?.enabled&&!/^[1-9][0-9]*(Gi|Mi|Ti)$/.test(a.persistence.size))throw Error('Use a volume size such as 10Gi')
- const prefix=(envRow(n)?.[7]||'{app}-{env}').replaceAll('{app}',slug(x)).replaceAll('{project}',slug(x)).replaceAll('{env}',name)
+ const prefix=workloadNamespace(slug(x),serviceName,name,c)
  const values=new Map(scopedRows('Variables',n,c).map(([k,,v])=>['vars.'+k,v]))
  for(let [k,v] of Object.entries({cluster:c,env:name,app:slug(x),component:serviceName,namespace:prefix,baseDomain:ops.Clusters.find(r=>r[0]===c)?.[2]||envRow(n)?.[6]||ctx.domain,configMapName:prefix+'-config',secretName:prefix+'-secrets',imageTag:a.image?.tag||'stable'}))values.set('platform.'+k,v)
  return JSON.parse(JSON.stringify(a,(k,v)=>typeof v==='string'?v.replace(/[(][(]([a-zA-Z0-9_.]+)[)][)]/g,(token,id)=>values.get(id)??token):v))
@@ -670,29 +687,13 @@ const ops={
  Secrets:[['POSTGRES_PASSWORD','Organization','shipnotes-db.password'],['CACHE_TOKEN','env/prod','demo-cache.token']],
  Backend:[['Kubernetes','suparship-system','secret-reader']],
  Repo:[['https://github.com/acme/platform-gitops.git','main','envs','gitops-auth']],
- Registries:[['ghcr.io','acme','registry-pull']],
- Slack:[['#deployments','Releases','slack-webhook']],
- AI:[['OpenAI','gpt-4.1','assistant-key']],
  Teams:[['VoiceAI','alex@example.org','Developer'],['Platform','ops@example.org','Admin']],
- Auth:[['OIDC','https://id.example.org','suparship','oidc-client']],
- General:[['Acme Studio','demo.example','Required']],
+ General:[['Acme Studio','demo.example']],
 }
 const pagesOps={
- General:['Organization','Display name','Base domain','Change reviews'],
- Environments:['Environments','Name','Order','Clusters'],
- Clusters:['Clusters','Name','Location','Base domain'],
- Variables:['Variables &amp; secrets','Variable','Scope','Value'],
- Secrets:['Secret references','Environment key','Scope','Secret name.key'],
- Backend:['Secrets backend','Provider','Vault or namespace','Credential reference'],
- Repo:['GitOps repository','Repository','Branch','Values directory','Credential reference'],
- Registries:['Container registries','Registry','Namespace','Pull secret'],
- Slack:['Slack','Channel','Events','Webhook reference'],
- AI:['AI integration','Provider','Model','API key reference'],
- Teams:['Teams','Team','Members','Role'],
- Auth:['Authentication','Method','Issuer URL','Client ID','Secret reference']
+ General:['General'],Environments:['Environments'],Clusters:['Clusters'],Variables:['Variables &amp; secrets'],Secrets:['Secret references'],Backend:['Secrets backend'],Repo:['GitOps repository'],Registries:['Container registries'],Slack:['Integrations'],Reviews:['Change reviews'],AI:['AI credentials'],Teams:['Teams'],Auth:['Authentication'],Routing:['Routing'],Naming:['Naming'],Bindings:['Role bindings'],Health:['Platform health']
 }
-const groupsOps=[['Infrastructure','General','Environments','Clusters'],['Configuration','Variables','Backend'],['Delivery','Repo','Registries','Slack','AI'],['Access','Teams','Auth']]
-const singleOps=['General','Backend','Repo','Slack','AI','Auth']
+const groupsOps=[['Organization','General','Slack','Reviews','AI'],['Infrastructure','Environments','Clusters','Routing','Naming'],['Configuration','Variables','Backend','Health'],['Delivery','Repo','Registries'],['Access','Bindings','Teams','Auth']]
 const namesEnv=()=>[...ops.Environments].sort((a,b)=>+a[1]-b[1]).map(r=>r[0])
 const targetsFor=n=>(envRow(n)?.[2]||'').split(',').map(v=>v.trim()).filter(Boolean)
 const choices=(id,items,selected,action='')=>`<select id="${id}" aria-label="${id}" onchange="${action}">${items.map(v=>`<option ${v===selected?'selected':''}>${esc(v)}</option>`).join('')}</select>`
@@ -700,40 +701,16 @@ const opLink=k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'nav '+(k===tab?'active':'
 function operator(){
  const key=tab==='Context'?'Operator':tab==='Secrets'?'Variables':tab
  let header=`<div class="head"><div><h1>Platform operations</h1><p>${esc(ops.General[0][0])} · Simulated settings in this tab</p></div>${btn('Template builder',"go(-1,-1,'Builder')",'primary','Boxes')}</div>
- <div class="tabs">${btn('Overview',"go(-1,-1,'Operator')",'tab '+(key==='Operator'?'active':''))}${groupsOps.flatMap(g=>g.slice(1)).map(k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'tab '+(key===k?'active':''))).join('')}</div>`
+ <div class="tabs settingsNav">${btn('Overview',"go(-1,-1,'Operator')",'tab '+(key==='Operator'?'active':''))}${groupsOps.flatMap(g=>g.slice(1)).map(k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'tab '+(key===k?'active':''))).join('')}</div>`
  let pipeline=`<div class="panel pad"><div class="between"><h2>Environment order</h2>${btn('Manage',"go(-1,-1,'Environments')",'flat link')}</div><div class="flow">${namesEnv().map((n,i)=>`<div class="trace"><small>Order ${ops.Environments.find(a=>a[0]===n)[1]}</small><h3>${n}</h3><p>${deployTo(n).join(' · ')||'Unassigned'}</p></div>`).join(I('ArrowRight'))}</div><p>All environments are available in the builder. The release demo covers staging and prod.</p></div>`
  if(key==='Environments')return header+environmentsPage()
  if(key==='Clusters')return header+clustersPage()
  if(key==='Variables')return header+sharedPanel()
  if(key==='Repo')return header+repositoryPage()
  if(key==='Backend')return header+backendPage()
- if(key==='Operator')return header+pipeline+`<div class="grid title">${groupsOps.map(([label,...keys],i)=>`<div class="panel pad">${icon([7,2,4,5][i])}<h2 style="margin:12px 0">${label}</h2>${keys.map(opLink).join('')}</div>`).join('')}</div>`
- let [heading,...cols]=pagesOps[key]
- const hint={Variables:'Cluster values take precedence over environment and organization variables. Insert ((vars.NAME)) into Helm overrides.',Secrets:'References only. Bind a key at runtime via ((platform.secretName)). Secret contents never appear in the values preview.',Backend:'Select the simulated runtime provider. Changing it does not migrate data.',Clusters:'Register a cluster here, then assign it to one or more environments.',Teams:'Teams can be granted access from a Project’s Access tab.',Repo:'The GitOps history shows simulated changes under this repository and branch.',General:'Change reviews are separate from production promotion approval.'}
- return header+title(heading,singleOps.includes(key)?'':btn('Add',`opEdit('${key}')`,'primary','Plus'))+
- table([...cols,''],ops[key].map((row,i)=>[...row.map(esc),btn('Edit',`opEdit('${key}',${i})`)]))+
- `<p>${hint[key]||'Example configuration only. No external requests or real credentials.'}</p><br>${btn('All settings',"go(-1,-1,'Operator')") } ${['Variables','Secrets','Clusters','Environments'].includes(key)?btn('Test in Worker',"startChart('worker')",'','ArrowRight'):''}`
-}
-function opEdit(k,i=-1){
- const [heading,...cols]=pagesOps[k],row=ops[k][i]||[]
- const enums={'Variables1':['Organization',...namesEnv().map(n=>'env/'+n),...ops.Clusters.map(c=>'cluster/'+c[0])],Backend0:['Kubernetes','1Password','Vault'],Auth0:['OIDC','Local'],Teams2:['Viewer','Developer','Admin'],General2:['Required','Optional'],Slack1:['Releases','Failures','All events']}
- enums.Secrets1=enums.Variables1
- modal(heading,`<p>Use fictional values and credential references only.</p>`+cols.map((l,j)=>{
- const id='op'+j
- if(enums[k+j])return `<label>${l}${choices(id,enums[k+j],row[j])}</label>`
- return `<label>${l}<input id="${id}" required maxlength="120" value="${esc(row[j]||'')}" ${j===0&&i>=0&&['Environments','Clusters'].includes(k)?'readonly':''}></label>`
- }).join('')+'<p id="opError" role="alert"></p>','Save',`opSave('${k}',${i})`)
-}
-function opSave(k,i){
- let row=pagesOps[k].slice(1).map((_,j)=>$('op'+j)?.value.trim()||'')
- const error=t=>$('opError').textContent=t
- if(row.some(v=>!v)||row.some(v=>/[<>"'&]/.test(v)))return error('Complete all fields and choose at least one target. Use plain text.')
- if(['Variables','Secrets'].includes(k)&&!/^[A-Z][A-Z0-9_]*$/.test(row[0]))return error('Use uppercase environment keys.')
- if(k==='Secrets'&&!/^[a-z0-9-]+[.][A-Za-z0-9_-]+$/.test(row[2]))return error('Use name.key')
- if(ops[k].some((v,j)=>j!==i&&v[0]===row[0]&&(!['Variables','Secrets'].includes(k)||v[1]===row[1])))return error('Already registered in this scope.')
- if(i<0)ops[k].push(row);else ops[k][i]=row
- defaults.domain=ops.General[0][1]
- closeModal();render();msg('Demo settings saved')
+ if(key==='Operator')return header+pipeline+`<div class="grid title">${groupsOps.map(([label,...keys],i)=>`<div class="panel pad">${icon([7,2,4,5,1][i])}<h2 style="margin:12px 0">${label}</h2>${keys.map(opLink).join('')}</div>`).join('')}</div>`
+ const page={General:generalPage,Slack:integrationsPage,Reviews:reviewPage,AI:aiPage,Routing:routingPage,Naming:namingPage,Bindings:bindingsPage,Teams:teamsPage,Auth:authPage,Registries:registriesPage,Health:platformPage}[key]
+ return header+'<div class="orgSettings">'+page()+'</div>'
 }
 function scopedRows(k,n,c){return sharedRows(k,n,c)
 }
@@ -830,7 +807,7 @@ function openSynced(i,n){
  if(saved>=0)return editPublished(saved);model={...sample(n),name,origin:a.type,source:a.name,ref:a.url,rev:0,category:types[sample(n).k]};upstreams.set(name,cloneData(model));phase=5;go(-1,-1,'Builder')
 }
 function teamGrant(){
- modal('Grant project access',`<label>Team${choices('team',ops.Teams.map(a=>a[0]))}</label>${edit('person','Team or person',ops.Teams[0][0])}${choices('projectRole',['Viewer','Developer','Admin'],'Developer')}`,'Grant access',"(p.grants??=[]).push([esc($('person').value),$('projectRole').value]);closeModal();render()")
+ modal('Grant project access',`<label>Team${choices('team',ops.Teams.map(a=>a[0]))}</label>${edit('person','Team or person',ops.Teams[0]?.[0]||'')}${choices('projectRole',['Viewer','Developer','Admin'],'Developer')}`,'Grant access',"(p.grants??=[]).push([esc($('person').value),$('projectRole').value]);closeModal();render()")
  $('team').onchange=()=>$('person').value=$('team').value
 }
 
@@ -1584,7 +1561,7 @@ function clustersPage(){
  <section class="panel pad title"><div class="between"><div><h2>${esc(label||c)}</h2><small>${c}</small></div>${ok('Connected')}</div>
  <p style="overflow-wrap:anywhere">${esc(url||serverFor(c))} · ESO namespace <code>${esc(eso||'external-secrets')}</code> · ${esc(domain||'Inherited domain')}</p>
  <div class="flow">${boundTo(c).map(n=>btn(n+' · '+(activeFor(n)===c?'Active':deployTo(n).includes(c)?'Fan-out':'Standby'),`editEnvironment('${n}')`)).join('')||btn('Assign in Environments',"go(-1,-1,'Environments')")}</div>
- <div class="group">${btn('Overrides',`openOverrides('','${c}')`)}${btn('Routing',`editRouting(${i})`)}${btn('Refresh cert',`refreshDemoCert(${i})`)}${btn('Remove',`dropInfra('Clusters','${c}')`,'flat')}</div>
+ <div class="group">${btn('Overrides',`openOverrides('','${c}')`)}${btn('Cluster routing',`editRouting(${i})`)}${btn('Refresh cert',`refreshDemoCert(${i})`)}${btn('Remove',`dropInfra('Clusters','${c}')`,'flat')}</div>
  ${cert?`<small>Sealing certificate refreshed · ${cert}</small>`:''}</section>`).join('')
 }
 function refreshDemoCert(i){
@@ -1641,6 +1618,7 @@ function dropInfra(kind,n){
  const cluster=kind==='Clusters'
  const reason=cluster&&boundTo(n).length?'Unassign this cluster from '+boundTo(n).join(', ')+' first.':
  !cluster&&['staging','prod'].includes(n)?'Demo Services use this environment.':
+ !cluster&&orgDemo.registries.some(r=>r.envs.includes(n))?'Remove this environment from registry access first.':
  !cluster&&backendDemo.onepassword.bindings.has(n)?'Remove the vault binding first.':
  [...ops.Variables,...ops.Secrets].some(r=>r[1].split('/').some((v,i,a)=>v===n&&a[i-1]===(cluster?'cluster':'env')))?'Remove scoped variables and secrets first.':''
  if(reason)return modal('In use · '+n,'<p>'+reason+'</p>')
@@ -1747,6 +1725,304 @@ function applyRepo(save){
  ops.Repo[0]=[g.url,g.branch,gitRoot(g.folder),g.credentials?'gitops-auth':'']
  render()
  report(g.pending?'Configuration saved. Argo CD will pick up the repository Secret when available.':'GitOps configuration saved and applied in this demo.')
+}
+
+
+const orgDemo={
+ notifications:{slack:true,channel:'C0123456789',delay:10,success:false,bot:true,github:true,repository:'acme/shipnotes',pat:true},
+ review:{method:'Deployment identity',tokenKey:'token'},
+ ai:{provider:'OpenAI',model:'gpt-4.1',backend:'k8s'},
+ naming:{},secure:true,routing:{},
+ bindings:[['*','Team','Platform','org_admin'],['shipnotes','Team','VoiceAI','developer']],
+ users:[['alex@example.org','Active']],
+ oidc:{enabled:true,issuer:'https://id.example.org',client:'suparship',redirect:'https://studio.example.org/api/v1/auth/oidc/callback',scopes:'openid profile email groups',username:'email',groups:'groups',saved:true},
+ registries:[{name:'Acme images',host:'ghcr.io',enabled:true,provider:'Generic registry',method:'Username and password',envs:[],stored:true,username:'acme'}]
+}
+const orgInput=(id,label,value='',hint='',type='text')=>`<label>${label}<input id="${id}" type="${type}" autocomplete="off" value="${esc(value)}" placeholder="${esc(hint)}"></label>`
+const orgSecret=(id,label,saved)=>orgInput(id,label,'',saved?'Saved · Leave blank to keep':'Fictional credential only','password')
+const orgToggle=(id,label,on,action='')=>`<label class="check"><input type="checkbox" id="${id}" ${on?'checked':''} onchange="${action}"> ${label}</label>`
+const orgSelect=(id,label,options,v,action='')=>`<label>${label}${choices(id,options,v,action)}</label>`
+const orgCard=(heading,body)=>`<section class="panel pad title"><h2>${heading}</h2>${body}</section>`
+const orgFields=keys=>Object.fromEntries(keys.split(' ').map(k=>[k,infraValue(k)]))
+const checked=id=>$(id).checked
+const orgActions=(label,action)=>`<div class="group title">${btn(label,action,'primary')+btn('Discard changes','render()')}</div>`
+function generalPage(){
+ return orgCard('Organization details',`<p>Organization name · acme</p><small>Created 4 February 2025 · Demo organization</small>
+ <div class="grid">${infraField('orgDisplay','Display name',ops.General[0][0])+infraField('orgDomain','Base domain',ops.General[0][1])}</div>
+ ${orgActions('Save details','saveDetails()')}`)+title('Organization settings')+`<div class="grid">${['Slack','Reviews','Environments','Backend','AI','Variables','Routing','Naming','Bindings'].map(opLink).join('')}</div>`
+}
+function saveDetails(){
+ if(!infraValue('orgDisplay')||!validDomain(infraValue('orgDomain')))return msg('Enter a display name and domain')
+ defaults.domain=infraValue('orgDomain')
+ ops.General[0]=[infraValue('orgDisplay'),defaults.domain]
+ doneInfra('Organization updated')
+}
+const validDomain=v=>/^[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(v)
+function integrationsPage(){
+ const g=orgDemo.notifications
+ return `<div oninput="$('testSlack').disabled=true;$('alertStatus').textContent='Save changes before testing.'">
+ <p>Deployment notifications · Credentials use ${esc(ops.Backend[0][0])}. Projects can override notification defaults.</p>
+ ${orgCard('Slack',orgToggle('slack','Send deployment alerts to Slack',g.slack)+
+ `<div class="grid">${infraField('channel','Default channel ID',g.channel)+orgSecret('bot','Bot token',g.bot)}</div>
+ <p>Invite the bot with chat:write. Failures and recoveries trigger alerts. Failed promotions report immediately.</p>
+ ${g.bot?orgToggle('clearBot','Disconnect saved token (disable Slack first)'):''}
+ ${orgToggle('success','Also notify on successful deployments',g.success)}
+ ${orgInput('delay','Default deployment alert delay (minutes)',g.delay,'1–1440','number')}
+ <button type="button" id="testSlack" onclick="testNotification()">Send Slack test message</button><p id="alertStatus" role="status"></p>`)}
+ ${orgCard('GitHub previews',orgToggle('github','Update preview pull requests on GitHub',g.github)+
+ `<div class="grid">${infraField('repository','Default repository',g.repository,'owner/repository')+orgSecret('pat','Personal access token',g.pat)}</div>
+ <p>Grant permission to comment on pull requests in selected repositories.</p>
+ ${g.pat?orgToggle('clearPat','Disconnect saved token (disable GitHub first)'):''}`)}
+ ${orgActions('Save integrations','saveNotifications()')}</div>`
+}
+function testNotification(){
+ const g=orgDemo.notifications
+ $('alertStatus').textContent=g.bot&&g.channel?'Simulated test delivered to '+g.channel:'Configure a channel and token first.'
+}
+function saveNotifications(){
+ const g=orgDemo.notifications,next=orgFields('channel repository delay')
+ if(next.delay&&(!Number.isInteger(+next.delay)||next.delay<1||next.delay>1440))return msg('Enter a delay from 1 to 1440 minutes')
+ if(next.repository&&!/^[\w.-]+\/[\w.-]+$/.test(next.repository))return msg('Use owner/repository')
+ next.success=checked('success')
+ for(const [flag,key,clear] of [['slack','bot','clearBot'],['github','pat','clearPat']]){
+ next[flag]=checked(flag)
+ next[key]=!$(clear)?.checked&&(!!infraValue(key)||g[key])
+ if(next[flag]&&!next[key])return msg('Provide a token or disable '+flag+' before disconnecting')
+ }
+ orgDemo.notifications=next;doneInfra('Integrations saved')
+}
+function reviewPage(){
+ const g=orgDemo.review
+ return orgCard('Organization change reviews',`<p>GitOps repository · ${esc(gitSettings.url)} · ${esc(gitSettings.branch)}</p>
+ <p>Service editors can review changes. Peer review is optional. Direct saves remain available.</p>
+ ${orgSelect('method','Argo CD authentication',['Deployment identity','Kubernetes Secret'],g.method,"$('reviewSecret').hidden=this.selectedIndex===0")}
+ <div id="reviewSecret" ${g.method==='Deployment identity'?'hidden':''}>
+ <p>Reference a Secret in suparship-system annotated with suparship.io/argocd-server. Enter the key name only.</p>
+ ${infraField('server','Argo CD hostname',g.server)+infraField('existingSecret','Secret name',g.existingSecret)+infraField('tokenKey','Token key',g.tokenKey)}</div>
+ <p>Checking simulates a commit status on the current revision. Reviews use pull request comments for diffs and refresh automatically. Existing merge rules apply.</p>
+ <div class="group title">${btn('Check and save connection','verifyReview()','primary')+btn('Reload connections','render()')+btn('Open GitOps settings',"go(-1,-1,'Repo')")}</div><p role="status" id="reviewStatus"></p>`)
+}
+function verifyReview(){
+ const g=orgFields('method server existingSecret tokenKey')
+ const status=$('reviewStatus')
+ if(gitSettings.pending||!gitSettings.credentials)return status.textContent='Check GitOps credentials and Argo CD registration.'
+ if(g.method==='Kubernetes Secret'&&(!validDomain(g.server)||!validDomain(g.existingSecret)||!g.tokenKey))return status.textContent='Check the hostname, Secret name and token key.'
+ orgDemo.review=g.method==='Deployment identity'?{method:g.method,tokenKey:'token'}:g
+ status.textContent='Simulated checks passed · Connection saved'
+}
+function aiPage(){
+ const g=orgDemo.ai
+ return orgCard('AI credentials',`<p>${g.provider} · ${g.backend===backendDemo.active?'Key stored':'Key unavailable in current backend'} · ${esc(ops.Backend[0][0])}</p>
+ <p>One provider is active at a time. Switching providers leaves the previous key in the backend.</p>
+ ${orgSelect('aiProvider','Provider',['OpenAI','Anthropic Claude'],g.provider,"$('aiKey').value='';$('aiModel').value=''")}
+ ${infraField('aiModel','Model ID',g.model)+orgSecret('aiKey','API key',false)}
+ ${orgActions('Save credentials','saveAI()')}`)
+}
+function saveAI(){
+ if(!infraValue('aiModel')||!infraValue('aiKey'))return msg('Enter a model and fictional key')
+ orgDemo.ai={provider:infraValue('aiProvider'),model:infraValue('aiModel'),backend:backendDemo.active}
+ doneInfra('AI credentials saved')
+}
+
+const namingPresets={projectPattern:['{project}-{env}','{project}'],servicePattern:['{project}-{app}-{env}','{project}-{app}','{app}'],argoPattern:['{project}-{app}-{cluster}','{project}-{app}-{env}-{cluster}']}
+function workloadNamespace(project,service,n,c){
+ const pattern=envRow(n)?.[7]||orgDemo.naming.servicePattern||orgDemo.naming.projectPattern
+ return pattern?expandOrg(pattern,project,service,n,c):project+'-'+n
+}
+const namingFields=[
+ ['projectPattern','Project namespace pattern','{project}-{env}',['org','project','env']],
+ ['servicePattern','Service namespace pattern','{project}-{app}-{env}',['org','project','app','env']],
+ ['argoPattern','Argo CD Application name pattern','{project}-{app}-{cluster}',['project','app','env','cluster']]
+]
+function expandOrg(pattern,project,app,env,cluster){
+ return pattern.replace(/\{(org|project|app|env|cluster)\}/g,(_,k)=>({org:'acme',project,app,env,cluster})[k])
+}
+function namingPage(){
+ return orgCard('Namespace naming',`<p>Environment overrides take precedence. The legacy {app} token names the Service. Blank namespace patterns omit the environment on dedicated clusters.</p>
+ ${namingFields.map(([id,label,fallback,tokens])=>`<div oninput="showNaming()">${infraField(id,label,orgDemo.naming[id],fallback)}
+ <div class="group">${namingPresets[id].map(v=>btn(v,`$('${id}').value='${v}';showNaming()`,'flat link')).join('')}</div>
+ <small>${tokens.map(k=>'{'+k+'}').join(' · ')}</small><p id="${id}Example"></p></div>`).join('')}
+ ${orgActions('Save patterns','saveNaming()')}`)
+}
+function showNaming(){
+ let valid=true
+ for(const [id,,fallback,tokens] of namingFields){
+ const value=infraValue(id)||fallback
+ const sample=expandOrg(value,'billing','api','staging','kind-dev')
+ const good=(id!=='argoPattern'||value.includes('{cluster}'))&&validLabel(sample)&&[...value.matchAll(/\{(\w+)\}/g)].every(m=>tokens.includes(m[1]))
+ $(id+'Example').textContent=good?'Preview · '+sample:'Use supported tokens and lowercase DNS labels'+(id==='argoPattern'?' including {cluster}':'')
+ if(!good)valid=false
+ }
+ return valid
+}
+function saveNaming(){
+ if(!showNaming())return
+ orgDemo.naming=orgFields('projectPattern servicePattern argoPattern')
+ doneInfra('Naming patterns saved')
+}
+function routingPage(){
+ return orgCard('Secure endpoints',orgToggle('secure','Use HTTPS in generated Service and preview URLs',orgDemo.secure)+btn('Save scheme',"orgDemo.secure=checked('secure');msg('Endpoint scheme saved')"))+
+ title('Ingress and TLS routing profiles')+'<p>Cluster settings override these profiles. Leave the issuer blank to omit TLS annotations.</p>'+
+ ['internal','external'].map(t=>{
+ const values=orgDemo.routing[t]||[]
+ return orgCard(t==='internal'?'Internal tier':'External tier',`<div class="grid">${routeFields.map((l,i)=>infraField(t+i,l,values[i],i===2?'Inherit environment domain':'')).join('')}</div>
+ <p>Gateway name, namespace and section are optional.</p>
+ <div class="group">${btn('Save '+t,`saveTier('${t}')`,'primary')+btn('Clear '+t,`delete orgDemo.routing.${t};doneInfra('Profile cleared')`)}</div>`)
+ }).join('')
+}
+function saveTier(t){
+ const row=routeFields.map((_,i)=>infraValue(t+i))
+ if(!row[3])row[4]=row[5]=''
+ if(!row[0]||row[2]&&!validDomain(row[2]))return msg('Provide an ingress class and check the base domain')
+ orgDemo.routing[t]=row;msg('Routing profile saved')
+}
+function bindingsPage(editable=false){
+ return title('Project role bindings',editable?btn('Add binding','bindingEditor()','primary'):btn('Manage teams and bindings',"go(-1,-1,'Teams')"))+
+ table(['Project','Subject','Role',''],orgDemo.bindings.map(([project,type,name,role],i)=>[esc(project),esc(type+' · '+name),esc(role),editable?btn('Remove',`removeSetting('bindings',${i})`):'']))+
+ '<p>* grants access across all Projects. Team membership and identity provider groups determine access.</p>'
+}
+function teamsPage(){
+ return title('Teams',btn('New team','teamEditor()','primary'))+
+ table(['Team','Members',''],ops.Teams.map(([name,members,,display],i)=>[esc(display||name)+'<small>'+esc(name)+'</small>',esc(members),btn('Edit',`teamEditor(${i})`)+btn('Delete',`removeSetting('teams',${i})`,'flat')]))+bindingsPage(true)
+}
+function teamEditor(i=-1){
+ const [name,members,,display]=ops.Teams[i]||[]
+ modal(i<0?'New team':'Edit team',(name?`<b>${esc(name)}</b>`:infraField('teamId','Name'))+infraField('teamLabel','Display name',display)+infraField('members','Members',members,'alice, bob')+infraError(),'Save team',`saveTeam(${i})`)
+}
+function saveTeam(i){
+ const name=ops.Teams[i]?.[0]||infraValue('teamId')
+ if(i<0&&(!validLabel(name)||ops.Teams.some(r=>r[0]===name)))return invalidInfra('Enter a unique lowercase team name')
+ ops.Teams[i<0?ops.Teams.length:i]=[name,infraValue('members'),'',infraValue('teamLabel')]
+ doneInfra('Team saved')
+}
+function bindingEditor(){
+ modal('Add binding',orgSelect('bindingProject','Project',['*',...projects.map(slug)],'*')+
+ orgSelect('subject','Subject',['Team','IdP group'],'Team',"$('bindingTeam').disabled=this.selectedIndex===1;$('groupName').disabled=this.selectedIndex===0")+
+ orgSelect('bindingTeam','Team',ops.Teams.map(r=>r[0]))+infraField('groupName','Group claim')+
+ orgSelect('bindingRole','Role',['org_admin','project_admin','developer','viewer'],'viewer')+infraError(),'Save binding','saveRoleBinding()')
+ $('groupName').disabled=true
+}
+function saveRoleBinding(){
+ const type=infraValue('subject'),name=infraValue(type==='Team'?'bindingTeam':'groupName')
+ const row=[infraValue('bindingProject'),type,name,infraValue('bindingRole')]
+ if(!name||orgDemo.bindings.some(r=>JSON.stringify(r)===JSON.stringify(row)))return invalidInfra('Choose a subject and unique binding')
+ orgDemo.bindings.push(row);doneInfra('Binding saved')
+}
+function removeSetting(key,i){
+ if(key==='teams'&&orgDemo.bindings.some(r=>r[1]==='Team'&&r[2]===ops.Teams[i][0]))return msg('Remove this team’s role bindings first')
+ const rows=key==='teams'?ops.Teams:orgDemo[key]
+ modal('Confirm removal',`<p>Remove ${esc(rows[i].name||rows[i].join(' · '))} from this demo?</p>`,'Confirm removal',`dropSetting('${key}',${i})`)
+}
+function dropSetting(key,i){
+ if(key==='users')for(const team of ops.Teams)team[1]=team[1].split(',').filter(n=>n.trim()!==orgDemo.users[i][0]).join(', ')
+ ;(key==='teams'?ops.Teams:orgDemo[key]).splice(i,1)
+ doneInfra('Removed')
+}
+function authPage(){
+ const g=orgDemo.oidc
+ return orgCard('OpenID Connect',`<p>The local admin remains available. Use fictional credentials.</p>
+ ${orgToggle('enabled','Enable single sign-on',g.enabled,"$('ssoFields').hidden=!this.checked")}
+ <div class="grid" id="ssoFields" ${g.enabled?'':'hidden'}>${infraField('issuer','Issuer URL',g.issuer)+infraField('client','Client ID',g.client)+orgSecret('oidcKey','Client secret',g.saved)+infraField('redirect','Redirect URL',g.redirect)+infraField('scopes','Scopes',g.scopes)+infraField('username','Username claim',g.username)+infraField('groups','Groups claim',g.groups)}</div>
+ ${orgActions('Save authentication','saveOIDC()')}`)+
+ title('Local users',btn('Add user','localEditor()','primary'))+
+ table(['Username','Status',''],orgDemo.users.map(([name,status],i)=>[esc(name),status,btn('Re-invite',`inviteUser(${i})`)+btn('Delete',`removeSetting('users',${i})`,'flat')]))
+}
+function saveOIDC(){
+ const g=orgFields('issuer client redirect scopes username groups')
+ g.enabled=checked('enabled')
+ if(g.enabled&&(!validGitURL(g.issuer)||!validGitURL(g.redirect)||!g.client))return msg('Check the issuer URL, client ID and redirect URL')
+ g.saved=orgDemo.oidc.saved||!!infraValue('oidcKey')
+ orgDemo.oidc=g;doneInfra('Sign-in settings saved')
+}
+function localEditor(){
+ modal('Add local user',infraField('localName','Username')+'<h3>Teams</h3>'+ops.Teams.map(([name],i)=>orgToggle('member'+i,esc(name),false)).join('')+infraError(),'Create invite','addLocal()')
+}
+function addLocal(){
+ const name=infraValue('localName')
+ if(!/^[\w@.+-]+$/.test(name)||orgDemo.users.some(r=>r[0]===name))return invalidInfra('Choose a unique username')
+ ops.Teams.forEach((team,i)=>{if(checked('member'+i))team[1]=[...new Set([...team[1].split(',').map(s=>s.trim()).filter(Boolean),name])].join(', ')})
+ orgDemo.users.push([name,'Invited']);inviteUser(orgDemo.users.length-1)
+}
+function inviteUser(i){
+ closeModal();orgDemo.users[i][1]='Invited';render()
+ modal('Invite link for '+esc(orgDemo.users[i][0]),`<p>Simulated single-use invite · Expires ${new Date(Date.now()+86400000).toLocaleDateString()}. Copy before closing. This example cannot sign anyone in.</p><input readonly id="inviteLink" value="https://demo.invalid/invite/${Date.now()}">${btn('Copy link',"$('inviteLink').select();document.execCommand('copy')")}`)
+}
+
+const registryMethods={
+ 'Generic registry':['Username and password'],
+ 'Amazon ECR':['AWS access keys','Assume IAM role','Suparship workload identity','Kargo workload identity','Username and password'],
+ 'Azure ACR':['Service principal','Suparship managed identity','Suparship workload identity','Kargo workload identity','Username and password / ACR token']
+}
+function registriesPage(){
+ return title('Private registries',btn('Add registry','registryEditor()','primary'))+
+ table(['Name','Host','Authentication','Environments',''],orgDemo.registries.map((r,i)=>[
+ esc(r.name)+'<small>'+(r.enabled?'Enabled':'Disabled')+'</small>',esc(r.host),r.provider+'<small>'+r.method+'</small>',esc(r.envs.join(', ')||'All environments'),btn('Edit',`registryEditor(${i})`)+btn('Remove',`removeSetting('registries',${i})`,'flat')
+ ]))
+}
+function registryEditor(i=-1){
+ const g=orgDemo.registries[i]||{enabled:true,envs:[]}
+ modal(i<0?'Add registry':'Edit registry',orgToggle('regEnabled','Enabled',g.enabled)+infraField('regName','Name',g.name)+infraField('regHost','Registry host',g.host,'ghcr.io')+
+ orgSelect('regProvider','Provider',Object.keys(registryMethods),g.provider,`registryMode(${i})`)+
+ `<div id="registryMode"></div><div id="registryAuth"></div>`+
+ orgInput('regExpiry','Credential expiry',g.expiry,'','date')+`<h3>Environments</h3><p>Leave unchecked to allow all environments.</p>`+
+ namesEnv().map((n,j)=>orgToggle('regEnv'+j,esc(n),g.envs.includes(n))).join('')+
+ orgToggle('skipTLS','Skip TLS verification · local development only',g.skipTLS)+infraError(),'Save registry',`saveRegistry(${i})`)
+ $('modal').classList.add('registryDrawer')
+ $('modal').addEventListener('close',()=>{$('modal').classList.remove('registryDrawer');if(!$('modal').open)$('modal').replaceChildren()},{once:true})
+ registryMode(i)
+}
+function registryMode(i){
+ const provider=infraValue('regProvider')
+ $('skipTLS').parentElement.hidden=provider!=='Generic registry'
+ if(provider!=='Generic registry')$('skipTLS').checked=false
+ $('registryMode').innerHTML=orgSelect('regMethod','Authentication',registryMethods[provider],orgDemo.registries[i]?.method,`registryAuth(${i})`)
+ registryAuth(i)
+}
+function registryAuth(i){
+ const method=infraValue('regMethod'),provider=infraValue('regProvider'),old=orgDemo.registries[i]
+ const g=old?.method===method&&old.provider===provider?old:{}
+ const f=(k,l)=>infraField(k,l,g[k])
+ const secret=label=>orgSecret('regPassword',label,g.stored)
+ let html=''
+ if(method.startsWith('Username'))html=f('username','Username')+secret('Password or token')
+ else if(method==='Service principal')html=f('client','Application / client ID')+secret('Client secret')
+ else if(method==='Suparship managed identity')html=f('client','Managed identity client ID (optional)')+'<p>Grant AcrPull to the managed identity.</p>'
+ else if(method==='Kargo workload identity')html='<p>Kargo refreshes its own credentials using its controller service account.</p>'
+ else if(method==='Suparship workload identity')html=(provider==='Amazon ECR'?f('region','AWS region'):f('client','Client ID (optional)'))+'<p>Use the workload identity assigned to Suparship.</p>'
+ else{
+ const role=method==='Assume IAM role'
+ html=f('region','AWS region')+(role?f('arn','IAM role ARN')+f('externalID','External ID (optional)'):'')+
+ f('access',role?'Source access key ID (optional)':'Access key ID')+secret(role?'Source secret access key (optional)':'Secret access key')+orgSecret('session','Session token (optional)',false)
+ }
+ if(!g.stored&&html.includes('regPassword'))html+=infraField('legacy','Legacy Kubernetes Secret (optional)')+'<p>Simulate migration from suparship-system on save.</p>'
+ $('registryAuth').innerHTML=html+'<p>Use fictional credentials only. Secret contents are discarded.</p>'
+}
+function saveRegistry(i){
+ const provider=infraValue('regProvider'),method=infraValue('regMethod'),name=infraValue('regName'),host=infraValue('regHost')
+ if(!/^[-a-z0-9.]+(:\d+)?$/i.test(host)||orgDemo.registries.some((r,j)=>j!==i&&(r.name===(name||host)||r.host===host)))return invalidInfra('Check the unique name and registry host')
+ const g={provider,method,name:name||host,host,enabled:checked('regEnabled'),skipTLS:checked('skipTLS'),expiry:infraValue('regExpiry'),envs:namesEnv().filter((n,j)=>checked('regEnv'+j))}
+ for(const el of $('registryAuth').querySelectorAll('input:not([type=password])'))if(el.id!=='legacy')g[el.id]=el.value.trim()
+ const old=orgDemo.registries[i]
+ g.stored=!!($('regPassword')?.value||$('legacy')?.value||old?.provider===provider&&old.method===method&&old.stored)
+ if(g.enabled&&($('region')&&!g.region||$('arn')&&!g.arn||$('regPassword')&&!g.stored&&method!=='Assume IAM role'))return invalidInfra('Complete the authentication fields or choose a legacy Secret')
+ orgDemo.registries[i<0?orgDemo.registries.length:i]=g
+ doneInfra('Registry saved')
+}
+function platformPage(){
+ const g=orgDemo
+ return title('Prerequisites',gitSettings.pending?'Not ready':ok('Ready'))+
+ table(['Component','Demo status'],['Argo CD','Kargo','Sealed Secrets','External Secrets Operator'].map((name,i)=>[name,!i&&gitSettings.pending?'Registration pending':ok('Installed')]))+
+ title('Credential health',btn('Refresh','render()'))+
+ table(['Connection','Status'],[['GitOps',gitSettings.credentials,gitSettings.expiry],['Slack',g.notifications.bot],['GitHub previews',g.notifications.pat],['AI',g.ai.backend===backendDemo.active],['OIDC',g.oidc.saved],...g.registries.map(r=>[r.name,r.stored||/identity|role/i.test(r.method),r.expiry])].map(([name,valid,date])=>[esc(name),!valid?'Not configured':date&&Date.parse(date)<Date.now()?'Expired':ok('Configured')+(date?' · '+esc(date):'')]))+
+ orgCard('Export configuration',`<p>Demo snapshots only. GitOps YAML includes placeholder secret objects. Review ordinary variables before sharing. No encryption or live credentials.</p>
+ <div class="group">${btn('Download GitOps values.yaml',"exportDemo('gitops')",'primary')+btn('Download YAML',"exportDemo('yaml')")+btn('Download JSON',"exportDemo('json')")}</div>`)
+}
+function exportDemo(format){
+ const values={demo:true,organization:ops.General[0],environments:ops.Environments,clusters:ops.Clusters,variables:ops.Variables,backend:backendDemo.active,gitops:gitSettings,teams:ops.Teams,...orgDemo}
+ if(format==='gitops')values.extraObjects=ops.Secrets.map(([key,scope,ref])=>({kind:backendDemo.active==='k8s'?'SealedSecret':'ExternalSecret',key,scope,ref}))
+ const json=format==='json',a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([json?JSON.stringify(values,null,2):YAML.stringify(values)],{type:'text/plain'}))
+ a.download=json?'demo.json':'values.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 
 navigate()
