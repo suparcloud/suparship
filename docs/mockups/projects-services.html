@@ -230,11 +230,12 @@ let pi=-1,si=-1,tab='Overview',env=0,p,s,timer,seq=42,draft={},projectFilters=''
 const envName=e=>e?'Production':'Staging', ver=(a,e)=>a.versions[e]?(a.resolved?'Release ':a.k===3?'PostgreSQL ':'v')+a.versions[e]:'Not deployed'
 function go(a=-1,b=-1,c='Overview'){closeModal();$('rail').classList.remove('show');let hash=[a,b,c,env].join('/');if(location.hash.slice(1)===hash)render();else location.hash=hash}
 function navigate(){if(drawer.open)drawer.close();let [a,b,c,e]=decodeURIComponent(location.hash.slice(1)).split('/');pi=projects[a]?+a:-1;p=projects[pi];si=p?.services[b]?+b:-1;s=p?.services[si];tab=c||'Overview';env=e==='1'?1:0
- if(p&&!s&&tab==='Releases'){
- tab='Deployments'
- history.replaceState(null,'',`#${pi}/-1/Deployments/${env}`)
+ if(p&&!s&&['Releases','Access'].includes(tab)){
+ tab=c==='Access'?'Settings':'Deployments'
+ history.replaceState(null,'',`#${pi}/-1/${tab}/${env}`)
  }
  closeModal();render();scrollTo(0,0)
+ if(p&&!s&&c==='Access')$('projectAccess').closest('details').open=true
  if(s&&['Infrastructure','Compare'].includes(c)){
  history.replaceState(null,'',`#${pi}/${si}/Overview/${env}`)
  if(c==='Infrastructure'&&s.versions[env])showInfrastructure()
@@ -271,7 +272,7 @@ function filterProjects(q){let n=0;[...$('projects').children].forEach((a,i)=>{a
 const envSelect=()=>`<select aria-label="Environment" onchange="env=+this.value;go(pi,si,tab)"><option value="0">Staging</option><option value="1" ${env?'selected':''}>Production</option></select>`
 function workspace(){
  if(!s&&tab==='Templates')return templates()
-let db=s?.k===3, tabs=s?['Overview','Deployments','Variables','Logs','Metrics',...(db?['Storage']:s.k===2?[]:['Networking']),'Settings']:['Overview','Deployments','Previews','Variables','Access','Settings']
+let db=s?.k===3, tabs=s?['Overview','Deployments','Variables','Logs','Metrics',...(db?['Storage']:s.k===2?[]:['Networking']),'Settings']:['Overview','Deployments','Previews','Variables','Settings']
 if(!tabs.includes(tab))tab='Overview'
 let direct=s?.chart[0].mode==='Direct';let ready=!s||s.versions[env]
 let header=`<div class="head"><div class="row">${icon(s?s.k:p.m,'big')}<div><h1>${s?.name||p.name}</h1><p>${s?s.chart[env].name+' '+s.chart[env].version+' · '+ver(s,env):p.desc}</p></div></div><div class="group">${envSelect()}${!s?btn('Add service','newService()','','Plus'):''}${direct?(db&&ready?btn('Connect','connect()'):'')+btn('Deploy values','directDeploy()','primary'):db?(!s.versions[1]?btn('Promote','review()','primary'):'')+(ready?btn('Connect','connect()','primary','Cable'):''):(!env&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn(s?'Deploy':'Deploy project','deploy()','','Rocket'):'')+((s||tab!=='Deployments')&&p.services.some(y=>y.k!==3&&y.chart[0].mode!=='Direct')?btn('Promote','review()','primary','ArrowUpRight'):'')}</div></div><div class="tabs">${tabs.map(t=>btn(t==='Variables'?'Variables &amp; secrets':t,`go(pi,si,'${t}')`,'tab '+(tab===t?'active':''))).join('')}</div>`
@@ -286,7 +287,6 @@ if(!ready)return header+'<div class="panel pad"><h2>Awaiting first promotion</h2
 let rows=historyRows.filter(a=>a[0]===pi&&(si<0||si===a[1])&&a[2]===env)
 if(tab==='Deployments')return header+deployments(rows)
 if(tab==='Previews')return header+title('Preview environments',btn('Create preview','preview()','primary','Plus'))+(p.previews.length?table(['Branch','URL','Services','Staging'],p.previews.map((v,i)=>[v,esc((orgDemo.secure?'https://':'http://')+v.toLowerCase().replace(/[^a-z0-9-]/g,'-')+'.'+slug(p)+'.'+defaults.domain),btn('Inspect preview',`previewServices(${i})`),btn(p.pin===v?'Unpin':'Pin to staging',`pin(${i})`)])):'<div class="panel pad">Create an isolated environment to review a branch before release.</div>')
-if(tab==='Access')return header+title('Project access',btn('Grant access','teamGrant()','','Plus'))+table(['Member','Role',''],[['Alex Morgan','Admin','You'],...orgDemo.bindings.filter(r=>r[0]==='*'||r[0]===slug(p)).map(r=>[esc(r[2]),esc(r[3]),esc(r[1])]),...(p.grants||[]).map((a,i)=>[a[0],a[1],btn('Remove',`p.grants.splice(${i},1);render()`)])])
 if(tab==='Logs')return header+title('Runtime logs',`<div class="search">${I('Search')}<input aria-label="Filter logs" placeholder="Filter logs" oninput="logs(this.value)"></div>`)+'<pre id="logs">'+logText('')+'</pre>'
 if(tab==='Metrics')return header+stats([['CPU usage',s.cpu+'%'],['Memory',s.mem+'%'],['Restarts',0]])+title('Resource usage · last hour')+`<div class="panel pad stack">${['CPU','Memory'].map((v,i)=>`<div class="between"><b>${v}</b>${spark(i)}</div>`).join('')}</div>`
 if(tab==='Storage'&&s.resolved&&!s.resolved[env].persistence?.enabled)return header+'<p>Persistence disabled in this environment.</p>'
@@ -359,7 +359,7 @@ function rollback(a,b,e,v){
  modal('Review rollback',`<p>Restore ${projects[a].services[b].name} to v${v} in ${envName(e)}. Keep current settings.</p>`,e?'Request approval':'Restore',e?`request(${a},[${b}],'${v}')`:`restore(${a},${b},0,'${v}')`)
 }
 const field=(label,pattern,example,id='entry')=>`<label>${label}<input required id="${id}" pattern="${pattern}" placeholder="${example}" maxlength="36"></label>`
-function newProject(){modal('New project',field('Project name','[A-Za-z][A-Za-z0-9 ]{1,22}','Atlas')+'<p>Start with staging and production. Invite a team later in Access.</p>','Create project',`createProject()`)}
+function newProject(){modal('New project',field('Project name','[A-Za-z][A-Za-z0-9 ]{1,22}','Atlas')+'<p>Start with staging and production. Manage access in Project settings.</p>','Create project',`createProject()`)}
 function createProject(){
  let n=$('entry').value.trim()
  if(projects.some(x=>x.name.toLowerCase()===n.toLowerCase()))return msg('Name already taken')
@@ -1074,8 +1074,14 @@ function openSynced(i,n){
  const saved=catalog.findLastIndex(t=>t.generic&&t.name===name)
  if(saved>=0)return editPublished(saved);model={...sample(n),name,origin:a.type,source:a.name,ref:a.url,rev:0,category:types[sample(n).k]};upstreams.set(name,cloneData(model));phase=5;go(-1,-1,'Builder')
 }
+function projectAccessTable(){
+ return table(['Member','Role',''],[['Alex Morgan','Admin','You'],...orgDemo.bindings.filter(r=>r[0]==='*'||r[0]===slug(p)).map(r=>[esc(r[2]),esc(r[3]),esc(r[1])]),...(p.grants||[]).map((a,i)=>[a[0],a[1],btn('Remove',`p.grants.splice(${i},1);refreshProjectAccess()`)])])
+}
+function refreshProjectAccess(){
+ $('projectAccess').innerHTML=projectAccessTable()
+}
 function teamGrant(){
- modal('Grant project access',`<label>Team${choices('team',ops.Teams.map(a=>a[0]))}</label>${edit('person','Team or person',ops.Teams[0]?.[0]||'')}${choices('projectRole',['Viewer','Developer','Admin'],'Developer')}`,'Grant access',"(p.grants??=[]).push([esc($('person').value),$('projectRole').value]);closeModal();render()")
+ modal('Grant project access',`<label>Team${choices('team',ops.Teams.map(a=>a[0]))}</label>${edit('person','Team or person',ops.Teams[0]?.[0]||'')}${choices('projectRole',['Viewer','Developer','Admin'],'Developer')}`,'Grant access',"(p.grants??=[]).push([esc($('person').value),$('projectRole').value]);closeModal();refreshProjectAccess()")
  $('team').onchange=()=>$('person').value=$('team').value
 }
 
@@ -2529,6 +2535,7 @@ function projectOptions(){
  ${targetsFor(n).map((c,k)=>toggle('cluster'+j+'-'+k,esc(c),!v.clusters||v.clusters.includes(c))).join('')}
  ${infraField('namespace'+j,'Namespace override',v.pattern,'{project}-{env}')}</details>`
  }).join('')+infraField('dxPattern','Default namespace',p.pattern,'Inherit organization')+infraField('previewPattern','Preview namespace',p.previewPattern,'{project}-{preview}')+btn('Save environments','saveProjectEnvs()','primary'))+
+ fold('Access','Members, teams and project roles',`<div class="group">${btn('Grant access','teamGrant()','','Plus')}</div><div id="projectAccess">${projectAccessTable()}</div>`)+
  fold('API tokens','Project-scoped automation access',btn('Create token','newToken()')+table(['Name','Role','Expires',''],(p.tokens||[]).map((r,i)=>[esc(r.name),r.role,r.expiry||'Never',btn('Revoke',`p.tokens.splice(${i},1);render()`)])))+dangerPanel()
 }
 function saveProjectEnvs(){
