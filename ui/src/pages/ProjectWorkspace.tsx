@@ -1,3 +1,4 @@
+import { RunnerRelease, useRunner } from "../components/RunnerRelease";
 import { releaseScope } from "../components/ReleaseTargets";
 import { NewProjectModal } from "./Dashboard";
 import { WorkspaceRelease } from "../components/WorkspaceRelease";
@@ -397,6 +398,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       live = false;
     };
   }, [p.id, p.sourceProject, p.sourceApp, revision]);
+  const runner = useRunner(tab === "deployments" ? app : undefined);
   const envs = app?.environments ?? [];
   const stable = envs
     .filter((e) => e.envType !== "preview")
@@ -715,15 +717,24 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           )}
         </>
       )}
-      {path && app && (tab === "previews" || tab === "deployments") && (
-        <WorkspaceRelease
-          app={app}
-          environment={current?.envName}
-          onChanged={() =>
-            void reload().catch(() => fail("Refresh to see changes."))
-          }
-        />
-      )}
+      {path &&
+        app &&
+        (tab === "previews" || tab === "deployments") &&
+        (tab === "deployments" && runner.status?.enrolled !== false ? (
+          <RunnerRelease
+            key={runner.path + (current?.envName ?? "")}
+            environment={current?.envName}
+            runner={runner}
+          />
+        ) : (
+          <WorkspaceRelease
+            app={app}
+            environment={current?.envName}
+            onChanged={() =>
+              void reload().catch(() => fail("Refresh to see changes."))
+            }
+          />
+        ))}
       {path && tab === "previews" && app && (
         <div className="mt-4">
           <fieldset disabled={pending}>
@@ -804,6 +815,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
             current && (
               <Suspense fallback="Loading deployment history…">
                 <History
+                  hideRollback={runner.status?.enrolled !== false}
                   clusterScope={releaseScope(current)}
                   key={current.envName}
                   project={p.sourceProject!}

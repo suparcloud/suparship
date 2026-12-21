@@ -644,6 +644,7 @@ type AppSpec struct {
 	// renderComposed preserves the source app rendering mode in filtered copies.
 	// It is never persisted or exposed by the API.
 	renderComposed bool
+	Composed       bool `json:"composed,omitempty" yaml:"composed,omitempty"`
 
 	// DisplayName is a human-friendly label shown in the UI.
 	DisplayName string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
@@ -731,7 +732,7 @@ func (s AppSpec) IsDirect() bool { return s.DeliveryMode == DeliveryDirect }
 // source per component. Two components using the same template (api + frontend
 // both web-service) are still two sources.
 func (s AppSpec) IsComposed() bool {
-	return s.renderComposed || len(s.Components) > 1
+	return s.renderComposed || s.Composed || len(s.Components) > 1
 }
 
 // BackfillComponentTemplates stamps any component whose Template is nil (a legacy

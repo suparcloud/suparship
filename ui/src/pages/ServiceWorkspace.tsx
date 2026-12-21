@@ -1,3 +1,4 @@
+import { RunnerRelease, useRunner } from "../components/RunnerRelease";
 import { releaseScope } from "../components/ReleaseTargets";
 import { ClusterValues } from "../components/ClusterValues";
 import { ComponentDraftWorkspace } from "../components/ComponentDraftWorkspace";
@@ -142,6 +143,7 @@ export function ServiceWorkspace({
   ];
   const tab =
     tabs.find((t) => t.toLowerCase() === params.get("tab")) ?? "Overview";
+  const runner = useRunner(tab === "Deployments" ? app : undefined);
   function choose(t: string, n = name) {
     const next = new URLSearchParams(params);
     next.delete("editor");
@@ -460,12 +462,22 @@ export function ServiceWorkspace({
                     These deployment actions affect the entire project,
                     including sibling services.
                   </p>
-                  <WorkspaceRelease
-                    environment={name}
-                    app={app}
-                    onChanged={reload}
-                  />
+                  {runner.status?.enrolled !== false ? (
+                    <RunnerRelease
+                      key={runner.path + name + service.id}
+                      environment={name}
+                      serviceId={service.id}
+                      runner={runner}
+                    />
+                  ) : (
+                    <WorkspaceRelease
+                      environment={name}
+                      app={app}
+                      onChanged={reload}
+                    />
+                  )}
                   <DeploymentsTab
+                    hideRollback={runner.status?.enrolled !== false}
                     clusterScope={releaseScope(env)}
                     key={name + revision}
                     project={project.sourceProject!}

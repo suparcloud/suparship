@@ -57,6 +57,7 @@ type WarehouseSpec struct {
 // WarehouseSubscription is one artifact source that the Warehouse watches.
 // For MVP only image subscriptions are used; Git subscriptions are future work.
 type WarehouseSubscription struct {
+	Git   *GitSubscription   `yaml:"git,omitempty"`
 	Image *ImageSubscription `yaml:"image,omitempty"`
 }
 

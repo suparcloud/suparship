@@ -39,6 +39,7 @@ import (
 // projectStore is non-nil. The logs route is registered when logsProvider
 // is non-nil.
 type appHandler struct {
+	releaseRunner       http.HandlerFunc
 	platformCredentials secrets.PlatformCredentialStore
 	appStore            domain.AppStore
 	cdNotifications     cdNotificationState

@@ -4438,12 +4438,14 @@ export function DeploymentsTab({
   appName,
   envName,
   clusterScope,
+  hideRollback,
   onChanged,
 }: {
   project: string;
   appName: string;
   envName: string;
   clusterScope?: string;
+  hideRollback?: boolean;
   onChanged: () => Promise<void>;
 }) {
   const [historyData, setHistoryData] = useState<AppDeploymentHistoryResponse | null>(null);
@@ -4484,13 +4486,13 @@ export function DeploymentsTab({
 
   return (
     <div className="space-y-4">
-    <RollbackPanel
+    {!hideRollback && <RollbackPanel
       clusterScope={clusterScope}
       project={project}
       appName={appName}
       envName={envName}
       onChanged={onChanged}
-    />
+    />}
     <div className="rounded-xl border border-gray-200 bg-white">
       <div className="border-b border-gray-100 px-5 py-3">
         <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">

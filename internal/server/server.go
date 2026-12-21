@@ -624,6 +624,7 @@ func (h *SealPublisherHolder) Swap(p SealedTokenPublisher) {
 
 // Config holds server configuration.
 type Config struct {
+	ReleaseRunner       http.HandlerFunc
 	Assistant           assistant.Config
 	ArgoServer          string
 	ChangeReviews       *changerequest.Service
@@ -921,6 +922,7 @@ func New(cfg Config) *Server {
 		if cfg.AppStore != nil {
 			rh.appHandler = newAppHandler(cfg.AppStore, cfg.Templates, cfg.ClusterTemplateLoader, cfg.ProjectStore)
 			rh.appHandler.auditor = auditor
+			rh.appHandler.releaseRunner = cfg.ReleaseRunner
 			rh.appHandler.async = asyncRunner
 			rh.appHandler.kubeClient = cfg.KubeClient
 			rh.appHandler.platformCredentials = cfg.PlatformCredentials

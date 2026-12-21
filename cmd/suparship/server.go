@@ -779,6 +779,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		authorizationProvider = orgProvider
 	}
 	srv := server.New(server.Config{
+		ReleaseRunner:         newReleaseBridge(dynClient),
 		ArgoServer:            os.Getenv("ARGOCD_SERVER"),
 		ChangeReviewManager:   reviews,
 		Assistant:             assistant.FromEnv(),

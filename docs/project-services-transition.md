@@ -82,11 +82,69 @@ New archives support a form trial and template defaults before import. Full effe
 
 ### Shipnotes release verification on Kind
 
-The enrolled demo uses the existing project-release runner from 0168501.
-Its approval directory and migration inventory are separate from the
-transition CLI's `project delivery` records. Keep that runner deployed
-until its callback contract is migrated. The live test used operator
-approval through that runner. The workspace uses the existing app APIs.
+The workspace and the `project-release` CLI share the runner's approval,
+operation binding and Kargo callback contract. The separate `project delivery`
+commands validate transition evidence. They do not submit runner operations.
+
+#### Enabling an enrolled project
+
+Use the same Suparship image for the server and runner. Existing enrollment
+must provide a reviewed migration ConfigMap, Git ownership markers,
+environment branches, a release branch, a Warehouse and Stages with
+the HTTPS publication callback followed by an Argo CD check for every
+target. Preserve the existing Git credentials, CA, TLS and token mounts.
+
+Set these server environment variables for the local Shipnotes fixture.
+
+```sh
+SUPARSHIP_RELEASE_PROJECTS=shipnotes
+SUPARSHIP_RELEASE_REPOSITORY=http://gitea-http.gitea.svc.cluster.local:3000/gitops/gitops.git
+SUPARSHIP_RELEASE_NAMESPACE=suparship-system
+```
+
+The first setting is a comma-separated list of enrolled project IDs.
+The server matches the migration record to the source project and app.
+The server and runner need access to the same Git remote. The server
+updates `suparship-release-approvals` using its resource version, so the
+runner must mount that ConfigMap as a directory with live updates.
+Start the runner with the existing credentials and enable reconciliation.
+
+```sh
+suparship project-release runner --auto-submit \
+  --tls-cert=/etc/suparship/runner/tls.crt \
+  --tls-key=/etc/suparship/runner/tls.key \
+  --token-file=/etc/suparship/runner/token \
+  --approvals=/etc/suparship/approvals
+```
+
+#### Review and delivery
+
+Open Deployments in the project or service workspace. Project admins can
+review the exact image tag and digest for a single service. The server keeps
+the most recent review per project in memory for ten minutes. Reopen the
+review after a restart or if approval reaches a different server replica.
+An organization admin approves the reviewed ID. Approval expires after
+15 minutes. ConfigMap projection and discovery can take more than a minute.
+
+The runner discovers the exact Git commit and creates a single Promotion
+per operation. It requests a Warehouse refresh for undiscovered commits
+and a Stage health check after the sync cooldown. A successful Promotion
+alone does not establish readiness. The downstream release must match the
+verified upstream composition and all cluster checks. For rollback, select
+a previously deployed tag and digest from the destination's recent history
+(up to 100 commits) in staging, then approve that verified release downstream.
+
+Use the operation ID shown in the workspace to inspect the live binding.
+
+```sh
+suparship --context kind-suparship-dev project-release status shipnotes "$operation"
+```
+
+For operator-managed approvals, `project-release prepare` previews a
+selection and `--record` writes its manifest. Use `project-release submit`
+with the same trusted approval directory mounted by the runner. Automatic
+submission is opt-in per approval. Classic and unenrolled workspaces retain
+their existing deployment controls.
 
 The staging Stage must track both demo-shipnotes-staging-cluster and
 demo-shipnotes-shipnotes-east. Its AnalysisRun checks the original
@@ -109,9 +167,7 @@ Kargo rejected a server-side dry run of the production Promotion until
 the staging Freight was verified. The quota was removed before the
 successful rollback. Both environments retained their own configuration.
 
-The archived runner's Promotion names can sort behind prior membership
-checks. This exercise submitted additional Argo-only checks for the same
-Freight and exact deployment commits. Configuration publication now requests
-these checks automatically for previously checked release targets. If a
-check fails after Git accepts the atomic push, inspect the server warning
-and reconcile Kargo with the deployed revision before another approval.
+Runner Promotion names sort after prior configuration checks. Configuration
+edits request an Argo-only check using the existing Freight and the exact
+new deployment commit. A failed check leaves the Git push intact. Review
+the deployed revision and Kargo status before approving the next release.

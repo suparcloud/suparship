@@ -433,6 +433,12 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/previews", viewProject(rh.appHandler.handleListAppPreviews))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews", devProject(rh.appHandler.handleCreateAppPreview))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/previews/{name}", devProject(rh.appHandler.handleDeleteAppPreview))
+		if handle := rh.appHandler.releaseRunner; handle != nil {
+			const runner = "/api/v1/projects/{project}/apps/{app}/runner"
+			mux.HandleFunc("GET "+runner, viewProject(handle))
+			mux.HandleFunc("POST "+runner, manageProject(handle))
+			mux.HandleFunc("POST "+runner+"/approve", requireOrgAdmin(rh.requireOrgAdmin(handle)))
+		}
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/promote", manageProject(rh.appHandler.handlePromoteApp))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/builds", manageProject(rh.appHandler.handleImageBuild))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/promotion-candidates", viewProject(rh.appHandler.handleVerifiedReleaseCandidates))

@@ -44,6 +44,7 @@ async function mock(page,{mode="native"}={}) {
     if (path.endsWith("/effective-values") || path.endsWith("/values/preview")) return route.fulfill({json:{values:{},layers:[]}});
     if (path.endsWith("/argocd-links")) return route.fulfill({json:[]});
     if (path.endsWith("/kargo/stages")) return route.fulfill({json:{stages:[]}});
+    if (path.endsWith("/runner")) return route.fulfill({json:{enrolled:false}});
     if (path.endsWith("/config-variables")) return route.fulfill({json:{platform:[],vars:[]}});
     if (path.endsWith("/envconfig/resolved")) return route.fulfill({json:{vars:[],secrets:[]}});
     if (path.endsWith("/secret-backend")) return route.fulfill({json:{available:false}});
@@ -316,4 +317,34 @@ test("workspace rollback confirms cluster scope and submits only the selected fr
   page.once("dialog", dialog => dialog.accept());
   await button.click();
   await expect.poll(() => requests).toEqual([{freight:"previous-build"}]);
+});
+
+test("runner deployment approves the reviewed service and hides Classic release actions", async ({page}) => {
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  await mock(page);
+  const payloads=[];
+  const digest="sha256:"+"1".repeat(64);
+  const service={id:apiID,name:"api",image:"registry/api",tag:"one",digest};
+  const stages=["staging","prod"].map(environment=>({environment,stage:"release-"+environment,ready:true,clusters:["east","west"],services:[service]}));
+  await page.route("**/shipnotes/runner", route=>{
+    if(route.request().method()==="GET") return route.fulfill({json:{enrolled:true,stages}});
+    const payload=route.request().postDataJSON();
+    payloads.push(payload);
+    return route.fulfill({json:{...payload,id:"reviewed-operation",releaseId:"reviewed-release"}});
+  });
+  await page.route("**/shipnotes/runner/approve",route=>{
+    payloads.push(route.request().postDataJSON());
+    return route.fulfill({json:{id:"reviewed-operation",phase:"Submitted"}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=deployments");
+  await page.getByLabel("Image tag").fill("two");
+  await page.getByLabel("Image digest").fill(digest);
+  await page.getByRole("button",{name:"Review release"}).click();
+  await expect(page.getByText("Release reviewed-release")).toBeVisible();
+  await page.getByRole("button",{name:"Approve release"}).click();
+  await expect(page.getByText(/Submitted · reviewed-operation/)).toBeVisible();
+  expect(payloads).toEqual([{environment:"staging",serviceId:apiID,tag:"two",digest,rollback:false},{id:"reviewed-operation"}]);
+  await page.getByLabel("Release environment").selectOption("prod");
+  await expect(page.getByLabel("Image tag")).toHaveCount(0);
+  await expect(page.getByText(/Verified in staging/)).toBeVisible();
 });
