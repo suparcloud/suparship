@@ -37,8 +37,18 @@ label.check input{width:auto;margin:0}
 .orgSettings .panel button{white-space:normal}
 .orgSettings .group{gap:8px}
 .orgSettings .panel p{margin:10px 0}
-.settingsNav{flex-wrap:wrap;gap:4px 17px}
-.settingsNav .tab{padding:7px 0}
+#findSetting{width:100%;margin:18px 0;padding:13px 16px}
+#settingsDirectory{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:22px}
+#settingsDirectory section{margin:0;min-width:0}
+#settingsDirectory .row{margin-bottom:12px}
+#settingsDirectory h2{margin:0;font-size:17px}
+#settingsDirectory .nav{justify-content:space-between;padding:9px 6px;white-space:normal;text-align:left}
+#settingsDirectory .nav svg{width:15px;color:var(--muted)}
+#settingsDirectory [hidden],#environmentSummary[hidden]{display:none}
+.settingsHeader{margin-bottom:22px;padding-bottom:14px;border-bottom:1px solid var(--line);color:var(--muted)}
+.settingsHeader select{width:auto;max-width:100%}
+@media(max-width:1150px){#settingsDirectory{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){#settingsDirectory{grid-template-columns:1fr}.settingsHeader select{width:100%}}
 .orgSettings .panel small,.orgSettings .panel code{overflow-wrap:anywhere}
 </style>
 <aside id="rail"></aside><header id="bar"></header><main id="main"></main><dialog id="modal" oninput="event.target.setCustomValidity('')"></dialog><dialog id="configDrawer" aria-labelledby="drawerTitle"></dialog><div role="status" class="toast" id="toast"></div>
@@ -190,7 +200,7 @@ function stats(items){return `<div class="panel stats">${items.map(([l,v],i)=>`<
 function render(){
 p=projects[pi];s=p?.services[si]
 const nav=(l,a,ic,on)=>btn(l,a,'nav '+(on?'active':''),ic)
-$('rail').innerHTML=`<img alt="suparship" src="${logo}"><div class="org">${icon(7,'sm')}<b>${esc(ops.General[0][0])}</b></div>${nav('Projects','go()','LayoutGrid',!p&&tab==='Overview')}${nav('Deployments',"go(-1,-1,'Deployments')",'Rocket',!p&&tab==='Deployments')}${nav('Approvals',"go(-1,-1,'Approvals')",'ListChecks',!p&&tab==='Approvals')}${nav('Templates',"go(-1,-1,'Templates')",'Boxes',tab==='Templates')}<div style="display:${developer?'none':'block'}"><div class="label">Platform</div>${[['Operator','Organization','Cog'],['Manage','Manage templates','Boxes'],['Platform','Delivery policies','ListChecks'],['GitOps','GitOps','GitCompare']].map(([id,l,ic])=>nav(l,`go(-1,-1,'${id}')`,ic,!p&&tab===id)).join('')}</div><div class="label">Projects</div>${projects.map((x,i)=>nav(icon(x.m,'sm')+x.name,'go('+i+')','',pi===i)).join('')}<div class="push"></div>${nav('Switch role','switchPerspective()','Cog',false)}${nav('Demo guide','guide()','CircleHelp',false)}<div class="divider"></div><div class="row" style="padding:0 8px"><span class="icon avatar">AM</span><div><b>Alex Morgan</b><small>${developer?'Developer':'Platform engineer'}</small></div></div>`
+$('rail').innerHTML=`<img alt="suparship" src="${logo}"><div class="org">${icon(7,'sm')}<b>${esc(ops.General[0][0])}</b></div>${nav('Projects','go()','LayoutGrid',!p&&tab==='Overview')}${nav('Deployments',"go(-1,-1,'Deployments')",'Rocket',!p&&tab==='Deployments')}${nav('Approvals',"go(-1,-1,'Approvals')",'ListChecks',!p&&tab==='Approvals')}${nav('Templates',"go(-1,-1,'Templates')",'Boxes',tab==='Templates')}<div style="display:${developer?'none':'block'}"><div class="label">Platform</div>${[['Operator','Organization','Cog'],['Manage','Manage templates','Boxes'],['Platform','Delivery policies','ListChecks'],['GitOps','GitOps','GitCompare']].map(([id,l,ic])=>nav(l,`go(-1,-1,'${id}')`,ic,!p&&(tab===id||id==='Operator'&&Object.hasOwn(pagesOps,tab)))).join('')}</div><div class="label">Projects</div>${projects.map((x,i)=>nav(icon(x.m,'sm')+x.name,'go('+i+')','',pi===i)).join('')}<div class="push"></div>${nav('Switch role','switchPerspective()','Cog',false)}${nav('Demo guide','guide()','CircleHelp',false)}<div class="divider"></div><div class="row" style="padding:0 8px"><span class="icon avatar">AM</span><div><b>Alex Morgan</b><small>${developer?'Developer':'Platform engineer'}</small></div></div>`
 $('bar').innerHTML=btn('',"$('rail').classList.toggle('show')",'menu flat','Menu')+btn('Projects','go()','flat','Layers')+(p?`<span class="sep">/</span>${btn(p.name,'go('+pi+')','flat')}`:'')+(s?`<span class="sep">/</span><b>${s.name}</b>`:'')+`<div class="push"></div>`+btn('Interactive demo','guide()','demo flat','CirclePlay')+btn('','guide()','flat','CircleHelp')
 document.title=(s?.name||p?.name||'Projects')+' • Suparship'
 $('main').innerHTML='<section>'+(!p?dashboard():workspace())+'</section>';if($('projectPattern'))showNaming();if($('repoConfig'))previewRepo();if($('origins'))resolvePane();if($('fieldList'))fieldList();if($('identity')&&model){$('identity').readOnly=!!model.rev||savedDrafts.has(model.name)||upstreams.has(model.name);$('cv').readOnly=upstreams.has(model.name)}
@@ -693,22 +703,68 @@ const ops={
 const pagesOps={
  General:['General'],Environments:['Environments'],Clusters:['Clusters'],Variables:['Variables &amp; secrets'],Secrets:['Secret references'],Backend:['Secrets backend'],Repo:['GitOps repository'],Registries:['Container registries'],Slack:['Integrations'],Reviews:['Change reviews'],AI:['AI credentials'],Teams:['Teams'],Auth:['Authentication'],Routing:['Routing'],Naming:['Naming'],Bindings:['Role bindings'],Health:['Platform health']
 }
-const groupsOps=[['Organization','General','Slack','Reviews','AI'],['Infrastructure','Environments','Clusters','Routing','Naming'],['Configuration','Variables','Backend','Health'],['Delivery','Repo','Registries'],['Access','Bindings','Teams','Auth']]
+const groupsOps=[
+ ['Organization','General','Slack','AI'],
+ ['Infrastructure','Environments','Clusters','Health'],
+ ['Delivery','Repo','Registries','Reviews'],
+ ['Access','Teams','Bindings','Auth'],
+ ['Configuration','Variables','Backend'],
+ ['Routing & naming','Routing','Naming']
+]
 const namesEnv=()=>[...ops.Environments].sort((a,b)=>+a[1]-b[1]).map(r=>r[0])
 const targetsFor=n=>(envRow(n)?.[2]||'').split(',').map(v=>v.trim()).filter(Boolean)
 const choices=(id,items,selected,action='')=>`<select id="${id}" aria-label="${id}" onchange="${action}">${items.map(v=>`<option ${v===selected?'selected':''}>${esc(v)}</option>`).join('')}</select>`
-const opLink=k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'nav '+(k===tab?'active':''))
+
+const settingsKeywords={
+ Slack:'slack github alerts notifications previews',AI:'openai claude',Health:'credentials export prerequisites',
+ Auth:'sso oidc users invites',Teams:'members groups',Bindings:'permissions rbac',Backend:'vault 1password',
+ Repo:'argo cd git',Registries:'registry images ecr acr',Reviews:'approvals diff',Routing:'gateway ingress tls https',
+ Naming:'namespace application',Variables:'configuration overrides',General:'display name domain'
+}
+function filterSettings(value){
+ const query=value.trim().toLowerCase()
+ let count=0
+ for(const card of document.querySelectorAll('#settingsDirectory section')){
+ let matches=0
+ for(const b of card.querySelectorAll('button')){
+ const text=[card.querySelector('h2').textContent,b.textContent,settingsKeywords[b.dataset.key]].join(' ').toLowerCase()
+ b.hidden=!query.split(/\s+/).every(word=>text.includes(word))
+ if(!b.hidden)matches++
+ }
+ card.hidden=!matches
+ count+=matches
+ }
+ $('emptySettings').hidden=!!count
+ $('environmentSummary').hidden=!!query
+}
+function settingsHome(pipeline){
+ return `<div class="head"><div><h1>Platform operations</h1><p>${esc(ops.General[0][0])} · Organization settings</p></div>
+ ${btn('Template builder',"go(-1,-1,'Builder')",'','Boxes')}</div>
+ <input id="findSetting" type="search" aria-label="Find a setting" placeholder="Find a setting, e.g. Slack, registry or OIDC" oninput="filterSettings(this.value)">
+ <div id="settingsDirectory">${groupsOps.map(([group,...keys],i)=>`
+ <section class="panel pad"><div class="row">${icon([7,2,4,5,1,6][i])}<h2>${group}</h2></div>
+ ${keys.map(k=>`<button class="nav" data-key="${k}" onclick="go(-1,-1,'${k}')">${pagesOps[k][0]}${I('ArrowRight')}</button>`).join('')}</section>`).join('')}</div>
+ <p id="emptySettings" role="status" hidden>No matching settings. Try a different name or clear the search.</p>
+ <div id="environmentSummary">${pipeline}</div>`
+}
+function settingsHeader(key){
+ const group=groupsOps.find(g=>g.includes(key))
+ return `<nav class="head settingsHeader" aria-label="Organization settings">
+ <div class="group">${btn('All settings',"go(-1,-1,'Operator')",'flat link')}<span class="sep">/</span>${group[0]}</div>
+ <select aria-label="Switch setting" onchange="go(-1,-1,this.value)">
+ ${groupsOps.map(([label,...keys])=>`<optgroup label="${label}">${keys.map(k=>`<option value="${k}" ${key===k?'selected':''}>${pagesOps[k][0]}</option>`).join('')}</optgroup>`).join('')}</select></nav>`
+}
+
 function operator(){
  const key=tab==='Context'?'Operator':tab==='Secrets'?'Variables':tab
- let header=`<div class="head"><div><h1>Platform operations</h1><p>${esc(ops.General[0][0])} · Simulated settings in this tab</p></div>${btn('Template builder',"go(-1,-1,'Builder')",'primary','Boxes')}</div>
- <div class="tabs settingsNav">${btn('Overview',"go(-1,-1,'Operator')",'tab '+(key==='Operator'?'active':''))}${groupsOps.flatMap(g=>g.slice(1)).map(k=>btn(pagesOps[k][0],`go(-1,-1,'${k}')`,'tab '+(key===k?'active':''))).join('')}</div>`
+ const header=key==='Operator'?'':settingsHeader(key)
  let pipeline=`<div class="panel pad"><div class="between"><h2>Environment order</h2>${btn('Manage',"go(-1,-1,'Environments')",'flat link')}</div><div class="flow">${namesEnv().map((n,i)=>`<div class="trace"><small>Order ${ops.Environments.find(a=>a[0]===n)[1]}</small><h3>${n}</h3><p>${deployTo(n).join(' · ')||'Unassigned'}</p></div>`).join(I('ArrowRight'))}</div><p>All environments are available in the builder. The release demo covers staging and prod.</p></div>`
  if(key==='Environments')return header+environmentsPage()
  if(key==='Clusters')return header+clustersPage()
  if(key==='Variables')return header+sharedPanel()
  if(key==='Repo')return header+repositoryPage()
  if(key==='Backend')return header+backendPage()
- if(key==='Operator')return header+pipeline+`<div class="grid title">${groupsOps.map(([label,...keys],i)=>`<div class="panel pad">${icon([7,2,4,5,1][i])}<h2 style="margin:12px 0">${label}</h2>${keys.map(opLink).join('')}</div>`).join('')}</div>`
+ if(key==='Operator')return settingsHome(pipeline)
  const page={General:generalPage,Slack:integrationsPage,Reviews:reviewPage,AI:aiPage,Routing:routingPage,Naming:namingPage,Bindings:bindingsPage,Teams:teamsPage,Auth:authPage,Registries:registriesPage,Health:platformPage}[key]
  return header+'<div class="orgSettings">'+page()+'</div>'
 }
@@ -1749,7 +1805,7 @@ const orgActions=(label,action)=>`<div class="group title">${btn(label,action,'p
 function generalPage(){
  return orgCard('Organization details',`<p>Organization name · acme</p><small>Created 4 February 2025 · Demo organization</small>
  <div class="grid">${infraField('orgDisplay','Display name',ops.General[0][0])+infraField('orgDomain','Base domain',ops.General[0][1])}</div>
- ${orgActions('Save details','saveDetails()')}`)+title('Organization settings')+`<div class="grid">${['Slack','Reviews','Environments','Backend','AI','Variables','Routing','Naming','Bindings'].map(opLink).join('')}</div>`
+ ${orgActions('Save details','saveDetails()')}`)
 }
 function saveDetails(){
  if(!infraValue('orgDisplay')||!validDomain(infraValue('orgDomain')))return msg('Enter a display name and domain')
