@@ -18,7 +18,7 @@ type layoutPublisher interface {
 
 func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Action, Review, Target string }
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || (req.Action != "plan" && req.Action != "migrate" && req.Action != "rollback" && req.Action != "combine") {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || (req.Action != "plan" && req.Action != "migrate" && req.Action != "rollback" && req.Action != "combine" && req.Action != "dedicate" && req.Action != "restoreIdentity") {
 		writeJSON(w, 400, map[string]string{"error": "Invalid migration request"})
 		return
 	}
@@ -60,6 +60,18 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"review": review, "state": state, "inventory": plan.Inventory, "blockers": plan.Blockers, "layout": layout})
 		return
 	}
+	identity := req.Action == "dedicate" || req.Action == "restoreIdentity"
+	if identity {
+		desired := req.Action == "dedicate"
+		if (desired && (layout.Target == scope || layout.Target == "default")) || !layout.Isolated || layout.Dedicated == desired || state.Owner == "classic" {
+			fail("Review project identity again.", nil)
+			return
+		}
+		ctx = gitops.WithProjectIdentity(ctx, desired)
+	} else if layout.Dedicated && !(state.Owner == "staged" && req.Action == "migrate") {
+		fail("Restore the original Argo CD identity first.", nil)
+		return
+	}
 	combine := req.Action == "combine"
 	forward := req.Action != "rollback"
 	if combine {
@@ -69,12 +81,12 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx = gitops.CombineLayout(ctx)
 	}
-	transfer := combine || forward != layout.Native || forward && layout.CanUpgrade
+	transfer := identity || combine || forward != layout.Native || forward && layout.CanUpgrade
 	if layout.Paused && !transfer {
 		fail("Argo handoff paused. Retry the original transfer before changing ownership.", nil)
 		return
 	}
-	if req.Review != review || (forward && len(plan.Blockers) > 0) || (!forward && state.Owner == "classic") || (!combine && forward && state.Owner == "services" && layout.Native && !layout.CanUpgrade) {
+	if req.Review != review || (forward && len(plan.Blockers) > 0) || (!forward && state.Owner == "classic") || (!identity && !combine && forward && state.Owner == "services" && layout.Native && !layout.CanUpgrade) {
 		fail("Application or GitOps state changed. Review again.", nil)
 		return
 	}

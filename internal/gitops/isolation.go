@@ -22,8 +22,10 @@ const orderKey = "suparship.io/source-order"
 const pausedKey = "suparship.io/ownership-handoff"
 
 type Handoff struct {
-	Old, New map[string]string // Application to parent
-	Targets  map[string][]string
+	Project, ProjectOwner           string
+	Restoring, Preflight, Preparing bool
+	Old, New                        map[string]string // Application to parent
+	Targets                         map[string][]string
 }
 type handoffKey struct{}
 
@@ -84,6 +86,9 @@ type manifestGroup struct {
 }
 
 func (p *Publisher) groups(dir, scope, name string) ([]manifestGroup, error) {
+	return p.readGroups(dir, scope, name, false)
+}
+func (p *Publisher) readGroups(dir, scope, name string, all bool) ([]manifestGroup, error) {
 	var groups []manifestGroup
 	for _, active := range []bool{false, true} {
 		pattern := p.outputDir(dir, composedAppsDir, "*", scope, name, "_targets", "*", "*.yaml")
@@ -110,7 +115,7 @@ func (p *Publisher) groups(dir, scope, name string) ([]manifestGroup, error) {
 			if active {
 				base = cluster + "-application.yaml"
 			}
-			if filepath.Base(file) != base && l[serviceLabel] == "" {
+			if !all && filepath.Base(file) != base && l[serviceLabel] == "" {
 				continue
 			}
 			if a.Kind != "Application" || a.Metadata.Namespace != "argocd" || l["suparship.io/project"] != scope || l["suparship.io/app"] != name || len(validation.IsDNS1123Label(cluster)) != 0 || len(validation.IsDNS1123Label(l["suparship.io/env"])) != 0 {
@@ -152,7 +157,7 @@ func (p *Publisher) writeManifest(path string, a *Application) error {
 	return p.writeFile(path, b)
 }
 func (p *Publisher) pauseGroups(dir, scope, name string, h *Handoff) error {
-	groups, err := p.groups(dir, scope, name)
+	groups, err := p.readGroups(dir, scope, name, h.Project != "")
 	if err != nil {
 		return err
 	}

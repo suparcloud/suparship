@@ -523,3 +523,27 @@ for (const isolated of [false,true]) test(`native project can ${isolated?"combin
   await expect(dialog).toContainText(isolated?"Shared Applications restored":"Project migrated");
   expect(actions[1]).toEqual({action:isolated?"combine":"migrate",review:"reviewed",target:"shipnotes"});
 });
+
+for (const dedicated of [false,true]) test(`native project can ${dedicated?"restore":"adopt"} Argo identity`, async ({page}) => {
+  await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview", "on"));
+  await page.route("**/api/v1/auth/me", route => route.fulfill({json:{username:"admin", role:"org_admin"}}));
+  const actions = [];
+  await page.route("**/api/v1/org/migrations/demo/shipnotes", route => {
+    const body = route.request().postDataJSON();
+    actions.push(body);
+    return route.fulfill({json:body.action === "plan" ? {
+      state:{owner:"services"}, review:"reviewed", blockers:[],
+      inventory:{services:catalog.projects[0].services, environments:[{name:"staging"}]},
+      layout:{target:body.target||"shipnotes",branches:["main","shipnotes-staging"],values:2,native:true,isolated:true,dedicated}
+    } : {owner:"services"}});
+  });
+  await page.goto(`http://127.0.0.1:5188/projects/${projectID}?tab=settings`);
+  await page.getByRole("button", {name:"Migrate to project"}).click();
+  const dialog = page.getByRole("dialog", {name:"Project migration"});
+  await expect(dialog).toContainText("shipnotes-staging");
+  expect(actions).toEqual([{action:"plan"}]);
+  await dialog.getByRole("button",{name:dedicated?"Restore original Argo CD identity":"Use dedicated AppProject"}).click();
+  await expect(dialog).toContainText(dedicated?"Original Argo CD identity restored":"Dedicated AppProject activated");
+  expect(actions[1]).toEqual({action:dedicated?"restoreIdentity":"dedicate",review:"reviewed",target:"shipnotes"});
+});

@@ -29,12 +29,32 @@ func ownsApplication(a *u.Unstructured, parent, name string) bool {
 
 func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.Handoff, after bool) error {
 	apps := client.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).Namespace("argocd")
+	projects := client.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "appprojects"}).Namespace("argocd")
+	if h.Preflight {
+		existing, err := apps.List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return err
+		}
+		for _, a := range existing.Items {
+			project, _, _ := u.NestedString(a.Object, "spec", "project")
+			if project == h.Project && (!h.Restoring || h.Old[a.GetName()] == "") {
+				return fmt.Errorf("AppProject %s referenced by unrelated Application %s", project, a.GetName())
+			}
+		}
+		project, err := projects.Get(ctx, h.Project, metav1.GetOptions{})
+		if err != nil && (!apierrors.IsNotFound(err) || h.Restoring) {
+			return err
+		}
+		if err == nil && (project.GetAnnotations()["suparship.io/source-application"] != h.ProjectOwner || project.GetDeletionTimestamp() != nil) {
+			return fmt.Errorf("unexpected AppProject owner for %s", h.Project)
+		}
+	}
 	refresh := kube.NewArgoCDStatusReaderFromDynamic(client, "")
 	parents := map[string]bool{}
 	for _, parent := range h.Old {
 		parents[parent] = true
 	}
-	if after {
+	if after || h.Project != "" {
 		parents["suparship-apps"] = true
 	}
 	if !after {
@@ -43,6 +63,9 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 				return fmt.Errorf("cannot claim existing Application %s", name)
 			}
 		}
+	}
+	if h.Preflight {
+		return nil
 	}
 	var names []string
 	for parent := range parents {
@@ -57,6 +80,16 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 			}
 		}
 		waiting := ""
+		if !after && h.Project != "" {
+			project, err := projects.Get(ctx, h.Project, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				waiting = h.Project
+			} else if err != nil {
+				return err
+			} else if project.GetAnnotations()["suparship.io/source-application"] != h.ProjectOwner || project.GetDeletionTimestamp() != nil {
+				return fmt.Errorf("unexpected AppProject owner for %s", h.Project)
+			}
+		}
 		for name, parent := range h.Old {
 			a, err := apps.Get(ctx, name, metav1.GetOptions{})
 			if after && apierrors.IsNotFound(err) {
@@ -84,6 +117,12 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 				}
 				if err != nil {
 					return err
+				}
+				if h.Project != "" && !h.Restoring {
+					project, _, _ := u.NestedString(a.Object, "spec", "project")
+					if project != h.Project || a.GetLabels()[gitops.NativeProjectLabel] != project {
+						return fmt.Errorf("wrong project for %s", name)
+					}
 				}
 				if !ownsApplication(a, parent, name) {
 					return fmt.Errorf("unexpected new owner for %s", name)

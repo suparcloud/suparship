@@ -12,6 +12,7 @@ type Plan = {
     native: boolean;
     canUpgrade?: boolean;
     isolated?: boolean;
+    dedicated?: boolean;
     paused?: boolean;
     branches: string[];
     values: number;
@@ -30,13 +31,20 @@ export function MigrateProject({
   const dialog = useRef<HTMLDialogElement>(null);
   const [target, setTarget] = useState(name);
   const [plan, setPlan] = useState<Plan>();
+  const reserved = plan?.layout.target === scope || plan?.layout.target === "default";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   if (user?.role !== "org_admin") return null;
   const url = `/org/migrations/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
   async function run(
-    action: "plan" | "migrate" | "rollback" | "combine",
+    action:
+      | "plan"
+      | "migrate"
+      | "rollback"
+      | "combine"
+      | "dedicate"
+      | "restoreIdentity",
     requested?: string,
   ) {
     setBusy(true);
@@ -60,11 +68,15 @@ export function MigrateProject({
         });
         setPlan(undefined);
         setResult(
-          action === "combine"
-            ? "Shared Applications restored. Service editing remains active."
-            : action === "migrate"
-              ? "Project migrated. Switch to the new UI to edit services."
-              : "Classic editing restored.",
+          action === "dedicate"
+            ? "Dedicated AppProject activated."
+            : action === "restoreIdentity"
+              ? "Original Argo CD identity restored."
+              : action === "combine"
+                ? "Shared Applications restored. Service editing remains active."
+                : action === "migrate"
+                  ? "Project migrated. Switch to the new UI to edit services."
+                  : "Classic editing restored.",
         );
       }
     } catch (e) {
@@ -150,7 +162,9 @@ export function MigrateProject({
               {plan.inventory.environments.map((e) => e.name).join(", ")}
             </p>
             <p>
-              {plan.layout.values} values files on the primary branch. Affected
+              {plan.layout.dedicated
+                ? "Restoring the original identity keeps service values in place."
+                : `${plan.layout.values} values files on the primary branch.`} Affected
               branches · {plan.layout.branches.join(", ")}
             </p>
             <p className="break-all rounded-lg bg-gray-50 p-3 font-mono text-xs">
@@ -171,7 +185,25 @@ export function MigrateProject({
                 making other changes.
               </p>
             )}
-            {plan.layout.isolated && (
+            {plan.layout.isolated && reserved && (
+              <p>The target name is reserved. Services keep the original AppProject.</p>
+            )}
+            {plan.layout.isolated && !reserved && (
+              <p>
+                {plan.layout.dedicated ? "Active" : "Proposed"} AppProject ·{" "}
+                {plan.layout.target}. Service
+                Applications use {plan.layout.target}
+                -&lt;cluster&gt;-&lt;service&gt;. Shared platform resources stay
+                under {scope}.
+              </p>
+            )}
+            {plan.layout.dedicated && (
+              <p>
+                Restore the original Argo CD identity before rolling back to
+                Classic or restoring shared Applications.
+              </p>
+            )}
+            {plan.layout.isolated && !plan.layout.dedicated && (
               <p>
                 Each service has its own Application per cluster. Restoring
                 shared Applications groups stateless services again and keeps
@@ -204,7 +236,21 @@ export function MigrateProject({
           >
             Close
           </button>
-          {plan && plan.state.owner !== "classic" && (
+          {plan?.layout.isolated && !reserved && (
+            <button
+              type="button"
+              className={secondary}
+              disabled={busy || !!plan.blockers.length}
+              onClick={() =>
+                run(plan.layout.dedicated ? "restoreIdentity" : "dedicate")
+              }
+            >
+              {plan.layout.dedicated
+                ? "Restore original Argo CD identity"
+                : "Use dedicated AppProject"}
+            </button>
+          )}
+          {plan && !plan.layout.dedicated && plan.state.owner !== "classic" && (
             <button
               type="button"
               className={secondary}
@@ -224,16 +270,18 @@ export function MigrateProject({
               Review migration
             </button>
           )}
-          {plan?.layout.isolated && plan.state.owner !== "classic" && (
-            <button
-              type="button"
-              className={secondary}
-              disabled={busy || !!plan.blockers.length}
-              onClick={() => run("combine")}
-            >
-              Restore shared Applications
-            </button>
-          )}
+          {plan?.layout.isolated &&
+            !plan.layout.dedicated &&
+            plan.state.owner !== "classic" && (
+              <button
+                type="button"
+                className={secondary}
+                disabled={busy || !!plan.blockers.length}
+                onClick={() => run("combine")}
+              >
+                Restore shared Applications
+              </button>
+            )}
           {plan && !migrated && (
             <button
               type="button"

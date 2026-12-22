@@ -20,6 +20,7 @@ import (
 )
 
 type LayoutPlan struct {
+	Dedicated  bool     `json:"dedicated"`
 	Paused     bool     `json:"paused,omitempty"`
 	Isolated   bool     `json:"isolated"`
 	CanUpgrade bool     `json:"canUpgrade"`
@@ -31,6 +32,7 @@ type LayoutPlan struct {
 	Values     int      `json:"values"`
 }
 type layoutIdentity struct {
+	Dedicated  bool   `json:"dedicated,omitempty"`
 	Isolated   bool   `json:"isolated,omitempty"`
 	Target     string `json:"target,omitempty"`
 	Standalone bool   `json:"standalone,omitempty"`
@@ -118,6 +120,14 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 		}
 		plan.Native = native != ""
 		plan.Isolated = plan.Native && p.isolated(dir, name)
+		plan.Dedicated = plan.Isolated && p.dedicated(dir, name)
+		desired, identity := ctx.Value(identityKey{}).(bool)
+		if identity && (!plan.Isolated || desired == plan.Dedicated) {
+			return errors.New("project identity changed")
+		}
+		if plan.Dedicated && !identity && review != "" {
+			return errors.New("restore source identity first")
+		}
 		groups, err := p.groups(dir, scope, name)
 		if err != nil {
 			return err
@@ -128,8 +138,12 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 		plan.CanUpgrade = plan.Native && !plan.Isolated && len(groups) > 0
 		upgrade := plan.CanUpgrade && ctx.Value(upgradeKey{}) == "split"
 		combine := plan.Isolated && ctx.Value(upgradeKey{}) == "combine"
-		topologyOnly := upgrade || combine
+		topologyOnly := upgrade || combine || identity || plan.Dedicated
 		h := &Handoff{Old: map[string]string{}, New: map[string]string{}, Targets: map[string][]string{}}
+		adopt := len(groups) > 0 && (!plan.Native || upgrade) && target != scope && target != "default"
+		if identity || adopt {
+			h.Project = target
+		}
 		var prepared string
 
 		app := &domain.App{ProjectName: scope, Name: name}
@@ -188,6 +202,18 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 					if p.cfg.Handoff == nil {
 						return errors.New("Argo handoff unavailable")
 					}
+					// Publish the AppProject with the pause fence. The composed
+					// parents reconcile independently of the infrastructure root.
+					if identity && desired || adopt {
+						h.Preparing = true
+						if err = p.applyIdentity(tmp, scope, name, target, false, h); err != nil {
+							return err
+						}
+						h.Preparing = false
+						if _, err = layoutGit(ctx, tmp, "add", "-Af", "."); err != nil {
+							return err
+						}
+					}
 					if _, err = layoutGit(ctx, tmp, "-c", "user.name=suparship", "-c", "user.email=suparship@localhost", "commit", "--allow-empty", "-am", "Pause Argo reconciliation for "+scope+"/"+name); err != nil {
 						return err
 					}
@@ -212,8 +238,14 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 			if !topologyOnly {
 				count, err = p.moveLayout(tmp, app, plan.Native, target)
 			}
-			if err == nil && change {
+			if err == nil && identity && main {
+				err = p.applyIdentity(tmp, scope, name, target, !desired, h)
+			} else if err == nil && change && !plan.Dedicated {
 				err = p.transformGroups(tmp, scope, name, plan.Isolated, h)
+				if err == nil && adopt {
+					h.New = map[string]string{}
+					err = p.applyIdentity(tmp, scope, name, target, false, h)
+				}
 			}
 
 			if err != nil {
@@ -231,8 +263,13 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 					return errors.New("cannot read project layout")
 				}
 				plan.Standalone = marker.Standalone
-				if change && (!plan.Isolated || combine) {
-					marker.Isolated = !plan.Isolated
+				if change && (identity || !plan.Isolated || combine) {
+					if identity {
+						marker.Dedicated = desired
+					} else {
+						marker.Isolated = !plan.Isolated
+						marker.Dedicated = adopt
+					}
 					data, err = json.Marshal(marker)
 					if err != nil {
 						return err
@@ -280,6 +317,13 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 			}
 		}
 		if prepared != "" {
+			if identity || adopt {
+				h.Preflight = true
+				if err = p.cfg.Handoff(ctx, h, false); err != nil {
+					return err
+				}
+				h.Preflight = false
+			}
 			ref := "refs/heads/" + p.cfg.Branch
 			if _, err = layoutGit(ctx, dir, "push", "--force-with-lease="+ref+":"+heads[p.cfg.Branch], "origin", prepared+":"+ref); err != nil {
 				return err

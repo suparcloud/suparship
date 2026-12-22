@@ -295,7 +295,19 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 		}
 	}
 	outputs, _, _ := u.NestedSlice(obj.Object, "status", "health", "output")
-	prefix := inv.Plan.SourceProject + "-" + inv.Plan.SourceApp + "-"
+	nativeBindings := false
+	for _, bindings := range d.Bindings {
+		for _, binding := range bindings {
+			if strings.Contains(binding.Path, "/services/") {
+				nativeBindings = true
+			}
+		}
+	}
+	legacyPrefix := inv.Plan.SourceProject + "-" + inv.Plan.SourceApp + "-"
+	nativePrefix := o.Project + "-"
+	validName := func(name string) bool {
+		return strings.HasPrefix(name, legacyPrefix) || (nativeBindings && strings.HasPrefix(name, nativePrefix))
+	}
 	seenApps := map[string]bool{}
 	for _, output := range outputs {
 		row, _ := output.(map[string]any)
@@ -306,7 +318,7 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 			health, _, _ := u.NestedString(a, "health", "status")
 			syncStatus, _, _ := u.NestedString(a, "sync", "status")
 			revisions, _, _ := u.NestedStringSlice(a, "sync", "revisions")
-			if !strings.HasPrefix(name, prefix) || health != "Healthy" || syncStatus != "Synced" || len(revisions) == 0 {
+			if !validName(name) || health != "Healthy" || syncStatus != "Synced" || len(revisions) == 0 {
 				s.Ready = false
 			}
 			for _, rev := range revisions {
@@ -315,7 +327,7 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 				}
 			}
 			seenApps[name] = true
-			s.Clusters = append(s.Clusters, strings.TrimPrefix(name, prefix))
+			s.Clusters = append(s.Clusters, strings.TrimPrefix(name, legacyPrefix))
 		}
 	}
 	// A failed callback has no Kargo health output. Permit an explicitly
@@ -333,7 +345,7 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 			for _, app := range apps {
 				target, _ := app.(map[string]any)
 				name, _ := target["name"].(string)
-				if !strings.HasPrefix(name, prefix) || target["namespace"] != "argocd" {
+				if !validName(name) || target["namespace"] != "argocd" {
 					return nil, errors.New("unexpected release target")
 				}
 				live, e := b.client.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).Namespace("argocd").Get(ctx, name, metav1.GetOptions{})
@@ -352,15 +364,7 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 					}
 				}
 				seenApps[name] = true
-				s.Clusters = append(s.Clusters, strings.TrimPrefix(name, prefix))
-			}
-		}
-	}
-	nativeBindings := false
-	for _, bindings := range d.Bindings {
-		for _, binding := range bindings {
-			if strings.Contains(binding.Path, "/services/") {
-				nativeBindings = true
+				s.Clusters = append(s.Clusters, strings.TrimPrefix(name, legacyPrefix))
 			}
 		}
 	}
@@ -379,6 +383,14 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 				return nil, e
 			}
 			labels := live.GetLabels()
+			prefix := legacyPrefix
+			if labels[gitops.NativeProjectLabel] != "" {
+				project, _, _ := u.NestedString(live.Object, "spec", "project")
+				if project != o.Project || labels[gitops.NativeProjectLabel] != project || labels["suparship.io/service"] == "" {
+					return nil, errors.New("unexpected AppProject")
+				}
+				prefix = nativePrefix
+			}
 			cluster, service := labels["suparship.io/cluster"], labels["suparship.io/service"]
 			if service != "" {
 				if !expected[service] || cluster == "" || name != prefix+cluster+"-"+service {
@@ -386,6 +398,9 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 				}
 				clusters[cluster]++
 			} else {
+				if !strings.HasPrefix(name, legacyPrefix) {
+					return nil, errors.New("unexpected shared Application")
+				}
 				shared = true
 			}
 		}

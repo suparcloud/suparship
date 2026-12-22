@@ -358,6 +358,9 @@ func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv)
 			return fmt.Errorf("marshal appproject for project %s: %w", projectName, err)
 		}
 		appProjectPath := filepath.Join(infraDir, projectName+"-appproject.yaml")
+		if err := checkClassicProject(appProjectPath); err != nil {
+			return err
+		}
 		if err := p.writeFile(appProjectPath, appProjectBytes); err != nil {
 			return err
 		}
@@ -827,6 +830,15 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 		}
 	} else if err := p.publishKargoCRs(repoDir, app, envs); err != nil {
 		return fmt.Errorf("write kargo CRs for %s/%s: %w", app.ProjectName, app.Name, err)
+	}
+	if p.dedicated(repoDir, app.Name) {
+		target, e := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+		if e != nil {
+			return e
+		}
+		if target != "" {
+			return p.applyIdentity(repoDir, app.ProjectName, app.Name, target, false, nil)
+		}
 	}
 	return nil
 }
@@ -1527,6 +1539,9 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 				return err
 			}
 		}
+	}
+	if native != "" && p.dedicated(repoDir, app.Name) {
+		return p.applyIdentity(repoDir, app.ProjectName, app.Name, native, false, nil)
 	}
 	return nil
 }
@@ -3948,7 +3963,11 @@ func (p *Publisher) UnpublishProjectApps(ctx context.Context, projectName string
 func (p *Publisher) UnpublishProjectInfra(ctx context.Context, projectName string) error {
 	return p.withClonedRepo(ctx, func(repoDir string) error {
 		var u unpublishHelper
-		if err := u.rm(p.outputDir(repoDir, "_infra", projectName+"-appproject.yaml")); err != nil {
+		file := p.outputDir(repoDir, "_infra", projectName+"-appproject.yaml")
+		if err := checkClassicProject(file); err != nil {
+			return err
+		}
+		if err := u.rm(file); err != nil {
 			return err
 		}
 		if !u.removed {

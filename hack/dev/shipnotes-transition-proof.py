@@ -42,12 +42,18 @@ def snapshot(repo, east):
         prefix = "demo-shipnotes-" + cluster
         names = run(*hub, "-n", "argocd", "get", "applications.argoproj.io", "-o", "name").decode().splitlines()
         deployed = {name.split("/")[-1] for name in names}
-        isolated = prefix + "-api" in deployed
+        native = "shipnotes-" + cluster
+        dedicated = native + "-api" in deployed
+        if dedicated and any(prefix + suffix in deployed for suffix in ("", "-frontend", "-db", "-api")):
+            raise ValueError("duplicate project identities " + cluster)
+        isolated = dedicated or prefix + "-api" in deployed
         if isolated and prefix in deployed:
             raise ValueError("overlapping Application owners " + cluster)
         for suffix in (["-api", "-frontend"] if isolated else [""]) + ["-db", "-platform"]:
-            name = "demo-shipnotes-" + cluster + suffix
+            name = (native if dedicated and suffix != "-platform" else prefix) + suffix
             app = json.loads(run(*hub, "-n", "argocd", "get", "applications.argoproj.io", name, "-o", "json"))
+            if dedicated and suffix != "-platform" and app["spec"]["project"] != "shipnotes":
+                raise ValueError("unexpected AppProject " + name)
             status = app["status"]
             if status["sync"]["status"] != "Synced" or status["health"]["status"] != "Healthy":
                 raise ValueError("Argo application not ready " + name)
@@ -72,7 +78,7 @@ def snapshot(repo, east):
                         args.extend(["-f", Path(tmp, values.removeprefix("$appvalues/"))])
                     if suffix in ("-api", "-frontend") and (len(sources) != 2 or helm["releaseName"] != "shipnotes" + suffix):
                         raise ValueError("unexpected service owner " + name)
-                    owner = prefix if suffix in ("-api", "-frontend") else name
+                    owner = prefix if suffix in ("-api", "-frontend") else prefix + suffix
                     result[owner + "/" + helm["releaseName"]] = fingerprint(run(*args))
     if sum("/shipnotes-" in key and key.startswith("demo-") for key in result) != 9:
         raise ValueError("expected nine service renders")

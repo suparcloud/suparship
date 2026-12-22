@@ -141,7 +141,14 @@ func (a Approval) checkMappedArgoTargets(ctx context.Context, client dynamic.Int
 		labels := app.GetLabels()
 		physicalApp := labels["suparship.io/app"]
 		project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
-		if project != physicalProject(plan) || labels["suparship.io/project"] != physicalProject(plan) ||
+		expectedProject := physicalProject(plan)
+		if native := labels[gitops.NativeProjectLabel]; native != "" {
+			if native != plan.Project || name != native+"-"+labels["suparship.io/cluster"]+"-"+labels["suparship.io/service"] {
+				return fmt.Errorf("unexpected native release target %s", name)
+			}
+			expectedProject = native
+		}
+		if project != expectedProject || labels["suparship.io/project"] != physicalProject(plan) ||
 			!expected[physicalApp] || labels["suparship.io/env"] != a.Environment ||
 			app.GetAnnotations()["kargo.akuity.io/authorized-stage"] != logicalNS+":"+a.Stage {
 			return fmt.Errorf("Application %s/%s is outside mapped release authority", namespace, name)

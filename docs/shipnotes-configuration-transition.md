@@ -14,12 +14,20 @@ An organization admin can open **Migrate to project** from the Classic applicati
 
 With the default name, the Shipnotes move replaces `envs/<env>/demo/shipnotes/components/<service>/values.yaml` with `envs/<env>/shipnotes/services/<service>/values.yaml`. Cluster overrides retain their `_clusters/<cluster>/` prefix. Standalone apps use their application name as the service name. The publisher writes project metadata and a layout marker, updates generated references and requests Kargo health checks. Existing workload names, namespaces and secret references remain stable. Preview trees and immutable release history retain their previous layout. Review any separately configured change-review paths before resuming edits.
 
-Wait for all Argo applications and Kargo stages to be healthy before editing. Use **Roll back to Classic** in the same dialog to move current values back and restore Classic writes. If interrupted, inspect the branch heads and re-open the dialog after the two-minute transfer lease expires. Resolve missing Kargo health checks before resuming releases. Git and Kubernetes commit separately. The application stays staged if the second step fails. Use this dialog for both directions of a GitOps transfer.
+Wait for all Argo applications and Kargo stages to be healthy before editing. If a dedicated AppProject is active, restore the original Argo CD identity first. Use **Roll back to Classic** in the same dialog to move current values back and restore Classic writes. If interrupted, inspect the branch heads and re-open the dialog after the two-minute transfer lease expires. Resolve missing Kargo health checks before resuming releases. Git and Kubernetes commit separately. The application stays staged if the second step fails. Use this dialog for both directions of a GitOps transfer.
 
 
 ## Per-service Argo CD ownership
 
-For an existing native project, open **Settings → Migrate to project** and review the affected branches. Choose **Separate service Applications**. Newly migrated composed applications take this step during migration. Each stateless service gets one Application per target with the original Helm release name and values reference. The database keeps its prune-disabled Application. The platform Application owns shared resources. Shipnotes has four Applications for each of its three targets.
+Open **Settings → Migrate to project** and review the target and branches.
+
+- For a Classic composed application, confirm migration. For a native project with grouped stateless services, choose **Separate service Applications**. Both actions create a dedicated AppProject when the target differs from the source scope and is not the reserved name `default`.
+- For an existing project with separate Applications, choose **Use dedicated AppProject**. This changes Argo CD ownership without moving service values. For example, the frontend of `voiceai/telephony` becomes `telephony-staging-aks-01-scus-frontend` in AppProject `telephony`.
+- Choose **Restore original Argo CD identity** to return to the previous AppProject and Application names while retaining service editing. Wait for the transfer to complete before choosing **Restore shared Applications** or **Roll back to Classic**.
+
+The publisher derives the dedicated project's source repositories and exact server and namespace pairs from service manifests. It checks ownership before publishing and waits for the AppProject to exist before replacing Applications. Resolve name collisions before proceeding. Never delete a conflicting project to force migration.
+
+Shipnotes has nine service Applications across three targets. Each keeps its Helm release, destination and values reference. Database pruning remains disabled. The three shared platform Applications stay in the original AppProject under their existing ApplicationSets. Source authorization and Classic lookup labels stay unchanged.
 
 The publisher first commits a pause for the retiring Applications, disables automated sync and removes the cascading deletion finalizer. It checks live ownership and waits for reconciliation to stop before publishing the replacement manifests. Keep the parent Applications running. If a transfer stops during the pause, resolve the reported conflict and retry the same reviewed operation after the write lease expires. Do not manually delete the old Applications.
 

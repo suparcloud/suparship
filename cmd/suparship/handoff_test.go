@@ -75,3 +75,22 @@ func TestReconcileHandoff(t *testing.T) {
 	old.Object["spec"] = map[string]any{"syncPolicy": map[string]any{"automated": map[string]any{}}}
 	check(false, false, old)
 }
+
+func TestDedicatedProjectPreflight(t *testing.T) {
+	h := &gitops.Handoff{Project: "notes", ProjectOwner: "demo/notes", Preflight: true, Restoring: true, Old: map[string]string{"notes-east-db": "staging-composed"}}
+	project := &u.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "AppProject"}}
+	project.SetName(h.Project)
+	project.SetNamespace("argocd")
+	project.SetAnnotations(map[string]string{"suparship.io/source-application": h.ProjectOwner})
+	app := &u.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "spec": map[string]any{"project": h.Project}}}
+	app.SetNamespace("argocd")
+	app.SetLabels(map[string]string{"argocd.argoproj.io/instance": "staging-composed"})
+	for _, name := range []string{"notes-east-db", "unrelated"} {
+		app.SetName(name)
+		client := fake.NewSimpleDynamicClient(runtime.NewScheme(), project, app)
+		err := reconcileHandoff(context.Background(), client, h, false)
+		if (err == nil) != (name == "notes-east-db") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
