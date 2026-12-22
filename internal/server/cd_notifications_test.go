@@ -216,7 +216,7 @@ func TestSlackTargetProject(t *testing.T) {
 		t.Fatal("classic label changed")
 	}
 	app.TargetProject = "telephony"
-	raw, err := json.Marshal(slackPayload(app, cdNotification{Environment: "staging"}, "channel", false))
+	raw, err := json.Marshal(slackPayload(app, cdNotification{Environment: "staging"}, "channel"))
 	if err != nil || strings.Contains(string(raw), "voiceai/old") || !strings.Contains(string(raw), "telephony") {
 		t.Fatalf("payload %s, %v", raw, err)
 	}

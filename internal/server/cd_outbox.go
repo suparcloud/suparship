@@ -279,6 +279,9 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 			if observation.terminal {
 				event.Message = "Deployment failed. " + event.Message
 			} else {
+				if event.SlackDetail != "" {
+					event.SlackDetail = fmt.Sprintf("Waiting %dm · %s", int(now.Sub(next.UnhealthySince)/time.Minute), event.SlackDetail)
+				}
 				event.Message = fmt.Sprintf("Deployment has not become healthy for %d minutes. %s", int(now.Sub(next.UnhealthySince)/time.Minute), event.Message)
 			}
 			shouldQueue = true

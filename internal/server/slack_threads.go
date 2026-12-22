@@ -98,7 +98,7 @@ func (ah *appHandler) deliverSlackEntry(ctx context.Context, app *domain.App, to
 		if err := ah.reserveSlackSend(ctx, channel); err != nil {
 			return err
 		}
-		reply, err := sendSlackMessage(ctx, ah.cdNotifications.httpClient(), token, "chat.postMessage", slackPayload(app, entry.Event, channel, true))
+		reply, err := sendSlackMessage(ctx, ah.cdNotifications.httpClient(), token, "chat.postMessage", slackPayload(app, entry.Event, channel))
 		if err != nil {
 			return err
 		}
@@ -115,7 +115,7 @@ func (ah *appHandler) deliverSlackEntry(ctx context.Context, app *domain.App, to
 		if err := ah.reserveSlackSend(ctx, parent.Channel); err != nil {
 			return err
 		}
-		payload := slackPayload(app, entry.Event, parent.Channel, false)
+		payload := slackPayload(app, entry.Event, parent.Channel)
 		payload["thread_ts"] = parent.TS
 		payload["reply_broadcast"] = entry.Event.Kind == "failure"
 		reply, err := sendSlackMessage(ctx, ah.cdNotifications.httpClient(), token, "chat.postMessage", payload)
@@ -131,7 +131,7 @@ func (ah *appHandler) deliverSlackEntry(ctx context.Context, app *domain.App, to
 			return err
 		}
 	}
-	payload := slackPayload(app, entry.Event, parent.Channel, true)
+	payload := slackPayload(app, entry.Event, parent.Channel)
 	payload["ts"] = parent.TS
 	if err := ah.reserveSlackSend(ctx, parent.Channel); err != nil {
 		return err

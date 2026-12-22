@@ -280,8 +280,10 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 	if now.Sub(rollout.RequestedAt) >= delay && !rollout.Alerted {
 		event.Kind = "failure"
 		if env.Status.Phase == domain.StatusHealthy {
+			event.SlackDetail = "Waiting for workloads to apply the new configuration"
 			event.Message = "Existing workloads are healthy, but a rollout of the updated configuration has not been observed."
 		}
+		event.SlackDetail = fmt.Sprintf("Unconfirmed after %dm · %s", int(now.Sub(rollout.RequestedAt)/time.Minute), event.SlackDetail)
 		event.Message = fmt.Sprintf("Configuration rollout has not been confirmed healthy after %d minutes (alert threshold: %d minutes). ", int(now.Sub(rollout.RequestedAt)/time.Minute), int(delay/time.Minute)) + event.Message + "\nCheck ArgoCD sync, ExternalSecret refresh, and whether workloads reload configuration or have a restart controller configured."
 		if !queueCD(state, key, app, event) {
 			return false

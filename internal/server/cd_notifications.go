@@ -24,6 +24,7 @@ type previewPullRequestKey struct{}
 
 type cdNotification struct {
 	Kind, Environment, Tag, Message string
+	SlackDetail                     string `json:",omitempty"`
 	ContextID                       string
 	Actor                           string
 	SummaryOnly                     bool
@@ -102,7 +103,7 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 			channel = cfg.Slack.DefaultChannel
 		}
 		if channel != "" && len(creds["slackBotToken"]) > 0 {
-			_, err := sendSlackMessage(ctx, client, string(creds["slackBotToken"]), "chat.postMessage", slackPayload(app, event, channel, true))
+			_, err := sendSlackMessage(ctx, client, string(creds["slackBotToken"]), "chat.postMessage", slackPayload(app, event, channel))
 			if err != nil {
 				failed = append(failed, err)
 			}
