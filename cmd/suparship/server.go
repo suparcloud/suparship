@@ -1490,8 +1490,10 @@ func (a *gitOpsPublisherAdapter) PublishApp(ctx context.Context, app *domain.App
 	}
 	// Write appset.yaml + appproject.yaml for each bound environment so ArgoCD
 	// can discover apps through its Git File generator. This is idempotent.
-	if err := a.inner.PublishEnvInfra(ctx, app.ProjectName, appSetEnvs); err != nil {
-		return fmt.Errorf("publish env infra: %w", err)
+	if len(gitops.EnvironmentFocus(ctx)) == 0 {
+		if err := a.inner.PublishEnvInfra(ctx, app.ProjectName, appSetEnvs); err != nil {
+			return fmt.Errorf("publish env infra: %w", err)
+		}
 	}
 	// Write app.yaml + values.yaml for each bound environment.
 	if err := a.inner.PublishApp(ctx, app, pubEnvs); err != nil {
@@ -3390,4 +3392,8 @@ func (a *gitOpsPublisherAdapter) RenderReviewValues(ctx context.Context, app *do
 		return nil, err
 	}
 	return a.inner.RenderReviewValues(ctx, app, pub, path, current)
+}
+
+func (a *gitOpsPublisherAdapter) ProjectLayout(ctx context.Context, scope, name, target, review string) (gitops.LayoutPlan, error) {
+	return a.inner.ProjectLayout(ctx, scope, name, target, review)
 }

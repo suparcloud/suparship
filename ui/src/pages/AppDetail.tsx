@@ -1,3 +1,4 @@
+import { MigrateProject } from "../components/MigrateProject";
 import { WorkspaceCopy } from "../components/WorkspaceCopy";
 import { ServiceScope, type ServiceScopeOptions } from "../components/ServiceScope";
 import { ReleaseTargets } from "../components/ReleaseTargets";
@@ -1366,6 +1367,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
               {data.displayName ?? data.name}
             </h1>
             <StatusBadge status={overallStatus} size="lg" />
+            <MigrateProject key={project + "/" + data.name} scope={project!} name={data.name} />
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-500">
             {(data.components?.length ?? 0) > 1 ? (

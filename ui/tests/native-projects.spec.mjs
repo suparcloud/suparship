@@ -470,3 +470,32 @@ test("service trends aggregate cluster samples and preserve missing intervals", 
   await expect(chart.getByRole("slider")).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test("project settings require a reviewed migration before changing ownership", async ({page}) => {
+  await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview", "on"));
+  await page.route("**/api/v1/auth/me", route => route.fulfill({json:{username:"admin", role:"org_admin"}}));
+  const actions = [];
+  await page.route("**/api/v1/org/migrations/demo/shipnotes", route => {
+    const body = route.request().postDataJSON();
+    actions.push(body);
+    return route.fulfill({json:body.action === "plan" ? {
+      state:{owner:"classic"}, review:"reviewed", blockers:[],
+      inventory:{services:catalog.projects[0].services, environments:[{name:"staging"}]},
+      layout:{target:body.target||"shipnotes",branches:["main","shipnotes-staging"],values:2,native:false}
+    } : {owner:"services"}});
+  });
+  await page.goto(`http://127.0.0.1:5188/projects/${projectID}?tab=settings`);
+  await page.getByRole("button", {name:"Migrate to project"}).click();
+  const dialog = page.getByRole("dialog", {name:"Project migration"});
+  await expect(dialog).toContainText("shipnotes-staging");
+  expect(actions).toEqual([{action:"plan"}]);
+  await dialog.getByLabel("Target project name").fill("notes-platform");
+  await expect(dialog.getByText("Confirm migration")).toHaveCount(0);
+  await dialog.getByText("Review migration").click();
+  await expect(dialog).toContainText("notes-platform/services/");
+  expect(actions[1]).toEqual({action:"plan",target:"notes-platform"});
+  await dialog.getByRole("button", {name:"Confirm migration"}).click();
+  await expect(dialog).toContainText("Project migrated");
+  expect(actions[2]).toEqual({action:"migrate",review:"reviewed",target:"notes-platform"});
+});

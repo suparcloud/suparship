@@ -105,7 +105,7 @@ func Preflight(ctx context.Context, plan Plan, checkout string, input GitInput) 
 		}
 		var previous projectrelease.Artifact
 		for i, b := range d.Bindings[m.ID] {
-			if !validPath(b.Path) || seen[b.Path] || (plan.MappingGeneration != "" && !mappedValuesPath(b.Path, input.Environment, m)) {
+			if !validPath(b.Path) || seen[b.Path] || (plan.MappingGeneration != "" && !mappedValuesPath(plan.LayoutTarget, b.Path, input.Environment, m)) {
 				return out, fmt.Errorf("invalid or conflicting values path for %s", m.ID)
 			}
 			seen[b.Path] = true

@@ -1,3 +1,4 @@
+import { MigrateProject } from "../components/MigrateProject";
 import { ProjectAccess } from "../components/ProjectAccess";
 import { imageLabel } from "../lib/imageLabel";
 import { RunnerRelease, useRunner } from "../components/RunnerRelease";
@@ -592,6 +593,15 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       )}
       {path && tab === "settings" && app && (
         <>
+          {user?.role === "org_admin" && (
+            <section className="pw-panel pw-head mb-4 p-5">
+              <div>
+                <h2>Project migration</h2>
+                <p>Review the GitOps layout, migrate this application or restore Classic editing.</p>
+              </div>
+              <MigrateProject key={p.id} scope={app.project} name={app.name} />
+            </section>
+          )}
           <details className="pw-panel p-5 mb-4">
             <summary className="cursor-pointer font-semibold">
               Environments &amp; delivery{" "}

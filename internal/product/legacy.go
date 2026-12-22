@@ -203,6 +203,9 @@ func canonicalApp(cm *corev1.ConfigMap, scope string) (*domain.App, bool, error)
 	return &app, composed, nil
 }
 
+// TargetProjectAnnotation records the migrated slug independently of the source application.
+const TargetProjectAnnotation = "suparship.io/target-project"
+
 // LoadLegacyScope inventories raw records and security metadata before a
 // staged import. It does not write Kubernetes resources or transfer authority.
 func LoadLegacyScope(ctx context.Context, client kubernetes.Interface, scope string) (LegacyImportInput, error) {
@@ -272,6 +275,12 @@ func loadLegacyScope(ctx context.Context, client kubernetes.Interface, scope str
 			}
 			if apps[a.Name] != nil {
 				return input, fmt.Errorf("duplicate source App %q", a.Name)
+			}
+			if target := cm.Annotations[TargetProjectAnnotation]; target != "" {
+				if input.ProjectSlugs == nil {
+					input.ProjectSlugs = map[string]string{}
+				}
+				input.ProjectSlugs[LegacyProjectID(scope, a.Name)] = target
 			}
 			apps[a.Name] = a
 			input.Composed[LegacyProjectID(scope, a.Name)] = composed

@@ -44,6 +44,7 @@ type Destination struct {
 // Plan is safe to display: values, environment variables, credentials and
 // runtime diagnostics are deliberately absent.
 type Plan struct {
+	LayoutTarget      string            `json:"-"`
 	APIVersion        string            `json:"apiVersion"`
 	Project           string            `json:"project"`
 	SourceProject     string            `json:"sourceProject,omitempty"`

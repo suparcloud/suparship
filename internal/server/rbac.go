@@ -141,6 +141,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 
 	// Org-level read endpoints — authenticated users only.
 	mux.HandleFunc("GET /api/v1/org", rh.auth.requireAuth(rh.reads.wrap(rh.handleGetOrg)))
+	mux.HandleFunc("POST /api/v1/org/migrations/{project}/{app}", requireOrgAdmin(rh.requireOrgAdmin(rh.migrateProject)))
 	mux.HandleFunc("GET /api/v1/org/metrics", requireOrgAdmin(rh.requireOrgAdmin(rh.metricsSettings)))
 	mux.HandleFunc("PUT /api/v1/org/metrics", requireOrgAdmin(rh.requireOrgAdmin(rh.metricsSettings)))
 	mux.HandleFunc("POST /api/v1/org/metrics/test", requireOrgAdmin(rh.requireOrgAdmin(rh.metricsSettings)))

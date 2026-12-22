@@ -207,6 +207,9 @@ func legacyPublisherSource(bindingPath, env string) (publisherSource, bool) {
 		if len(rest) >= 2 && rest[0] == "_clusters" && rest[1] != "" {
 			rest = rest[2:]
 		}
+		if len(rest) == 4 && rest[1] == "services" && rest[3] == "values.yaml" {
+			return publisherSource{root: strings.Join(parts[:i], "/"), project: rest[0], app: "services"}, true
+		}
 		if (len(rest) != 3 && len(rest) != 5) || rest[len(rest)-1] != "values.yaml" ||
 			(len(rest) == 5 && rest[2] != "components") || rest[0] == "" || rest[1] == "" {
 			continue

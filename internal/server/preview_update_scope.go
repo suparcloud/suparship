@@ -54,3 +54,27 @@ func stagingClusterUpdate(req updateAppRequest, persisted []*domain.AppEnvironme
 	}
 	return env
 }
+
+func editedEnvironments(req updateAppRequest) map[string]bool {
+	names := map[string]bool{}
+	for name := range req.EnvRawValues {
+		names[name] = true
+	}
+	for name := range req.EnvComponentValues {
+		names[name] = true
+	}
+	for name := range req.EnvComponentEnvVars {
+		names[name] = true
+	}
+	for name := range req.ClusterOverrides {
+		names[name] = true
+	}
+	req.EnvRawValues = nil
+	req.EnvComponentValues = nil
+	req.EnvComponentEnvVars = nil
+	req.ClusterOverrides = nil
+	if !reflect.DeepEqual(req, updateAppRequest{}) {
+		return nil
+	}
+	return names
+}

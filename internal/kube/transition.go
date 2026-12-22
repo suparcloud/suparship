@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/suparcloud/suparship/internal/product"
 	"github.com/suparcloud/suparship/internal/project"
@@ -15,6 +16,23 @@ import (
 )
 
 const ownerKey = "suparship.io/config-owner"
+const layoutOwnerKey = "suparship.io/gitops-transition"
+
+type layoutTransferKey struct{}
+type targetKey struct{}
+
+func WithTargetProject(ctx context.Context, target string) context.Context {
+	return context.WithValue(ctx, targetKey{}, target)
+}
+
+// LayoutTransfer fences concurrent transfers across replicas. A crashed
+// coordinator can be taken over after its bounded Git operation expires.
+func LayoutTransfer(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	until, _ := ctx.Deadline()
+	return context.WithValue(ctx, layoutTransferKey{}, until.UTC().Format(time.RFC3339Nano)), cancel
+}
+
 const nativeKey = "project.json"
 
 type writerKey struct{}
@@ -206,7 +224,39 @@ func (s *K8sAppStore) Transition(ctx context.Context, scope, name, action, revis
 	if cm.Annotations == nil {
 		cm.Annotations = map[string]string{}
 	}
+	lease, _ := ctx.Value(layoutTransferKey{}).(string)
+	if current := cm.Annotations[layoutOwnerKey]; current != "" {
+		if lease == "" {
+			return report, errors.New("use the GitOps migration workflow to reverse this transfer")
+		}
+		if current != "native" && current != lease {
+			until, err := time.Parse(time.RFC3339Nano, current)
+			if err != nil || time.Now().Before(until) {
+				return report, errors.New("another migration is in progress")
+			}
+		}
+	}
+	if lease != "" {
+		switch action {
+		case "stage", "freeze":
+			if target, _ := ctx.Value(targetKey{}).(string); target != "" {
+				if err := product.ValidateSlug(target); err != nil {
+					return report, err
+				}
+				cm.Annotations[product.TargetProjectAnnotation] = target
+			}
+			cm.Annotations[layoutOwnerKey] = lease
+		case "activate":
+			cm.Annotations[layoutOwnerKey] = "native"
+		case "rollback":
+			delete(cm.Annotations, layoutOwnerKey)
+			delete(cm.Annotations, product.TargetProjectAnnotation)
+		}
+	}
 	switch {
+	case action == "freeze" && lease != "" && (owner == "services" || owner == "staged"):
+		cm.Annotations[dependenciesKey] = dependencies
+		cm.Annotations[ownerKey] = "staged"
 	case action == "stage" && owner == "classic":
 		if len(cm.Data) != 1 || dependencies == "" {
 			return report, errors.New("expected a single legacy app record and reviewed dependencies")
@@ -224,7 +274,7 @@ func (s *K8sAppStore) Transition(ctx context.Context, scope, name, action, revis
 		delete(cm.Annotations, dependenciesKey)
 		cm.Annotations[ownerKey] = "services"
 	case action == "rollback" && (owner == "services" || owner == "staged"):
-		cm.Data[appConfigMapKey] = raw
+		// nativeData already verified the current compatibility record.
 		delete(cm.Data, nativeKey)
 		delete(cm.Annotations, ownerKey)
 		delete(cm.Annotations, dependenciesKey)
@@ -274,4 +324,18 @@ func (s *K8sAppStore) FinishPublication(ctx context.Context, scope, name, revisi
 	cm.Annotations["suparship.io/last-publication"] = revision
 	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 	return err
+}
+
+// ReviewedAppSource removes only a verified redundant service projection from
+// the legacy fingerprint. Keep the original app.json bytes, including unknown fields.
+func ReviewedAppSource(cm *core.ConfigMap) (*core.ConfigMap, error) {
+	if _, err := nativeData(cm); err != nil {
+		return nil, err
+	}
+	if cm.Annotations[ownerKey] == "staged" || cm.Annotations[publicationKey] != "" {
+		return nil, errors.New("configuration transfer in progress")
+	}
+	out := cm.DeepCopy()
+	delete(out.Data, nativeKey)
+	return out, nil
 }

@@ -1121,8 +1121,11 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			} else if target := stagingClusterUpdate(req, allEnvs); target != nil {
 				publishErr = ah.gitOpsPublisher.PublishAppEnv(ctx, app, target)
 			} else {
-				ah.ensureAppNamespaces(ctx, app, stableEnvs)
-				publishErr = ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs)
+				focus := editedEnvironments(req)
+				if len(focus) == 0 {
+					ah.ensureAppNamespaces(ctx, app, stableEnvs)
+				}
+				publishErr = ah.gitOpsPublisher.PublishApp(gitops.FocusEnvironments(ctx, focus), app, stableEnvs)
 			}
 			if err := publishErr; err != nil {
 				app.Spec.DeploymentAlertDelayMinutes = prevAlertDelay

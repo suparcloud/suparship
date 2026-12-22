@@ -90,3 +90,33 @@ func TestStandaloneTransition(t *testing.T) {
 		t.Fatal("standalone projection lost secret reference or override")
 	}
 }
+
+func TestLayoutTransferLease(t *testing.T) {
+	ctx := t.Context()
+	cm := &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: project.Namespace, Name: appConfigMapName("demo", "notes"), ResourceVersion: "7", Labels: map[string]string{"suparship.io/project": "demo", "suparship.io/app": "notes"}}, Data: map[string]string{appConfigMapKey: `{"name":"notes","projectName":"demo","spec":{"components":[{"name":"api"}]}}`}}
+	store := NewK8sAppStore(fake.NewSimpleClientset(cm))
+	first, cancel := LayoutTransfer(ctx)
+	defer cancel()
+	second, stop := LayoutTransfer(ctx)
+	defer stop()
+	if _, err := store.Transition(first, "demo", "notes", "stage", "7", "deps"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Transition(second, "demo", "notes", "freeze", "7", "deps"); err == nil {
+		t.Fatal("second replica took active lease")
+	}
+	if _, err := store.Transition(first, "demo", "notes", "activate", "7", "deps"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Transition(ctx, "demo", "notes", "rollback", "7", "deps"); err == nil {
+		t.Fatal("bypassed Git rollback")
+	}
+	for _, action := range []string{"freeze", "rollback"} {
+		if _, err := store.Transition(second, "demo", "notes", action, "7", "deps"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.CheckWriter(ctx, "demo", "notes"); err != nil {
+		t.Fatal(err)
+	}
+}

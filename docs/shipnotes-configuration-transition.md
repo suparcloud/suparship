@@ -1,12 +1,21 @@
 # Shipnotes configuration ownership rehearsal
 
-This operator workflow transfers desired configuration for one existing App at a time. It leaves Argo CD, Kargo, Git, environment instances, vault item identities and source authorization in place. The staged Project and ordered Services live in project.json beside app.json in one Kubernetes ConfigMap. A single resourceVersion update changes both representations. The Classic projection retains the latest configuration for rollback. The separate project import command remains a shadow inventory.
+The configuration-only CLI workflow below transfers desired configuration for one existing App at a time. It leaves Argo CD, Kargo, Git, environment instances, vault item identities and source authorization in place. The staged Project and ordered Services live in project.json beside app.json in one Kubernetes ConfigMap. A single resourceVersion update changes both representations. The Classic projection retains the latest configuration for rollback. The separate project import command remains a shadow inventory.
 
 ## Preconditions
 
 Use the transition build for every Suparship replica. Stop older CLI writers and external automation. Drain reviews, releases and in-flight writes. Block independent edits to the organization, project, environment records, referenced secrets and Git branches during transfer. The application ConfigMap update cannot transact with those other resources. Confirm that duplicating configuration fits the ConfigMap size limit and that its readers are authorized.
 
 Only use this workflow in a controlled rehearsal. The workspace header selects a write adapter after the existing role check. It grants no privileges and cannot prove which client sent a request. An older binary or direct Kubernetes client can bypass the application checks.
+
+## Move the GitOps layout from the UI
+
+An organization admin can open **Migrate to project** from the Classic application header or the new project's **Settings** tab. The **Target project name** defaults to the application name. To change it, enter a lowercase DNS label and select **Review migration**. Check the new path, services, environments, blockers and branches before confirming. The target stays fixed during transfer and after activation. Rollback restores the original application name and paths. A review expires when a source revision or affected Git branch changes. Direct-delivery applications require separate verification. The Git server must support atomic pushes to all listed branches.
+
+With the default name, the Shipnotes move replaces `envs/<env>/demo/shipnotes/components/<service>/values.yaml` with `envs/<env>/shipnotes/services/<service>/values.yaml`. Cluster overrides retain their `_clusters/<cluster>/` prefix. Standalone apps use their application name as the service name. The publisher writes project metadata and a layout marker, updates generated references and requests Kargo health checks. Existing workload names, namespaces and secret references remain stable. Preview trees and immutable release history retain their previous layout. Review any separately configured change-review paths before resuming edits.
+
+Wait for all Argo applications and Kargo stages to be healthy before editing. Use **Roll back to Classic** in the same dialog to move current values back and restore Classic writes. If interrupted, inspect the branch heads and re-open the dialog after the two-minute transfer lease expires. Resolve missing Kargo health checks before resuming releases. Git and Kubernetes commit separately. The application stays staged if the second step fails. Use this dialog for both directions of a GitOps transfer.
+
 
 ## Operator workflow
 

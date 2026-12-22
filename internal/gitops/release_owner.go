@@ -50,6 +50,10 @@ func releaseOwners(dir string) ([]releaseOwner, error) {
 }
 
 func (p *Publisher) appReleaseOwners(dir string, app *domain.App) (map[string]releaseOwner, error) {
+	native, err := p.nativeLayout(dir, app.ProjectName, app.Name)
+	if err != nil {
+		return nil, err
+	}
 	owners, err := releaseOwners(dir)
 	if err != nil {
 		return nil, err
@@ -66,7 +70,7 @@ func (p *Publisher) appReleaseOwners(dir string, app *domain.App) (map[string]re
 				if rest, cluster := strings.CutPrefix(rel, "_clusters/"); cluster {
 					_, rel, _ = strings.Cut(rest, "/")
 				}
-				if strings.HasPrefix(rel, app.ProjectName+"/"+app.Name+"/components/") {
+				if rel == strings.Join(standaloneParts(app, native, ""), "/") || strings.HasPrefix(rel, strings.Join(valuesRoot(app, native), "/")+"/") {
 					if prev, ok := result[o.Environment]; ok && (prev.Project != o.Project || prev.Stage != o.Stage) {
 						return nil, fmt.Errorf("conflicting release ownership for %s", b.Path)
 					}

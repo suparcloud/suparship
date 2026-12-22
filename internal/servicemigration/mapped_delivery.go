@@ -222,7 +222,7 @@ func ValidateDeliveryBindings(plan Plan, environment string, d projectrelease.De
 			return fmt.Errorf("missing binding for service %s", s.ID)
 		}
 		for _, b := range bindings {
-			if !validAdoptionPath(b.Path) || seen[b.Path] || !mappedValuesPath(b.Path, environment, s) {
+			if !validAdoptionPath(b.Path) || seen[b.Path] || !mappedValuesPath(plan.LayoutTarget, b.Path, environment, s) {
 				return fmt.Errorf("values path is outside mapped physical service %s: %s", s.ID, b.Path)
 			}
 			key := plan.ImageTagKeys[s.ID]
@@ -238,7 +238,10 @@ func ValidateDeliveryBindings(plan Plan, environment string, d projectrelease.De
 	return nil
 }
 
-func mappedValuesPath(p, env string, s ServiceMapping) bool {
+func mappedValuesPath(target, p, env string, s ServiceMapping) bool {
+	if target == "" {
+		target = s.App
+	}
 	parts := strings.Split(p, "/")
 	for i := 0; i < len(parts); i++ {
 		if (parts[i] != "envs" && parts[i] != "envs-external") || i+1 >= len(parts) || parts[i+1] != env {
@@ -247,6 +250,9 @@ func mappedValuesPath(p, env string, s ServiceMapping) bool {
 		rest := parts[i+2:]
 		if len(rest) >= 2 && rest[0] == "_clusters" && rest[1] != "" {
 			rest = rest[2:]
+		}
+		if s.Component != "" && strings.Join(rest, "/") == target+"/services/"+s.Component+"/values.yaml" {
+			return true
 		}
 		expected := []string{s.Project, s.App}
 		if s.Component != "" {

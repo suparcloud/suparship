@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/kube"
+	"github.com/suparcloud/suparship/internal/product"
 	"github.com/suparcloud/suparship/internal/project"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -155,6 +156,11 @@ func LoadShadow(ctx context.Context, client dynamic.Interface, projectName, gene
 	// every byte of reviewed configuration is restored. Recompute the original
 	// digest with only the reviewed revisions substituted in a private copy.
 	if matchesReviewedContent(projectName, cms, record.Plan) {
+		for _, cm := range cms {
+			if cm.Name == "suparship-app-"+record.Plan.SourceProject+"-"+record.Plan.SourceApp {
+				record.Plan.LayoutTarget = cm.Annotations[product.TargetProjectAnnotation]
+			}
+		}
 		return record.Plan, nil
 	}
 	if record.Plan.SourceApp == "" {
@@ -270,6 +276,13 @@ func matchesReviewedContent(projectName string, cms []corev1.ConfigMap, reviewed
 		if source, ok := sources[cm.Name]; ok {
 			if source.UID == "" || source.UID != string(cm.UID) {
 				return false
+			}
+			if cm.Labels["suparship.io/type"] == "app" {
+				original, err := kube.ReviewedAppSource(cm)
+				if err != nil {
+					return false
+				}
+				copyCM[i] = *original
 			}
 			cm.ResourceVersion = source.ResourceVersion
 		}

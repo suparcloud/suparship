@@ -646,11 +646,22 @@ func (p *Publisher) envMaterialized(repoDir string, env AppPublishEnv, projectNa
 //
 // PublishApp is idempotent; it only creates a commit when content changes.
 func (p *Publisher) PublishApp(ctx context.Context, app *domain.App, envs []AppPublishEnv) error {
+	if names := EnvironmentFocus(ctx); len(names) > 0 {
+		envs = append([]AppPublishEnv(nil), envs...)
+		for i := range envs {
+			if !names[envs[i].EnvName] {
+				envs[i].SkipWorkloads = true
+			}
+		}
+	}
 	return p.withClonedRepo(ctx, func(repoDir string) error {
 		if err := p.writeAppTree(ctx, repoDir, app, envs); err != nil {
 			return err
 		}
 		commitMsg := fmt.Sprintf("feat(apps): publish %s/%s\n\nCreated by suparship.", app.ProjectName, app.Name)
+		if native, _ := p.nativeLayout(repoDir, app.ProjectName, app.Name); native != "" {
+			commitMsg = "feat(services): publish " + native
+		}
 		return p.commitAndPush(ctx, repoDir, commitMsg)
 	})
 }
@@ -738,6 +749,9 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 		return err
 	}
 
+	if len(EnvironmentFocus(ctx)) > 0 {
+		return nil
+	}
 	// Write Kargo Warehouse + Stage CRs for all bound stable envs so the
 	// full promotion pipeline is wired from day one. Direct-delivery apps have
 	// no pipeline — remove any Kargo CRs the app may have had (e.g. it was
@@ -795,6 +809,9 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 		return err
 	}
 
+	if len(EnvironmentFocus(ctx)) > 0 {
+		return nil
+	}
 	// Kargo wiring (Phase 2): pipeline composed apps get a Warehouse (subscribing
 	// to every component image) + per-env Stages whose promotion writes each
 	// component's tag into its own components/<name>/values.yaml. Direct apps have
@@ -1032,6 +1049,10 @@ func componentPublishTagKeys(c domain.ComponentSpec, env AppPublishEnv) []string
 }
 
 func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
 	owners, err := p.appReleaseOwners(repoDir, app)
 	if err != nil {
 		return err
@@ -1097,13 +1118,17 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		// single target, or fanned out under _clusters/{cluster}/… so each cluster
 		// carries its own component values (its own routing host, cluster overlay,
 		// and Kargo-committed tag).
-		compValueParts := func(cluster, comp string) []string {
-			if fanOut {
-				return []string{"_clusters", cluster, app.ProjectName, app.Name, "components", comp, "values.yaml"}
+		if native != "" {
+			if err := p.projectMetadata(repoDir, app, env, native); err != nil {
+				return err
 			}
-			return []string{app.ProjectName, app.Name, "components", comp, "values.yaml"}
 		}
-
+		compValueParts := func(cluster, comp string) []string {
+			if !fanOut {
+				cluster = ""
+			}
+			return serviceParts(app, native, cluster, comp)
+		}
 		// Prune stale composed trees for this app-env first, then rewrite — so a
 		// removed component's values.yaml / a de-selected cluster's manifest don't
 		// linger and generate a phantom resource.
@@ -1123,7 +1148,7 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		// resets every component's tag to the overlay seed (often "").
 		priorValuePaths := func(target, comp string) []string {
 			clusterPath := func(cluster string) string {
-				return p.appEnvDir(repoDir, env, "_clusters", cluster, app.ProjectName, app.Name, "components", comp, "values.yaml")
+				return p.appEnvDir(repoDir, env, serviceParts(app, native, cluster, comp)...)
 			}
 			var paths []string
 			seen := map[string]bool{}
@@ -1135,7 +1160,7 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 			}
 			add(p.appEnvDir(repoDir, env, compValueParts(target, comp)...))
 			if fanOut {
-				add(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components", comp, "values.yaml"))
+				add(p.appEnvDir(repoDir, env, serviceParts(app, native, "", comp)...))
 			} else if target != "" {
 				add(clusterPath(target))
 			}
@@ -1206,13 +1231,13 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		if ov, ok := app.Spec.EnvironmentDefaults[env.EnvName]; ok && ov.Suspend != nil {
 			suspended = *ov.Suspend
 		}
-		if err := os.RemoveAll(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components")); err != nil {
+		if err := os.RemoveAll(p.appEnvDir(repoDir, env, valuesRoot(app, native)...)); err != nil {
 			return fmt.Errorf("prune composed component values for env %s: %w", env.EnvName, err)
 		}
 		// Drop every per-cluster component-values tree for this app (all clusters,
 		// selected or not) so a de-selected cluster leaves no orphaned values; the
 		// selected clusters are rewritten below.
-		if matches, _ := filepath.Glob(p.appEnvDir(repoDir, env, "_clusters", "*", app.ProjectName, app.Name, "components")); len(matches) > 0 {
+		if matches, _ := filepath.Glob(p.appEnvDir(repoDir, env, append([]string{"_clusters", "*"}, valuesRoot(app, native)...)...)); len(matches) > 0 {
 			for _, m := range matches {
 				if err := os.RemoveAll(m); err != nil {
 					return fmt.Errorf("prune per-cluster composed values for env %s: %w", env.EnvName, err)
@@ -1625,6 +1650,10 @@ func (p *Publisher) PublishApps(ctx context.Context, bundles []AppPublishBundle)
 // Unbound environments are skipped with a warning log.
 // This is the inner loop extracted from PublishApp for testability.
 func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -1863,9 +1892,14 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 				// Shared env values file for a single target; per-cluster file when
 				// fanning out. valueParts is relative to envs/{env} (or
 				// envs-external/{env} for external-mode apps).
-				valueParts := []string{app.ProjectName, app.Name, "values.yaml"}
+				if native != "" {
+					if err := p.projectMetadata(repoDir, app, env, native); err != nil {
+						return err
+					}
+				}
+				valueParts := standaloneParts(app, native, "")
 				if fanOut {
-					valueParts = []string{"_clusters", c.Name, app.ProjectName, app.Name, "values.yaml"}
+					valueParts = standaloneParts(app, native, c.Name)
 				}
 				valuesAbs := p.envAppDir(chartMode, repoDir, env, valueParts...)
 				hvBytes, err := marshalValues(c, valuesAbs)
@@ -2719,7 +2753,11 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 			EnvName:     env.EnvName,
 			EnvType:     env.EnvType,
 		}
-		stageOpts := KargoBuildOptions{
+		native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+		if err != nil {
+			return err
+		}
+		stageOpts := KargoBuildOptions{NativeLayout: native,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
 			RegistryInsecure:      p.cfg.RegistryInsecure,
