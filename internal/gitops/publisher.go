@@ -36,6 +36,7 @@ const (
 
 // PublisherConfig holds the configuration for the GitOps publisher.
 type PublisherConfig struct {
+	Handoff        func(context.Context, *Handoff, bool) error
 	RecheckRelease func(context.Context, ReleaseConfigRevision) error
 	// ReviewGuard reconciles merged proposals and rejects stale publication.
 	ReviewGuard func(context.Context, string, bool) error
@@ -1442,19 +1443,28 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 						manifest.Spec.Sources[i].TargetRevision = owner.Destination.Branch
 					}
 				}
-				if err := p.saveActiveApplication(repoDir, app, env, targetName+"-application.yaml", manifest); err != nil {
-					return err
+				manifests := []Application{*manifest}
+				if native != "" && p.isolated(repoDir, app.Name) {
+					manifests, err = splitApplication(manifest)
+					if err != nil {
+						return err
+					}
 				}
-				if pending {
-					disablePreparedSync(manifest)
-				}
-				manifestBytes, err := yaml.Marshal(manifest)
-				if err != nil {
-					return fmt.Errorf("marshal Application for env %s cluster %s: %w", env.EnvName, targetName, err)
-				}
-				manifestPath := p.composedAppDir(repoDir, env, app.ProjectName, app.Name, "_targets", targetName, "application.yaml")
-				if err := p.writeFile(manifestPath, manifestBytes); err != nil {
-					return err
+				for i := range manifests {
+					manifest := &manifests[i]
+					file := "application.yaml"
+					if service := manifest.Metadata.Labels[serviceLabel]; service != "" {
+						file = service + "-" + file
+					}
+					if err := p.saveActiveApplication(repoDir, app, env, targetName+"-"+file, manifest); err != nil {
+						return err
+					}
+					if pending {
+						disablePreparedSync(manifest)
+					}
+					if err := p.writeManifest(p.composedAppDir(repoDir, env, app.ProjectName, app.Name, "_targets", targetName, file), manifest); err != nil {
+						return err
+					}
 				}
 			}
 			// Each stateful component: its OWN prune-disabled Application, auto-discovered
@@ -2757,7 +2767,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		if err != nil {
 			return err
 		}
-		stageOpts := KargoBuildOptions{NativeLayout: native,
+		stageOpts := KargoBuildOptions{Isolated: native != "" && p.isolated(repoDir, app.Name), NativeLayout: native,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
 			RegistryInsecure:      p.cfg.RegistryInsecure,

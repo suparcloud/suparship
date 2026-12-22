@@ -20,6 +20,9 @@ import (
 )
 
 type LayoutPlan struct {
+	Paused     bool     `json:"paused,omitempty"`
+	Isolated   bool     `json:"isolated"`
+	CanUpgrade bool     `json:"canUpgrade"`
 	Target     string   `json:"target"`
 	Standalone bool     `json:"standalone"`
 	Native     bool     `json:"native"`
@@ -28,6 +31,7 @@ type LayoutPlan struct {
 	Values     int      `json:"values"`
 }
 type layoutIdentity struct {
+	Isolated   bool   `json:"isolated,omitempty"`
 	Target     string `json:"target,omitempty"`
 	Standalone bool   `json:"standalone,omitempty"`
 	Scope      string `json:"sourceScope"`
@@ -88,8 +92,8 @@ func layoutGit(ctx context.Context, dir string, args ...string) (string, error) 
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Prepare all branches in detached worktrees. No remote changes occur before
-// the single atomic compare-and-swap push. Reversal moves current content.
+// Prepare in detached worktrees. Publish a pause fence before the atomic
+// branch transfer so retiring Applications cannot cascade-delete workloads.
 func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, review string) (LayoutPlan, error) {
 	var plan LayoutPlan
 	if target == "" {
@@ -113,6 +117,21 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 			}
 		}
 		plan.Native = native != ""
+		plan.Isolated = plan.Native && p.isolated(dir, name)
+		groups, err := p.groups(dir, scope, name)
+		if err != nil {
+			return err
+		}
+		for _, g := range groups {
+			plan.Paused = plan.Paused || g.paused
+		}
+		plan.CanUpgrade = plan.Native && !plan.Isolated && len(groups) > 0
+		upgrade := plan.CanUpgrade && ctx.Value(upgradeKey{}) == "split"
+		combine := plan.Isolated && ctx.Value(upgradeKey{}) == "combine"
+		topologyOnly := upgrade || combine
+		h := &Handoff{Old: map[string]string{}, New: map[string]string{}, Targets: map[string][]string{}}
+		var prepared string
+
 		app := &domain.App{ProjectName: scope, Name: name}
 		owners, err := p.appReleaseOwners(dir, app)
 		if err != nil {
@@ -156,7 +175,47 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 				return err
 			}
 			defer layoutGit(context.Background(), dir, "worktree", "remove", "--force", tmp)
-			count, err := p.moveLayout(tmp, app, plan.Native, target)
+			if err := checkCheckout(tmp); err != nil {
+				return err
+			}
+			main := branch == p.cfg.Branch
+			change := main && len(groups) > 0 && (!plan.Native || plan.Isolated || upgrade)
+			if change && review != "" {
+				if err = p.pauseGroups(tmp, scope, name, h); err != nil {
+					return err
+				}
+				if len(h.Old) > 0 {
+					if p.cfg.Handoff == nil {
+						return errors.New("Argo handoff unavailable")
+					}
+					if _, err = layoutGit(ctx, tmp, "-c", "user.name=suparship", "-c", "user.email=suparship@localhost", "commit", "--allow-empty", "-am", "Pause Argo reconciliation for "+scope+"/"+name); err != nil {
+						return err
+					}
+					prepared, err = layoutGit(ctx, tmp, "rev-parse", "HEAD")
+					if err != nil {
+						return err
+					}
+					if _, err = layoutGit(ctx, tmp, "restore", "--source="+sha, "--staged", "--worktree", "."); err != nil {
+						return err
+					}
+				}
+			}
+			if topologyOnly && !main {
+				for _, o := range owners {
+					if o.Destination.Branch == branch {
+						revisions = append(revisions, ReleaseConfigRevision{o.Project, o.Stage, branch, sha, sha})
+					}
+				}
+				continue
+			}
+			count := 0
+			if !topologyOnly {
+				count, err = p.moveLayout(tmp, app, plan.Native, target)
+			}
+			if err == nil && change {
+				err = p.transformGroups(tmp, scope, name, plan.Isolated, h)
+			}
+
 			if err != nil {
 				return err
 			}
@@ -172,6 +231,16 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 					return errors.New("cannot read project layout")
 				}
 				plan.Standalone = marker.Standalone
+				if change && (!plan.Isolated || combine) {
+					marker.Isolated = !plan.Isolated
+					data, err = json.Marshal(marker)
+					if err != nil {
+						return err
+					}
+					if err = os.WriteFile(p.layoutFile(tmp, name), data, 0644); err != nil {
+						return err
+					}
+				}
 			}
 			if review == "" {
 				continue
@@ -179,7 +248,7 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 			if _, err = layoutGit(ctx, tmp, "add", "-Af", "."); err != nil {
 				return err
 			}
-			if _, err = layoutGit(ctx, tmp, "-c", "user.name=suparship", "-c", "user.email=suparship@localhost", "commit", "-m", fmt.Sprintf("Move %s/%s to %s layout", scope, name, map[bool]string{true: "Classic", false: "service"}[plan.Native])); err != nil {
+			if _, err = layoutGit(ctx, tmp, "-c", "user.name=suparship", "-c", "user.email=suparship@localhost", "commit", "-m", fmt.Sprintf("Move %s/%s to %s layout", scope, name, map[bool]string{true: "Classic", false: "service"}[plan.Native && !topologyOnly])); err != nil {
 				return err
 			}
 			next, err := layoutGit(ctx, tmp, "rev-parse", "HEAD")
@@ -190,6 +259,9 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 				if o.Destination.Branch == branch {
 					revisions = append(revisions, ReleaseConfigRevision{o.Project, o.Stage, branch, sha, next})
 				}
+			}
+			if main && prepared != "" {
+				sha = prepared
 			}
 			push = append(push, "--force-with-lease="+ref+":"+sha)
 			refs = append(refs, next+":"+ref)
@@ -207,9 +279,24 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 				return err
 			}
 		}
+		if prepared != "" {
+			ref := "refs/heads/" + p.cfg.Branch
+			if _, err = layoutGit(ctx, dir, "push", "--force-with-lease="+ref+":"+heads[p.cfg.Branch], "origin", prepared+":"+ref); err != nil {
+				return err
+			}
+			if err = p.cfg.Handoff(ctx, h, false); err != nil {
+				return err
+			}
+		}
 		_, err = layoutGit(ctx, dir, append(append(push, "origin"), refs...)...)
 		if err != nil {
 			return err
+		}
+		if prepared != "" {
+			if err = p.cfg.Handoff(ctx, h, true); err != nil {
+				return err
+			}
+			ctx = WithHandoff(ctx, h)
 		}
 		var checks []error
 		if p.cfg.RecheckRelease != nil {
@@ -230,16 +317,7 @@ func (p *Publisher) moveLayout(dir string, app *domain.App, reverse bool, projec
 	if err != nil || (native != "") != reverse || (reverse && native != projectName) {
 		return 0, errors.New("inconsistent branch layout")
 	}
-	// A checked-in symlink could redirect writes outside a detached worktree.
-	if err := filepath.WalkDir(dir, func(file string, d fs.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return errors.New("symlink in migration checkout")
-		}
-		return nil
-	}); err != nil {
+	if err := checkCheckout(dir); err != nil {
 		return 0, err
 	}
 	root := p.outputDir(dir, "envs")
@@ -424,4 +502,17 @@ func standaloneParts(app *domain.App, native string, cluster string) []string {
 		parts = append([]string{"_clusters", cluster}, parts...)
 	}
 	return parts
+}
+
+func checkCheckout(dir string) error {
+	// A checked-in symlink could redirect writes outside a detached worktree.
+	return filepath.WalkDir(dir, func(file string, d fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return errors.New("symlink in migration checkout")
+		}
+		return nil
+	})
 }

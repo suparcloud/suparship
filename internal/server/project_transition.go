@@ -18,7 +18,7 @@ type layoutPublisher interface {
 
 func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Action, Review, Target string }
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || (req.Action != "plan" && req.Action != "migrate" && req.Action != "rollback") {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || (req.Action != "plan" && req.Action != "migrate" && req.Action != "rollback" && req.Action != "combine") {
 		writeJSON(w, 400, map[string]string{"error": "Invalid migration request"})
 		return
 	}
@@ -60,8 +60,21 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"review": review, "state": state, "inventory": plan.Inventory, "blockers": plan.Blockers, "layout": layout})
 		return
 	}
-	forward := req.Action == "migrate"
-	if req.Review != review || (forward && len(plan.Blockers) > 0) || (!forward && state.Owner == "classic") || (forward && state.Owner == "services" && layout.Native) {
+	combine := req.Action == "combine"
+	forward := req.Action != "rollback"
+	if combine {
+		if !layout.Isolated || state.Owner == "classic" {
+			fail("Review the project again.", nil)
+			return
+		}
+		ctx = gitops.CombineLayout(ctx)
+	}
+	transfer := combine || forward != layout.Native || forward && layout.CanUpgrade
+	if layout.Paused && !transfer {
+		fail("Argo handoff paused. Retry the original transfer before changing ownership.", nil)
+		return
+	}
+	if req.Review != review || (forward && len(plan.Blockers) > 0) || (!forward && state.Owner == "classic") || (!combine && forward && state.Owner == "services" && layout.Native && !layout.CanUpgrade) {
 		fail("Application or GitOps state changed. Review again.", nil)
 		return
 	}
@@ -76,7 +89,10 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		fail("Could not pause writes. Wait up to two minutes for any previous transfer to finish and review again.", err)
 		return
 	}
-	if forward != layout.Native {
+	if forward && layout.CanUpgrade {
+		ctx = gitops.UpgradeLayout(ctx)
+	}
+	if transfer {
 		app, err := store.GetApp(ctx, scope, name)
 		if err != nil {
 			fail("Cannot read staged application. Review again.", err)

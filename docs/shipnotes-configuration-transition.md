@@ -17,6 +17,16 @@ With the default name, the Shipnotes move replaces `envs/<env>/demo/shipnotes/co
 Wait for all Argo applications and Kargo stages to be healthy before editing. Use **Roll back to Classic** in the same dialog to move current values back and restore Classic writes. If interrupted, inspect the branch heads and re-open the dialog after the two-minute transfer lease expires. Resolve missing Kargo health checks before resuming releases. Git and Kubernetes commit separately. The application stays staged if the second step fails. Use this dialog for both directions of a GitOps transfer.
 
 
+## Per-service Argo CD ownership
+
+For an existing native project, open **Settings → Migrate to project** and review the affected branches. Choose **Separate service Applications**. Newly migrated composed applications take this step during migration. Each stateless service gets one Application per target with the original Helm release name and values reference. The database keeps its prune-disabled Application. The platform Application owns shared resources. Shipnotes has four Applications for each of its three targets.
+
+The publisher first commits a pause for the retiring Applications, disables automated sync and removes the cascading deletion finalizer. It checks live ownership and waits for reconciliation to stop before publishing the replacement manifests. Keep the parent Applications running. If a transfer stops during the pause, resolve the reported conflict and retry the same reviewed operation after the write lease expires. Do not manually delete the old Applications.
+
+The topology change keeps native values paths and release branch heads intact. Verify every new Application is Synced and Healthy and check the Kargo Stage health targets. Kargo still coordinates the project snapshot. A single-service promotion changes only the selected image bindings while checking the entire release.
+
+Choose **Restore shared Applications** to recombine the stateless sources in their original order and keep native editing. **Roll back to Classic** additionally moves current values back to the Classic layout. Application UIDs change during replacement. Compare workload and PVC UIDs, service identities and Helm output before and after each transfer.
+
 ## Operator workflow
 
 Run a plan before **each** action and inspect the inventory, access comparison, owner, publication marker and blockers. Supply that plan's review digest to one command. The digest covers the current context, application revision and observed dependency versions. Repeating a command with an obsolete review fails. After an interrupted request, read the owner again before deciding whether to retry.

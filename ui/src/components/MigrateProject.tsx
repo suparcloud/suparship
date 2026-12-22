@@ -10,6 +10,9 @@ type Plan = {
     target?: string;
     standalone: boolean;
     native: boolean;
+    canUpgrade?: boolean;
+    isolated?: boolean;
+    paused?: boolean;
     branches: string[];
     values: number;
   };
@@ -33,7 +36,7 @@ export function MigrateProject({
   if (user?.role !== "org_admin") return null;
   const url = `/org/migrations/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
   async function run(
-    action: "plan" | "migrate" | "rollback",
+    action: "plan" | "migrate" | "rollback" | "combine",
     requested?: string,
   ) {
     setBusy(true);
@@ -57,9 +60,11 @@ export function MigrateProject({
         });
         setPlan(undefined);
         setResult(
-          action === "migrate"
-            ? "Project migrated. Switch to the new UI to edit services."
-            : "Classic editing restored.",
+          action === "combine"
+            ? "Shared Applications restored. Service editing remains active."
+            : action === "migrate"
+              ? "Project migrated. Switch to the new UI to edit services."
+              : "Classic editing restored.",
         );
       }
     } catch (e) {
@@ -69,7 +74,10 @@ export function MigrateProject({
       setBusy(false);
     }
   }
-  const migrated = plan?.state.owner === "services" && plan.layout.native;
+  const migrated =
+    plan?.state.owner === "services" &&
+    plan.layout.native &&
+    !plan.layout.canUpgrade;
   const secondary =
     "rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50";
   return (
@@ -151,6 +159,31 @@ export function MigrateProject({
               {plan.layout.target ?? name}
               /services/{plan.layout.standalone && name + "/values.yaml"}
             </p>
+            {!plan.layout.native && !plan.layout.standalone && (
+              <p>
+                Stateless services will get separate Argo CD Applications per
+                cluster.
+              </p>
+            )}
+            {plan.layout.paused && (
+              <p role="alert">
+                Argo CD sync is paused. Retry the interrupted transfer before
+                making other changes.
+              </p>
+            )}
+            {plan.layout.isolated && (
+              <p>
+                Each service has its own Application per cluster. Restoring
+                shared Applications groups stateless services again and keeps
+                editing in the new UI.
+              </p>
+            )}
+            {plan.layout.canUpgrade && (
+              <p>
+                Upgrade the existing project to one Argo CD Application per
+                service and cluster. This keeps the current values paths.
+              </p>
+            )}
             <p>
               Migration moves configuration editing to the new UI. Classic stays
               readable. Rollback returns the latest values to Classic.
@@ -191,6 +224,16 @@ export function MigrateProject({
               Review migration
             </button>
           )}
+          {plan?.layout.isolated && plan.state.owner !== "classic" && (
+            <button
+              type="button"
+              className={secondary}
+              disabled={busy || !!plan.blockers.length}
+              onClick={() => run("combine")}
+            >
+              Restore shared Applications
+            </button>
+          )}
           {plan && !migrated && (
             <button
               type="button"
@@ -198,7 +241,9 @@ export function MigrateProject({
               disabled={busy || !!plan.blockers.length}
               onClick={() => run("migrate")}
             >
-              Confirm migration
+              {plan.layout.canUpgrade
+                ? "Separate service Applications"
+                : "Confirm migration"}
             </button>
           )}
         </div>

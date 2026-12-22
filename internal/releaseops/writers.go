@@ -92,8 +92,13 @@ func (a Approval) checkMappedArgoTargets(ctx context.Context, client dynamic.Int
 		return fmt.Errorf("mapped release stage has no explicit Applications")
 	}
 	expected := map[string]bool{}
+	bindings := map[string]string{}
+	split, shared := false, false
 	for _, service := range servicemigration.DeliveryCatalog(plan) {
 		expected[service.App] = true
+		for _, b := range a.Destination.Bindings[service.ID] {
+			bindings["$appvalues/"+b.Path] = service.App + "/" + service.Component
+		}
 	}
 	argo := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	seen := map[string]bool{}
@@ -149,6 +154,20 @@ func (a Approval) checkMappedArgoTargets(ctx context.Context, client dynamic.Int
 		if single {
 			sources = []any{source}
 		}
+		if service := labels["suparship.io/service"]; service != "" {
+			split = true
+			if len(sources) != 2 {
+				return fmt.Errorf("unexpected service sources for %s", name)
+			}
+			src, _ := sources[1].(map[string]any)
+			paths, _, _ := unstructured.NestedStringSlice(src, "helm", "valueFiles")
+			if len(paths) != 1 || bindings[paths[0]] != physicalApp+"/"+service {
+				return fmt.Errorf("unexpected service values for %s", name)
+			}
+			delete(bindings, paths[0])
+		} else {
+			shared = true
+		}
 		matched := 0
 		for _, raw := range sources {
 			src, ok := raw.(map[string]any)
@@ -174,6 +193,9 @@ func (a Approval) checkMappedArgoTargets(ctx context.Context, client dynamic.Int
 			return fmt.Errorf("Application %s/%s does not bind destination Git sources", namespace, name)
 		}
 		observed[physicalApp] = true
+	}
+	if split && (shared || len(bindings) > 0) {
+		return fmt.Errorf("incomplete service Application coverage")
 	}
 	for app := range expected {
 		if !observed[app] {

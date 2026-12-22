@@ -184,6 +184,7 @@ type KargoImage struct {
 
 // KargoBuildOptions carries the Kargo-specific options used by the builders.
 type KargoBuildOptions struct {
+	Isolated      bool
 	NativeLayout  string
 	SyncAutomated bool
 	ArgoCDRepoURL string

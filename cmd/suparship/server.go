@@ -510,6 +510,9 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				if repo == "" {
 					repo = pubCfg.RepoURL
 				}
+				pubCfg.Handoff = func(ctx context.Context, h *gitops.Handoff, after bool) error {
+					return reconcileHandoff(ctx, dynClient, h, after)
+				}
 				pubCfg.RecheckRelease = func(ctx context.Context, rev gitops.ReleaseConfigRevision) error {
 					return recheckRelease(ctx, dynClient, repo, rev)
 				}

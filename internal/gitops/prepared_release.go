@@ -70,10 +70,13 @@ func activatePreparedRelease(steps []PromotionStep, app *domain.App, env domain.
 		}
 		if opts.Composed {
 			base := joinSubPath(opts.SubPath, composedAppsDir, env.EnvName, app.ProjectName, app.Name, "_targets", name)
-			if len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+			if !opts.Isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
 				activation = append(activation, activationCopy(opts, app, env, name+"-application.yaml", base+"/application.yaml"))
 			}
-			for _, c := range app.Spec.StatefulComponents() {
+			for _, c := range app.Spec.ComposedComponents() {
+				if !opts.Isolated && !c.Stateful {
+					continue
+				}
 				activation = append(activation, activationCopy(opts, app, env, name+"-"+c.Name+"-application.yaml", base+"/"+c.Name+"-application.yaml"))
 			}
 		} else {
@@ -97,10 +100,13 @@ func releaseArgoUpdateApps(app *domain.App, env domain.AppEnvironment, opts Karg
 	if opts.Composed {
 		expanded := []map[string]any{}
 		for _, a := range apps {
-			if len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+			if !opts.Isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
 				expanded = append(expanded, a)
 			}
-			for _, c := range app.Spec.StatefulComponents() {
+			for _, c := range app.Spec.ComposedComponents() {
+				if !opts.Isolated && !c.Stateful {
+					continue
+				}
 				expanded = append(expanded, map[string]any{"name": fmt.Sprint(a["name"]) + "-" + c.Name, "namespace": defaultArgoCDNS})
 			}
 		}

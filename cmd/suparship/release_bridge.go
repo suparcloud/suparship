@@ -296,6 +296,7 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 	}
 	outputs, _, _ := u.NestedSlice(obj.Object, "status", "health", "output")
 	prefix := inv.Plan.SourceProject + "-" + inv.Plan.SourceApp + "-"
+	seenApps := map[string]bool{}
 	for _, output := range outputs {
 		row, _ := output.(map[string]any)
 		apps, _, _ := u.NestedSlice(row, "applicationStatuses")
@@ -313,6 +314,7 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 					s.Ready = false
 				}
 			}
+			seenApps[name] = true
 			s.Clusters = append(s.Clusters, strings.TrimPrefix(name, prefix))
 		}
 	}
@@ -349,8 +351,54 @@ func (b *releaseBridge) stage(ctx context.Context, git runnerGit, o pr.Ownership
 						s.retryable = false
 					}
 				}
+				seenApps[name] = true
 				s.Clusters = append(s.Clusters, strings.TrimPrefix(name, prefix))
 			}
+		}
+	}
+	nativeBindings := false
+	for _, bindings := range d.Bindings {
+		for _, binding := range bindings {
+			if strings.Contains(binding.Path, "/services/") {
+				nativeBindings = true
+			}
+		}
+	}
+	if nativeBindings && len(seenApps) > 0 {
+		expected := map[string]bool{}
+		for _, svc := range inv.Plan.Services {
+			if len(d.Bindings[svc.ID]) > 0 {
+				expected[svc.Component] = true
+			}
+		}
+		clusters := map[string]int{}
+		shared := false
+		for name := range seenApps {
+			live, e := b.client.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).Namespace("argocd").Get(ctx, name, metav1.GetOptions{})
+			if e != nil {
+				return nil, e
+			}
+			labels := live.GetLabels()
+			cluster, service := labels["suparship.io/cluster"], labels["suparship.io/service"]
+			if service != "" {
+				if !expected[service] || cluster == "" || name != prefix+cluster+"-"+service {
+					return nil, errors.New("unexpected service target")
+				}
+				clusters[cluster]++
+			} else {
+				shared = true
+			}
+		}
+		if len(clusters) > 0 {
+			s.Clusters = nil
+			for cluster, n := range clusters {
+				if shared || n != len(d.Bindings) {
+					s.Ready = false
+					s.retryable = false
+				}
+				s.Clusters = append(s.Clusters, cluster)
+			}
+			sort.Strings(s.Clusters)
 		}
 	}
 	if len(s.Clusters) == 0 {

@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic/fake"
+	kt "k8s.io/client-go/testing"
 )
 
 func TestRecheckRelease(t *testing.T) {
@@ -43,8 +44,21 @@ func TestRecheckRelease(t *testing.T) {
 	if err := recheckRelease(ctx, client, "wrong", rev); err == nil {
 		t.Fatal("accepted changed repository")
 	}
+	// Simulate one controller update between the two reads.
+	reads := 0
+	client.PrependReactor("get", "stages", func(kt.Action) (bool, runtime.Object, error) {
+		reads++
+		snapshot := stage.DeepCopy()
+		if reads > 1 {
+			snapshot.SetResourceVersion("2")
+		}
+		return true, snapshot, nil
+	})
 	if err := recheckRelease(ctx, client, "git", rev); err != nil {
 		t.Fatal(err)
+	}
+	if reads != 4 {
+		t.Fatalf("expected two complete verification attempts, got %d reads", reads)
 	}
 	actions := client.Actions()
 	if actions[len(actions)-1].GetResource().Resource != "promotions" {
