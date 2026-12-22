@@ -59,6 +59,9 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 	}
 	if !after {
 		for name := range h.New {
+			if h.Project != "" && h.Old[name] != "" && h.Old[name] == h.New[name] {
+				continue
+			}
 			if _, err := apps.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 				return fmt.Errorf("cannot claim existing Application %s", name)
 			}
@@ -91,6 +94,9 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 			}
 		}
 		for name, parent := range h.Old {
+			if after && h.Project != "" && h.New[name] == parent {
+				continue
+			}
 			a, err := apps.Get(ctx, name, metav1.GetOptions{})
 			if after && apierrors.IsNotFound(err) {
 				continue
@@ -117,6 +123,10 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 				}
 				if err != nil {
 					return err
+				}
+				if h.Project != "" && h.Old[name] != "" && a.GetAnnotations()["suparship.io/ownership-handoff"] != "" {
+					waiting = name
+					break
 				}
 				if h.Project != "" && !h.Restoring {
 					project, _, _ := u.NestedString(a.Object, "spec", "project")

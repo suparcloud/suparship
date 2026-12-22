@@ -14,6 +14,7 @@ import (
 )
 
 const NativeProjectLabel = "suparship.io/native-project"
+const originalName = "suparship.io/original-application-name"
 const identityOwner = "suparship.io/source-application"
 
 type identityKey struct{}
@@ -79,19 +80,31 @@ func (p *Publisher) applyIdentity(dir, scope, name, target string, reverse bool,
 				return fmt.Errorf("unexpected release in %s", path)
 			}
 			suffix := "-" + cluster + "-" + svc
-			legacy, native := scope+"-"+name+suffix, target+suffix
-			if len(validation.IsDNS1123Subdomain(native)) != 0 {
-				return errors.New("invalid Application name")
+			// The organization may omit the source scope and qualify a
+			// validation target by environment when it shares a cluster.
+			current := a.Metadata.Name
+			owned := a.Spec.Project == target && l[NativeProjectLabel] == target
+			if !owned && (a.Spec.Project != scope || l[NativeProjectLabel] != "") || h != nil && owned != reverse {
+				return fmt.Errorf("unexpected AppProject binding for %s", current)
+			}
+			legacy := current
+			if owned {
+				legacy = a.Metadata.Annotations[originalName]
+				if legacy == "" {
+					legacy = scope + "-" + name + suffix
+				}
+			}
+			if strings.HasSuffix(legacy, "-"+l["suparship.io/env"]+suffix) && legacy != name+suffix && legacy != scope+"-"+name+suffix {
+				suffix = "-" + l["suparship.io/env"] + suffix
+			}
+			native := target + suffix
+			if (legacy != scope+"-"+name+suffix && legacy != name+suffix) || (owned && current != native) ||
+				len(validation.IsDNS1123Subdomain(native)) != 0 {
+				return fmt.Errorf("unexpected Application %s", current)
 			}
 			from, to, project := legacy, native, target
 			if reverse {
 				from, to, project = native, legacy, scope
-			}
-			if a.Metadata.Name != from && (h != nil || a.Metadata.Name != to) {
-				return fmt.Errorf("unexpected Application %s", a.Metadata.Name)
-			}
-			if (a.Metadata.Name == legacy && a.Spec.Project != scope) || (a.Metadata.Name == native && (a.Spec.Project != target || l[NativeProjectLabel] != target)) {
-				return errors.New("unexpected AppProject binding")
 			}
 			if l[serviceLabel] != "" && l[serviceLabel] != svc {
 				return errors.New("inconsistent service binding")
@@ -106,14 +119,19 @@ func (p *Publisher) applyIdentity(dir, scope, name, target string, reverse bool,
 				}
 			}
 			mapping[from] = []string{to}
-			if a.Metadata.Name == to {
+			if owned && !reverse {
 				continue
 			}
 			a.Metadata.Name = to
 			a.Spec.Project = project
 			if reverse {
 				delete(l, NativeProjectLabel)
+				delete(a.Metadata.Annotations, originalName)
 			} else {
+				if a.Metadata.Annotations == nil {
+					a.Metadata.Annotations = map[string]string{}
+				}
+				a.Metadata.Annotations[originalName] = legacy
 				l[NativeProjectLabel] = target
 			}
 			if err := p.writeManifest(path, a); err != nil {

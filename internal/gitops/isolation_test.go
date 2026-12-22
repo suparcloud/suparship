@@ -72,3 +72,65 @@ func TestServiceApplicationHandoff(t *testing.T) {
 		t.Fatal("accepted duplicate release")
 	}
 }
+
+func TestParkedValidationIdentityRoundTrip(t *testing.T) {
+	p := &Publisher{}
+	root := t.TempDir()
+	live := filepath.Join(root, "_composed-apps/release-validation/demo/notes/_targets/east")
+	archive := filepath.Join(root, ".suparship/releases/demo/notes/release-validation/east-application.yaml")
+	a := Application{Kind: "Application"}
+	a.Metadata.Name = "notes-release-validation-east"
+	a.Metadata.Namespace = "argocd"
+	a.Metadata.Finalizers = []string{ArgoCDResourcesFinalizer}
+	a.Metadata.Labels = map[string]string{"suparship.io/project": "demo", "suparship.io/app": "notes", "suparship.io/cluster": "east", "suparship.io/env": "release-validation"}
+	a.Metadata.Annotations = map[string]string{validationIdleAnnotation: "false"}
+	a.Spec.Project = "demo"
+	a.Spec.Destination = ApplicationDestination{Server: "https://east", Namespace: "notes-validation"}
+	a.Spec.Sources = []ApplicationSource{{Ref: "appvalues", RepoURL: "git"}, {RepoURL: "git", Helm: &HelmSource{ReleaseName: "notes-web"}}, {RepoURL: "git", Helm: &HelmSource{ReleaseName: "notes-api"}}}
+	if err := p.writeManifest(archive, &a); err != nil {
+		t.Fatal(err)
+	}
+	a.Metadata.Annotations[validationIdleAnnotation] = "true"
+	a.Spec.Source = ApplicationSource{Path: ".suparship/validation-empty", RepoURL: "git"}
+	a.Spec.Sources = nil
+	if err := p.writeManifest(filepath.Join(live, "application.yaml"), &a); err != nil {
+		t.Fatal(err)
+	}
+	handoff := func() *Handoff {
+		return &Handoff{Project: "notes", Old: map[string]string{}, New: map[string]string{}, Targets: map[string][]string{}}
+	}
+	h := handoff()
+	if err := p.pauseGroups(root, "demo", "notes", h); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.transformGroups(root, "demo", "notes", false, h); err != nil {
+		t.Fatal(err)
+	}
+	h.New = map[string]string{}
+	if err := p.applyIdentity(root, "demo", "notes", "notes", false, h); err != nil {
+		t.Fatal(err)
+	}
+	check := func(file, project string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(live, file))
+		var got Application
+		if err != nil || yaml.Unmarshal(b, &got) != nil || got.Spec.Project != project || len(got.Spec.Sources) != 0 || got.Spec.Source.Path != a.Spec.Source.Path || got.Metadata.Annotations[validationIdleAnnotation] != "true" {
+			t.Fatalf("invalid idle manifest %s: %s", file, b)
+		}
+	}
+	check("web-application.yaml", "notes")
+	check("api-application.yaml", "notes")
+	if err := p.applyIdentity(root, "demo", "notes", "notes", true, handoff()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.transformGroups(root, "demo", "notes", true, handoff()); err != nil {
+		t.Fatal(err)
+	}
+	check("application.yaml", "demo")
+	if err := os.Remove(archive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.groups(root, "demo", "notes"); err == nil {
+		t.Fatal("accepted missing activation copy")
+	}
+}

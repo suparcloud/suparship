@@ -94,3 +94,31 @@ func TestDedicatedProjectPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestInPlaceProjectHandoff(t *testing.T) {
+	const name, parent = "notes-east-db", "staging-composed"
+	h := &gitops.Handoff{Project: "notes", ProjectOwner: "demo/notes", Old: map[string]string{name: parent}, New: map[string]string{name: parent}}
+	project := &u.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "AppProject"}}
+	project.SetName(h.Project)
+	project.SetNamespace("argocd")
+	project.SetAnnotations(map[string]string{"suparship.io/source-application": h.ProjectOwner})
+	app := &u.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "spec": map[string]any{"project": "demo"}}}
+	app.SetNamespace("argocd")
+	app.SetName(name)
+	app.SetLabels(map[string]string{"argocd.argoproj.io/instance": parent})
+	app.SetAnnotations(map[string]string{"suparship.io/ownership-handoff": "{}"})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	check := func(after bool) {
+		t.Helper()
+		client := fake.NewSimpleDynamicClient(runtime.NewScheme(), app, project)
+		if err := reconcileHandoff(ctx, client, h, after); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(false)
+	app.SetAnnotations(nil)
+	app.SetLabels(map[string]string{"argocd.argoproj.io/instance": parent, gitops.NativeProjectLabel: h.Project})
+	app.Object["spec"] = map[string]any{"project": h.Project}
+	check(true)
+}

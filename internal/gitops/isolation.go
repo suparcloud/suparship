@@ -147,10 +147,45 @@ func (p *Publisher) readGroups(dir, scope, name string, all bool) ([]manifestGro
 			groups[i].sources[file] = &a
 		}
 	}
+	// Idle validation Applications point at an empty directory. Use the
+	// matching activation copy for service discovery only, never for sync.
+	saved := map[string]*Application{}
+	for _, g := range groups {
+		if g.active {
+			for path, a := range g.sources {
+				saved[path] = a
+			}
+		}
+	}
+	for _, g := range groups {
+		if g.active {
+			continue
+		}
+		for file, a := range g.sources {
+			if a.Metadata.Annotations[validationIdleAnnotation] != "true" {
+				continue
+			}
+			l := a.Metadata.Labels
+			path := filepath.Join(dir, activeApplicationPath(p.cfg.SubPath, scope, name, l["suparship.io/env"], l["suparship.io/cluster"]+"-"+filepath.Base(file)))
+			src := saved[path]
+			if src == nil || src.Metadata.Name != a.Metadata.Name || src.Spec.Project != a.Spec.Project ||
+				src.Spec.Destination != a.Spec.Destination || src.Metadata.Annotations[validationIdleAnnotation] != "false" ||
+				src.Metadata.Labels[serviceLabel] != l[serviceLabel] || len(a.Spec.Sources) != 0 ||
+				a.Spec.Source.Path != joinSubPath(p.cfg.SubPath, ".suparship", "validation-empty") ||
+				len(src.Spec.Sources) < 2 || src.Spec.Sources[0].RepoURL != a.Spec.Source.RepoURL {
+				return nil, fmt.Errorf("invalid validation activation copy for %s", a.Metadata.Name)
+			}
+			a.Spec.Sources = src.Spec.Sources
+		}
+	}
 	return groups, nil
 }
 func (p *Publisher) writeManifest(path string, a *Application) error {
-	b, err := yaml.Marshal(a)
+	out := *a
+	if out.Metadata.Annotations[validationIdleAnnotation] == "true" {
+		out.Spec.Sources = nil
+	}
+	b, err := yaml.Marshal(&out)
 	if err != nil {
 		return err
 	}
