@@ -35,6 +35,37 @@ func TestReconcileHandoff(t *testing.T) {
 	check(false, true, old)
 	check(false, false, old, next)
 	check(true, true, next)
+	for _, child := range []*u.Unstructured{old, next} {
+		annotations := child.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations["argocd.argoproj.io/tracking-id"] = parent + ":argoproj.io/Application:argocd/" + child.GetName()
+		child.SetAnnotations(annotations)
+	}
+	check(false, true, old)
+	check(true, true, next)
+	old.SetLabels(nil)
+	next.SetLabels(nil)
+	check(false, true, old)
+	check(true, true, next)
+	for _, id := range []string{
+		"",
+		"staging-composed",
+		"other:argoproj.io/Application:argocd/shared-api",
+		"staging-composed:argoproj.io/Application:argocd/shared",
+		"staging-composed:argoproj.io/Application:other/shared-api",
+		"staging-composed:apps/Deployment:argocd/shared-api",
+	} {
+		invalid := next.DeepCopy()
+		invalid.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": id})
+		check(true, false, invalid)
+		invalid.SetLabels(map[string]string{"argocd.argoproj.io/instance": parent})
+		check(true, false, invalid)
+	}
+	missing := next.DeepCopy()
+	missing.SetAnnotations(nil)
+	check(true, false, missing)
 	check(true, false, old, next)
 	next.SetLabels(map[string]string{"argocd.argoproj.io/instance": "other"})
 	check(true, false, next)

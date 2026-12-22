@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/suparcloud/suparship/internal/gitops"
 	"github.com/suparcloud/suparship/internal/kube"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -10,8 +12,20 @@ import (
 	u "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
-	"time"
 )
+
+// Argo's tracking ID identifies both the parent and the exact child. A copied
+// annotation or conflicting instance label must never authorize a handoff.
+func ownsApplication(a *u.Unstructured, parent, name string) bool {
+	if parent == "" || name == "" || a.GetName() != name || a.GetNamespace() != "argocd" {
+		return false
+	}
+	label, hasLabel := a.GetLabels()["argocd.argoproj.io/instance"]
+	if id, ok := a.GetAnnotations()["argocd.argoproj.io/tracking-id"]; ok {
+		return id == parent+":argoproj.io/Application:argocd/"+name && (!hasLabel || label == parent)
+	}
+	return label == parent
+}
 
 func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.Handoff, after bool) error {
 	apps := client.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).Namespace("argocd")
@@ -51,7 +65,7 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 			if err != nil {
 				return err
 			}
-			if a.GetLabels()["argocd.argoproj.io/instance"] != parent {
+			if !ownsApplication(a, parent, name) {
 				return fmt.Errorf("unexpected owner for %s", name)
 			}
 			_, auto, _ := u.NestedMap(a.Object, "spec", "syncPolicy", "automated")
@@ -71,7 +85,7 @@ func reconcileHandoff(ctx context.Context, client dynamic.Interface, h *gitops.H
 				if err != nil {
 					return err
 				}
-				if a.GetLabels()["argocd.argoproj.io/instance"] != parent {
+				if !ownsApplication(a, parent, name) {
 					return fmt.Errorf("unexpected new owner for %s", name)
 				}
 			}
