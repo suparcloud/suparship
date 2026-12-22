@@ -22,6 +22,7 @@ const orderKey = "suparship.io/source-order"
 const pausedKey = "suparship.io/ownership-handoff"
 
 type Handoff struct {
+	Stages                          map[string]string // environment to original Kargo Stage
 	Project, ProjectOwner           string
 	Restoring, Preflight, Preparing bool
 	Old, New                        map[string]string // Application to parent
@@ -207,7 +208,15 @@ func (p *Publisher) pauseGroups(dir, scope, name string, h *Handoff) error {
 			if _, exists := h.Old[a.Metadata.Name]; exists {
 				return errors.New("duplicate retiring Application")
 			}
-			h.Old[a.Metadata.Name] = a.Metadata.Labels["suparship.io/env"] + "-composed"
+			env := a.Metadata.Labels["suparship.io/env"]
+			h.Old[a.Metadata.Name] = env + "-composed"
+			stage := KargoStageName(name, env)
+			if a.Metadata.Annotations["kargo.akuity.io/authorized-stage"] == KargoNamespaceForProject(scope)+":"+stage {
+				if h.Stages == nil {
+					h.Stages = map[string]string{}
+				}
+				h.Stages[env] = stage
+			}
 			b, err := json.Marshal(a.Spec.SyncPolicy)
 			if err != nil {
 				return err

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/suparcloud/suparship/internal/gitops"
@@ -79,6 +80,33 @@ func TestRecheckRelease(t *testing.T) {
 		source := sources[0].(map[string]any)
 		if source["desiredRevision"] != "new" || source["updateTargetRevision"] != false {
 			t.Fatal(source)
+		}
+	}
+
+	// A classic Stage stores empty desired revisions and no release branch.
+	health["config"] = map[string]any{"apps": []any{map[string]any{"name": "shared", "namespace": "argocd", "desiredRevisions": []any{"", ""}}}}
+	ctx = gitops.WithHandoff(ctx, &gitops.Handoff{Targets: map[string][]string{"shared": {"east", "west"}}})
+	legacy := gitops.ReleaseConfigRevision{Project: "demo", Stage: "test"}
+	if err := recheckRelease(ctx, client, "wrong", legacy); err == nil {
+		t.Fatal("accepted foreign repo")
+	}
+	if err := recheckRelease(ctx, client, "git", legacy); err != nil {
+		t.Fatal(err)
+	}
+	actions = client.Actions()
+	obj = actions[len(actions)-1].(kt.CreateAction).GetObject().(*u.Unstructured)
+	steps, _, _ = u.NestedSlice(obj.Object, "spec", "steps")
+	freight, _, _ = u.NestedString(obj.Object, "spec", "freight")
+	if len(steps) != 1 || freight != "approved" || !strings.HasPrefix(obj.GetName(), "test.") {
+		t.Fatal(obj)
+	}
+	targets, _, _ = u.NestedSlice(steps[0].(map[string]any), "config", "apps")
+	if len(targets) != 2 {
+		t.Fatal(targets)
+	}
+	for _, target := range targets {
+		if len(target.(map[string]any)) != 2 {
+			t.Fatal(target)
 		}
 	}
 }

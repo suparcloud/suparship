@@ -1323,7 +1323,11 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		// no Kargo, so no annotation.
 		kargoStage := ""
 		if !app.Spec.IsDirect() {
-			kargoStage = KargoNamespaceForProject(app.ProjectName) + ":" + KargoStageName(app.Name, env.EnvName)
+			delivery, _, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
+			if routeErr != nil {
+				return routeErr
+			}
+			kargoStage = KargoNamespaceForProject(delivery) + ":" + KargoStageName(app.Name, env.EnvName)
 		}
 
 		// Fan out over the env's target clusters: each writes its own per-component
@@ -2621,7 +2625,11 @@ func SelectDeclaredKargoImages(discovered []tpl.TemplateImage) []KargoImage {
 }
 
 func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppPublishEnv) error {
-	projectNS := KargoNamespaceForProject(app.ProjectName)
+	delivery, annotations, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
+	if routeErr != nil {
+		return routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 	kargoDir := p.outputDir(repoDir, "_infra", "kargo")
 
 	// ── Build ordered stable env list ──────────────────────────────────────────
@@ -2669,7 +2677,8 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 	// ProjectConfig CR is a per-namespace singleton holding the PromotionPolicies
 	// (auto-promote staging, gate prod) for ALL the project's apps, so this app
 	// MERGES its policies into the existing file instead of overwriting it.
-	proj := BuildKargoProject(app.ProjectName, p.cfg.Branding)
+	proj := BuildKargoProject(delivery, p.cfg.Branding)
+	proj.Metadata.Annotations = annotations
 	projBytes, err := yaml.Marshal(proj)
 	if err != nil {
 		return fmt.Errorf("marshal kargo project: %w", err)
@@ -2693,12 +2702,17 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		})
 	}
 	appPolicies := BuildKargoPromotionPolicies(projectEnvs)
+	if annotations["suparship.io/delivery-hold"] != "" {
+		for i := range appPolicies {
+			appPolicies[i].AutoPromotionEnabled = false
+		}
+	}
 	existingPolicies, err := p.readKargoPromotionPolicies(kargoDir, projectNS)
 	if err != nil {
 		return err
 	}
 	merged := MergeKargoPromotionPolicies(existingPolicies, app.Name, appPolicies)
-	if err := p.writeKargoProjectConfig(kargoDir, app.ProjectName, merged); err != nil {
+	if err := p.writeKargoProjectConfig(kargoDir, delivery, merged); err != nil {
 		return err
 	}
 	slog.Debug("gitops: wrote kargo projectconfig", "namespace", projectNS, "policies", len(merged))
@@ -2745,7 +2759,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		slog.Warn("gitops: no image source for CD — skipping Kargo Warehouse (promotions paused until an image is set)",
 			"project", app.ProjectName, "app", app.Name, "composed", composed)
 	} else {
-		whOpts := KargoBuildOptions{
+		whOpts := KargoBuildOptions{KargoNamespace: projectNS,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
 			RegistryInsecure:      p.cfg.RegistryInsecure,
@@ -2782,7 +2796,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		if err != nil {
 			return err
 		}
-		stageOpts := KargoBuildOptions{Isolated: native != "" && p.isolated(repoDir, app.Name), NativeLayout: native,
+		stageOpts := KargoBuildOptions{KargoNamespace: projectNS, Isolated: native != "" && p.isolated(repoDir, app.Name), NativeLayout: native,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
 			RegistryInsecure:      p.cfg.RegistryInsecure,
@@ -2826,7 +2840,11 @@ func (p *Publisher) kargoProjectConfigPath(kargoDir, projectNS string) string {
 // has no Kargo files.
 func (p *Publisher) cleanupKargoCRs(repoDir string, app *domain.App) error {
 	kargoDir := p.outputDir(repoDir, "_infra", "kargo")
-	projectNS := KargoNamespaceForProject(app.ProjectName)
+	delivery, _, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
+	if routeErr != nil {
+		return routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 
 	for _, pattern := range []string{
 		filepath.Join(kargoDir, projectNS+"-"+app.Name+"-warehouse.yaml"),
@@ -2852,7 +2870,7 @@ func (p *Publisher) cleanupKargoCRs(repoDir string, app *domain.App) error {
 	}
 	merged := MergeKargoPromotionPolicies(existing, app.Name, nil)
 	if len(merged) != len(existing) {
-		if err := p.writeKargoProjectConfig(kargoDir, app.ProjectName, merged); err != nil {
+		if err := p.writeKargoProjectConfig(kargoDir, delivery, merged); err != nil {
 			return err
 		}
 	}
@@ -3724,11 +3742,15 @@ func (p *Publisher) unpublishAppFiles(repoDir, projectName, appName string) (boo
 
 	// Drop this app's promotion policies from the project's ProjectConfig
 	// (other apps in the project keep theirs).
-	projectNS := KargoNamespaceForProject(projectName)
+	delivery, _, routeErr := p.deliveryProject(repoDir, projectName, appName)
+	if routeErr != nil {
+		return false, routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 	if existing, perr := p.readKargoPromotionPolicies(kargoDir, projectNS); perr != nil {
 		return u.removed, perr
 	} else if merged := MergeKargoPromotionPolicies(existing, appName, nil); len(merged) != len(existing) {
-		if werr := p.writeKargoProjectConfig(kargoDir, projectName, merged); werr != nil {
+		if werr := p.writeKargoProjectConfig(kargoDir, delivery, merged); werr != nil {
 			return u.removed, werr
 		}
 		u.removed = true
@@ -3830,7 +3852,11 @@ func (p *Publisher) removeAppEnvFiles(repoDir, projectName, appName, envName str
 	// a departed one). The chain re-links via the Deploy-false filter in
 	// publishKargoCRs on the app's republish. Direct apps have no stage file — the
 	// rm is a no-op then.
-	projectNS := KargoNamespaceForProject(projectName)
+	delivery, _, routeErr := p.deliveryProject(repoDir, projectName, appName)
+	if routeErr != nil {
+		return false, routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 	stagePath := filepath.Join(p.outputDir(repoDir, "_infra", "kargo"), projectNS+"-"+appName+"-"+envName+"-stage.yaml")
 	if err := u.rm(stagePath); err != nil {
 		return false, err

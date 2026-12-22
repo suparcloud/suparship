@@ -192,6 +192,11 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 			if err := checkCheckout(tmp); err != nil {
 				return err
 			}
+			if delivery, _, routeErr := p.deliveryProject(tmp, scope, name); routeErr != nil {
+				return routeErr
+			} else if delivery != scope {
+				return errors.New("return Kargo delivery to the source project before changing layout")
+			}
 			main := branch == p.cfg.Branch
 			change := main && len(groups) > 0 && (!plan.Native || plan.Isolated || upgrade)
 			if change && review != "" {
@@ -341,6 +346,13 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 				return err
 			}
 			ctx = WithHandoff(ctx, h)
+			// Original Kargo pipelines have no release ownership file. Their
+			// last Promotion still checks retired names after the Stage changes.
+			for env, stage := range h.Stages {
+				if _, managed := owners[env]; !managed {
+					revisions = append(revisions, ReleaseConfigRevision{Project: scope, Stage: stage})
+				}
+			}
 		}
 		var checks []error
 		if p.cfg.RecheckRelease != nil {
@@ -498,6 +510,16 @@ func (p *Publisher) moveLayout(dir string, app *domain.App, reverse bool, projec
 				return e
 			}
 			next := string(data)
+			for env := range envs {
+				if file != p.outputDir(dir, "_infra", "kargo", KargoNamespaceForProject(scope)+"-"+name+"-"+env+"-stage.yaml") {
+					continue
+				}
+				old, newMsg := promotionMessage(scope, name, "", env), promotionMessage(scope, name, projectName, env)
+				if reverse {
+					old, newMsg = newMsg, old
+				}
+				next = strings.ReplaceAll(next, "message: "+old+"\n", "message: "+newMsg+"\n")
+			}
 			for from, to := range changes {
 				pattern := regexp.MustCompile(`(?m)(^|[[:space:]"']|\$appvalues/|\./src/)` + regexp.QuoteMeta(from) + `($|[[:space:]"',])`)
 				next = pattern.ReplaceAllString(next, "${1}"+to+"${2}")

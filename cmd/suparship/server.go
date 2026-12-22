@@ -419,7 +419,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			ticker := time.NewTicker(5 * time.Minute)
 			defer ticker.Stop()
 			for {
-				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, logger)
+				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, kube.NewKargoStore(dynClient), logger)
 				select {
 				case <-cmd.Context().Done():
 					return
@@ -2600,7 +2600,7 @@ func publishInitialEnvInfra(
 // namespace as a Kargo Project namespace. Run at startup so Kargo can authenticate
 // without waiting for a config save or an app publish. Best-effort: per-project
 // failures are logged, not fatal. No-op for a store that is nil/unconfigured.
-func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, gitStore *gitops.ConfigStore, projectStore project.Store, logger *slog.Logger) {
+func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, gitStore *gitops.ConfigStore, projectStore project.Store, kargo *kube.KargoStore, logger *slog.Logger) {
 	if projectStore == nil || (store == nil && gitStore == nil) {
 		return
 	}
@@ -2611,25 +2611,35 @@ func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, git
 	}
 	var ok, failed int
 	for _, p := range projects {
-		ns := gitops.KargoNamespaceForProject(p.Metadata.Name)
-		ferr := false
-		if store != nil {
-			if err := store.EnsureKargoCred(ctx, ns); err != nil {
-				logger.Warn("kargo image cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
-				ferr = true
+		routes, err := kargo.DeliveryRoutes(ctx, p.Metadata.Name)
+		if err != nil {
+			logger.Warn("kargo routes unavailable", "error", err)
+		}
+		targets := []string{p.Metadata.Name}
+		for _, name := range routes {
+			targets = append(targets, name)
+		}
+		for _, target := range targets {
+			ns := gitops.KargoNamespaceForProject(target)
+			ferr := false
+			if store != nil {
+				if err := store.EnsureKargoCred(ctx, ns); err != nil {
+					logger.Warn("kargo image cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
+					ferr = true
+				}
 			}
-		}
-		if gitStore != nil {
-			if err := gitStore.EnsureKargoGitCred(ctx, ns); err != nil {
-				logger.Warn("kargo git cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
-				ferr = true
+			if gitStore != nil {
+				if err := gitStore.EnsureKargoGitCred(ctx, ns); err != nil {
+					logger.Warn("kargo git cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
+					ferr = true
+				}
 			}
+			if ferr {
+				failed++
+				continue
+			}
+			ok++
 		}
-		if ferr {
-			failed++
-			continue
-		}
-		ok++
 	}
 	if ok > 0 || failed > 0 {
 		logger.Info("kargo cred reconcile complete", "provisioned", ok, "failed", failed)

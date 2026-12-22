@@ -33,7 +33,11 @@ type validationLease struct {
 // Every lifecycle action (including settings transitions) uses a Stage CAS lease.
 // Work has a shorter deadline than the lease; expired owners cannot save progress.
 func (s *KargoStore) WithValidationLease(ctx context.Context, project, app, env string, fn func(context.Context, *domain.ValidationRun) error) error {
-	resource := s.dynamic.Resource(kargoStageGVR).Namespace(kargoNamespaceForProject(project))
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return routeErr
+	}
+	resource := s.dynamic.Resource(kargoStageGVR).Namespace(deliveryNS)
 	name := kargoStageName(app, env)
 	tokenBytes := make([]byte, 16)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -110,7 +114,11 @@ func (s *KargoStore) WithValidationLease(ctx context.Context, project, app, env 
 }
 
 func (s *KargoStore) NextValidationFreight(ctx context.Context, project, app string, cursor time.Time) (string, time.Time, error) {
-	list, err := s.dynamic.Resource(kargoFreightGVR).Namespace(kargoNamespaceForProject(project)).List(ctx, metav1.ListOptions{})
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return "", time.Time{}, routeErr
+	}
+	list, err := s.dynamic.Resource(kargoFreightGVR).Namespace(deliveryNS).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -129,8 +137,12 @@ func (s *KargoStore) NextValidationFreight(ctx context.Context, project, app str
 }
 
 func (s *KargoStore) ObserveValidation(ctx context.Context, project, app, env, freight string) (domain.ValidationObservation, error) {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return domain.ValidationObservation{}, routeErr
+	}
 	var out domain.ValidationObservation
-	ns, stageName := kargoNamespaceForProject(project), kargoStageName(app, env)
+	ns, stageName := deliveryNS, kargoStageName(app, env)
 	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
 		return out, err
@@ -203,6 +215,10 @@ func (s *KargoStore) ObserveValidation(ctx context.Context, project, app, env, f
 }
 
 func (s *KargoStore) PromoteValidationFreight(ctx context.Context, project, app, env, freight string) error {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return routeErr
+	}
 	ready, err := s.DownstreamSchedulerReady(ctx, project, app, env)
 	if err != nil {
 		return err
@@ -210,7 +226,7 @@ func (s *KargoStore) PromoteValidationFreight(ctx context.Context, project, app,
 	if !ready {
 		return fmt.Errorf("waiting for validation scheduler handoff")
 	}
-	ns, stageName := kargoNamespaceForProject(project), kargoStageName(app, env)
+	ns, stageName := deliveryNS, kargoStageName(app, env)
 	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
 		return err

@@ -454,7 +454,7 @@ func buildPromotionTemplate(app *domain.App, env domain.AppEnvironment, opts Kar
 			As:   "commit",
 			Config: map[string]any{
 				"path":    "./src",
-				"message": fmt.Sprintf("promote %s/%s to %s", app.ProjectName, app.Name, env.EnvName),
+				"message": promotionMessage(app.ProjectName, app.Name, opts.NativeLayout, env.EnvName),
 			},
 		},
 		{
@@ -566,7 +566,7 @@ func buildComposedPromotionTemplate(app *domain.App, env domain.AppEnvironment, 
 			As:   "commit",
 			Config: map[string]any{
 				"path":    "./src",
-				"message": fmt.Sprintf("promote %s/%s to %s", app.ProjectName, app.Name, env.EnvName),
+				"message": promotionMessage(app.ProjectName, app.Name, opts.NativeLayout, env.EnvName),
 			},
 		},
 		PromotionStep{Uses: "git-push", Config: map[string]any{"path": "./src"}},
@@ -818,4 +818,11 @@ func applyKargoDefaults(opts KargoBuildOptions, app *domain.App) KargoBuildOptio
 		opts.KargoNamespace = KargoNamespaceForProject(app.ProjectName)
 	}
 	return opts
+}
+
+func promotionMessage(scope, app, native, env string) string {
+	if native == "" {
+		native = scope + "/" + app
+	}
+	return fmt.Sprintf("promote %s to %s", native, env)
 }
