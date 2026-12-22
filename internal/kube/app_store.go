@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/product"
 	"github.com/suparcloud/suparship/internal/project"
 )
 
@@ -357,6 +358,12 @@ func parseAppConfigMap(cm *corev1.ConfigMap) (*domain.App, error) {
 	// component carrying a Template (idempotent).
 	app.Spec.BackfillComponentTemplates()
 	app.StoreVersion = cm.ResourceVersion
+	if cm.Annotations[ownerKey] == "services" {
+		app.TargetProject = cm.Annotations[product.TargetProjectAnnotation]
+		if app.TargetProject == "" {
+			app.TargetProject = app.Name
+		}
+	}
 	return &app, nil
 }
 

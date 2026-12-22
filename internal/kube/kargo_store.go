@@ -813,6 +813,34 @@ func freightNameFromHistory(statusRaw map[string]any) string {
 	return ""
 }
 
+// Newer Kargo stages report readiness through conditions without a phase.
+func stageConditionsReady(status map[string]any, generation int64) bool {
+	if status["currentPromotion"] != nil {
+		return false
+	}
+	if phase, _, _ := unstructuredString(status, "lastPromotion", "status", "phase"); phase != "" && phase != "Succeeded" {
+		return false
+	}
+	conditions, _ := status["conditions"].([]any)
+	ready := false
+	for _, raw := range conditions {
+		c, _ := raw.(map[string]any)
+		switch c["type"] {
+		case "Ready", "Healthy", "Verified":
+			if c["status"] != "True" {
+				return false
+			}
+			if observed, ok := c["observedGeneration"].(int64); ok && observed != generation {
+				return false
+			}
+			if c["type"] == "Ready" {
+				ready = true
+			}
+		}
+	}
+	return ready
+}
+
 func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
 	s := &KargoStageStatus{}
 	statusRaw, ok := obj.Object["status"].(map[string]any)
@@ -843,6 +871,9 @@ func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
 	}
 
 	s.Issue = unreadyConditionMessage(statusRaw)
+	if s.Phase == "" && s.Health == "Healthy" && s.Issue == "" && stageConditionsReady(statusRaw, obj.GetGeneration()) {
+		s.Phase = "Steady"
+	}
 	var run domain.ValidationRun
 	if raw := obj.GetAnnotations()[validationRunAnnotation]; raw != "" && json.Unmarshal([]byte(raw), &run) == nil {
 		switch run.Phase {

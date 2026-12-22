@@ -4748,7 +4748,9 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 				compAgg[comp] = cur
 			}
 			mergeRuntime(cur, info)
-			mergeRuntime(clusterAgg, info)
+			if !slices.ContainsFunc(instances, func(w domain.WorkloadInstance) bool { return w.Component == comp && w.OneShot }) {
+				mergeRuntime(clusterAgg, info)
+			}
 		}
 		if len(clients) > 1 {
 			env.Status.Diagnostics = append(env.Status.Diagnostics, domain.Diagnostic{
@@ -4806,12 +4808,7 @@ func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appNam
 // succeeded for. The fallback name is the instance itself: a composed component's
 // workload fullname IS {app}-{component}, so the name-based fallback still resolves.
 //
-// One-shot components (job/cron) are skipped entirely: they have no steady-state
-// running pods, so a running-replica read would report "not deployed" — dragging
-// the composed app's worst-of aggregate down and showing the component itself as
-// undeployed. Omitting them keeps them out of the aggregate and the per-component
-// list, so the UI renders their row at the app's phase with "—" replicas. A
-// failed migration still surfaces via the app's ArgoCD sync diagnostics.
+// Standalone Jobs contribute component results only, never replica health.
 func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace string, instances []domain.WorkloadInstance, owners ...string) map[string]*runtime.RuntimeInfo {
 	if len(owners) > 0 {
 		kp = kp.WithApplicationScope(owners...)
@@ -4820,6 +4817,14 @@ func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace 
 	runBounded(len(instances), 4, func(i int) {
 		wi := instances[i]
 		if wi.OneShot {
+			if len(instances) > 1 {
+				info, err := kp.LatestJobRuntime(ctx, namespace, wi.Instance)
+				if err != nil {
+					markProjectionFailure(ctx, err)
+					return
+				}
+				infos[i] = info
+			}
 			return
 		}
 		info, err := kp.GetAppRuntime(ctx, namespace, wi.Instance, wi.Instance)
@@ -4888,6 +4893,10 @@ func clusterObservation(name string, instances []domain.WorkloadInstance, byComp
 			}
 			continue
 		}
+		if wi.OneShot {
+			out.Components = append(out.Components, componentObservation(wi.Component, info))
+			continue
+		}
 		mergeRuntime(agg, info)
 		out.Phase = agg.Status
 		if len(instances) == 1 {
@@ -4915,8 +4924,10 @@ func (ah *appHandler) applyComponentRuntimes(env *domain.AppEnvironment, instanc
 		if info == nil {
 			continue
 		}
-		got = true
-		mergeRuntime(agg, info)
+		if !wi.OneShot {
+			got = true
+			mergeRuntime(agg, info)
+		}
 		if len(instances) > 1 {
 			comps = append(comps, componentObservation(wi.Component, info))
 		}

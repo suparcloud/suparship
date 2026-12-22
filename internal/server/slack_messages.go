@@ -55,17 +55,24 @@ func slackStatus(event cdNotification) string {
 	}
 }
 
+func notificationAppLabel(app *domain.App) string {
+	if app.TargetProject != "" {
+		return app.TargetProject
+	}
+	return app.ProjectName + "/" + app.Name
+}
+
 func slackPayload(app *domain.App, event cdNotification, channel string, summary bool) map[string]any {
 	title := slackStatus(event)
 	actor := event.Actor
 	if actor == "" {
 		actor = "System"
 	}
-	text := fmt.Sprintf("%s\nSuparship: %s/%s · %s\n%s", title, app.ProjectName, app.Name, event.Environment, event.Message)
+	text := fmt.Sprintf("%s\nSuparship: %s · %s\n%s", title, notificationAppLabel(app), event.Environment, event.Message)
 	text += "\nInitiated by: " + actor
 	blocks := []any{map[string]any{"type": "header", "text": slackText(title, 150)}}
 	if summary {
-		fields := []any{slackText("Initiated by\n"+actor, 2000), slackText("App\n"+app.ProjectName+"/"+app.Name, 2000), slackText("Environment\n"+event.Environment, 2000)}
+		fields := []any{slackText("Initiated by\n"+actor, 2000), slackText("App\n"+notificationAppLabel(app), 2000), slackText("Environment\n"+event.Environment, 2000)}
 		if event.Tag != "" {
 			fields = append(fields, slackText("Image tag\n"+event.Tag, 2000))
 			text += "\nImage tag: " + event.Tag

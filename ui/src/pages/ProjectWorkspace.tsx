@@ -553,7 +553,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                         <strong>{e.envName}</strong>
                         <small>
                           {imageLabel(image) || e.namespace}
-                          {status &&
+                          {status && (template || s.kind) !== "job" &&
                             " · " +
                               status.available +
                               "/" +
@@ -561,7 +561,11 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                               " ready"}
                         </small>
                       </div>
-                      <StatusBadge status={status?.phase ?? "unknown"} />
+                      {(template || s.kind) === "job" && status?.phase === "healthy" ? (
+                        <span className="text-sm text-emerald-700">Completed</span>
+                      ) : (
+                        <StatusBadge status={status?.phase ?? "unknown"} />
+                      )}
                     </Link>
                   ))}
                 </article>

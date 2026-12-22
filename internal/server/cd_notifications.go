@@ -84,7 +84,7 @@ func (ah *appHandler) notifyCD(ctx context.Context, app *domain.App, event cdNot
 }
 
 func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIntegrations, creds map[string][]byte, app *domain.App, event cdNotification) error {
-	text := fmt.Sprintf("Suparship: %s/%s", app.ProjectName, app.Name)
+	text := "Suparship: " + notificationAppLabel(app)
 	if event.Environment != "" {
 		text += " · " + event.Environment
 	}

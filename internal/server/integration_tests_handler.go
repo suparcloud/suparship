@@ -49,7 +49,7 @@ func (rh *rbacHandler) handleTestIntegration(w http.ResponseWriter, r *http.Requ
 		if app.Spec.GitHubRepository != "" {
 			repository = app.Spec.GitHubRepository
 		}
-		label = project + "/" + appName
+		label = notificationAppLabel(app)
 	}
 	key, destination := "slackBotToken", channel
 	if req.Provider == "github" {
