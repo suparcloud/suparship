@@ -184,6 +184,7 @@ type KargoImage struct {
 
 // KargoBuildOptions carries the Kargo-specific options used by the builders.
 type KargoBuildOptions struct {
+	NativeProject string
 	Isolated      bool
 	NativeLayout  string
 	SyncAutomated bool
@@ -454,7 +455,7 @@ func buildPromotionTemplate(app *domain.App, env domain.AppEnvironment, opts Kar
 			As:   "commit",
 			Config: map[string]any{
 				"path":    "./src",
-				"message": promotionMessage(app.ProjectName, app.Name, opts.NativeLayout, env.EnvName),
+				"message": promotionMessage(app.ProjectName, app.Name, firstDeliveryName(opts), env.EnvName),
 			},
 		},
 		{
@@ -566,7 +567,7 @@ func buildComposedPromotionTemplate(app *domain.App, env domain.AppEnvironment, 
 			As:   "commit",
 			Config: map[string]any{
 				"path":    "./src",
-				"message": promotionMessage(app.ProjectName, app.Name, opts.NativeLayout, env.EnvName),
+				"message": promotionMessage(app.ProjectName, app.Name, firstDeliveryName(opts), env.EnvName),
 			},
 		},
 		PromotionStep{Uses: "git-push", Config: map[string]any{"path": "./src"}},
@@ -825,4 +826,10 @@ func promotionMessage(scope, app, native, env string) string {
 		native = scope + "/" + app
 	}
 	return fmt.Sprintf("promote %s to %s", native, env)
+}
+func firstDeliveryName(opts KargoBuildOptions) string {
+	if opts.NativeLayout != "" {
+		return opts.NativeLayout
+	}
+	return opts.NativeProject
 }

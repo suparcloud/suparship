@@ -23,10 +23,12 @@ import type {
 const projectNameRE = /^[a-z][a-z0-9-]{0,47}$/;
 
 export function NewProjectModal({
+  provisionDelivery,
   onClose,
   onCreated,
 }: {
   onClose: () => void;
+  provisionDelivery?: boolean;
   onCreated: (name: string) => void;
 }) {
   const [name, setName] = useState("");
@@ -46,7 +48,7 @@ export function NewProjectModal({
     setSaving(true);
     setError(null);
     try {
-      await createProject({ name, displayName: displayName || undefined, description: description || undefined });
+      await createProject({ name, provisionDelivery, displayName: displayName || undefined, description: description || undefined });
       onCreated(name);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create project");

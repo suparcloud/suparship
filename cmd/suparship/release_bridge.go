@@ -87,7 +87,7 @@ func newReleaseBridge(client dynamic.Interface) http.HandlerFunc {
 			w.WriteHeader(http.StatusConflict)
 			result = map[string]string{"error": msg}
 		}
-		json.NewEncoder(w).Encode(result)
+		_ = json.NewEncoder(w).Encode(result)
 	}
 }
 

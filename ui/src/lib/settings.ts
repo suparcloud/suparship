@@ -239,6 +239,7 @@ export function deleteOrgRoutingProfile(name: ExposeMode): Promise<void> {
 }
 
 export interface CreateProjectRequest {
+  provisionDelivery?: boolean;
   name: string;
   displayName?: string;
   description?: string;

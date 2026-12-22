@@ -18,7 +18,7 @@ type layoutPublisher interface {
 
 func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Action, Review, Target string }
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || (req.Action != "plan" && req.Action != "migrate" && req.Action != "rollback" && req.Action != "combine" && req.Action != "dedicate" && req.Action != "restoreIdentity") {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || (req.Action != "delivery" && req.Action != "plan" && req.Action != "migrate" && req.Action != "rollback" && req.Action != "combine" && req.Action != "dedicate" && req.Action != "restoreIdentity") {
 		writeJSON(w, 400, map[string]string{"error": "Invalid migration request"})
 		return
 	}
@@ -60,6 +60,15 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"review": review, "state": state, "inventory": plan.Inventory, "blockers": plan.Blockers, "layout": layout})
 		return
 	}
+	deliveryOnly := req.Action == "delivery"
+	if deliveryOnly && (!layout.Dedicated || layout.Delivery == "" || (layout.Delivery != scope && !layout.DeliveryPending) || state.Owner == "classic") {
+		fail("Review delivery ownership again.", nil)
+		return
+	}
+	if layout.DeliveryPending && !(deliveryOnly && !layout.DeliveryReverse || req.Action == "restoreIdentity" && layout.DeliveryReverse) {
+		fail("Resume the pending delivery transfer first.", nil)
+		return
+	}
 	identity := req.Action == "dedicate" || req.Action == "restoreIdentity"
 	if identity {
 		desired := req.Action == "dedicate"
@@ -68,7 +77,7 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx = gitops.WithProjectIdentity(ctx, desired)
-	} else if layout.Dedicated && !(state.Owner == "staged" && req.Action == "migrate") {
+	} else if layout.Dedicated && !deliveryOnly && !(state.Owner == "staged" && req.Action == "migrate") {
 		fail("Restore the original Argo CD identity first.", nil)
 		return
 	}
@@ -86,7 +95,7 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		fail("Argo handoff paused. Retry the original transfer before changing ownership.", nil)
 		return
 	}
-	if req.Review != review || (forward && len(plan.Blockers) > 0) || (!forward && state.Owner == "classic") || (!identity && !combine && forward && state.Owner == "services" && layout.Native && !layout.CanUpgrade) {
+	if req.Review != review || (forward && len(plan.Blockers) > 0) || (!forward && state.Owner == "classic") || (!deliveryOnly && !identity && !combine && forward && state.Owner == "services" && layout.Native && !layout.CanUpgrade) {
 		fail("Application or GitOps state changed. Review again.", nil)
 		return
 	}
@@ -104,6 +113,24 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 	if forward && layout.CanUpgrade {
 		ctx = gitops.UpgradeLayout(ctx)
 	}
+	delivery, hasDelivery := publisher.(interface {
+		TransferDelivery(context.Context, string, string, string, bool, string) error
+	})
+	if req.Action == "restoreIdentity" && (layout.Delivery == plan.Target || layout.DeliveryPending) {
+		if !hasDelivery {
+			fail("Delivery publisher unavailable.", nil)
+			return
+		}
+		if err = delivery.TransferDelivery(ctx, scope, name, plan.Target, true, layout.Head); err != nil {
+			fail("Delivery restore paused. Review again to resume.", err)
+			return
+		}
+		layout, err = pub.ProjectLayout(ctx, scope, name, plan.Target, "")
+		if err != nil {
+			fail("Review restored delivery again.", err)
+			return
+		}
+	}
 	if transfer {
 		app, err := store.GetApp(ctx, scope, name)
 		if err != nil {
@@ -119,6 +146,28 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 		}); ok {
 			for _, env := range plan.Inventory.Environments {
 				refresher.RefreshValidation(ctx, app, &domain.AppEnvironment{EnvName: env.Name})
+			}
+		}
+	}
+	if forward && layout.Delivery != "" && (deliveryOnly || transfer && req.Action != "restoreIdentity" && !combine) {
+		head := layout.Head
+		if !deliveryOnly {
+			updated, e := pub.ProjectLayout(ctx, scope, name, plan.Target, "")
+			if e != nil {
+				fail("Review Kargo ownership again.", e)
+				return
+			}
+			head = updated.Head
+			layout = updated
+		}
+		if layout.Dedicated {
+			if !hasDelivery {
+				fail("Delivery publisher unavailable.", nil)
+				return
+			}
+			if err = delivery.TransferDelivery(ctx, scope, name, plan.Target, false, head); err != nil {
+				fail("Kargo transfer paused. Review again to resume delivery.", err)
+				return
 			}
 		}
 	}

@@ -30,6 +30,11 @@ func (s *KargoStore) routesFor(ctx context.Context, scope, application, stage st
 	if err != nil {
 		return nil, err
 	}
+	for key := range src.GetAnnotations() {
+		if owner, ok := strings.CutPrefix(key, "suparship.io/hold-"); ok && (owner == application || strings.HasPrefix(stage, owner+"-")) {
+			return nil, fmt.Errorf("delivery paused for %s", owner)
+		}
+	}
 	raw := src.GetAnnotations()["suparship.io/delivery-routes"]
 	if raw == "" {
 		return nil, nil

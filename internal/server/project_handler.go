@@ -30,9 +30,10 @@ var projectNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
 // ── POST /api/v1/projects ─────────────────────────────────────────────────────
 
 type createProjectRequest struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"displayName,omitempty"`
-	Description string `json:"description,omitempty"`
+	ProvisionDelivery bool   `json:"provisionDelivery,omitempty"`
+	Name              string `json:"name"`
+	DisplayName       string `json:"displayName,omitempty"`
+	Description       string `json:"description,omitempty"`
 }
 
 func (rh *rbacHandler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +83,21 @@ func (rh *rbacHandler) handleCreateProject(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if req.ProvisionDelivery && rh.appHandler != nil {
+		publisher := rh.appHandler.gitOpsPublisher
+		if h, ok := publisher.(*PublisherHolder); ok {
+			h.mu.RLock()
+			defer h.mu.RUnlock()
+			publisher = h.p
+		}
+		if provisioner, ok := publisher.(interface {
+			EnsureDeliveryProject(context.Context, string) error
+		}); ok {
+			if err := provisioner.EnsureDeliveryProject(r.Context(), req.Name); err != nil {
+				slog.Warn("Kargo provisioning deferred until pipeline publish", "project", req.Name, "error", err)
+			}
+		}
+	}
 	recordAudit(r.Context(), rh.auditor, "project.create", req.Name, req.Name, audit.ResultSuccess, nil)
 
 	writeJSON(w, http.StatusCreated, ProjectDTO{

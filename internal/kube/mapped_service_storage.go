@@ -330,22 +330,6 @@ func MappedServiceTopology(cm *corev1.ConfigMap) (*domain.App, error) {
 	return &topology, nil
 }
 
-func invalidateMappedServiceSource(cm *corev1.ConfigMap) (string, error) {
-	source, err := readMappedServiceSource(cm)
-	if err != nil || source == nil {
-		return "", err
-	}
-	source.Invalidated = true
-	source.EnrollmentGeneration = ""
-	source.Enrolled = nil
-	source.PendingEnrollment = nil
-	source.PreviousEnrolled = nil
-	source.PreviousPending = nil
-	source.PreviousMirrorHash = ""
-	raw, err := json.Marshal(source)
-	return string(raw), err
-}
-
 // Select the original snapshot for the active shadow generation. Before a
 // shadow exists, each independent change takes a fresh delivery baseline,
 // while the original identity topology remains anchored separately.

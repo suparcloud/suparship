@@ -36,6 +36,7 @@ const (
 
 // PublisherConfig holds the configuration for the GitOps publisher.
 type PublisherConfig struct {
+	DeliveryCheck  func(context.Context, *DeliveryTransfer) error
 	Handoff        func(context.Context, *Handoff, bool) error
 	RecheckRelease func(context.Context, ReleaseConfigRevision) error
 	// ReviewGuard reconciles merged proposals and rejects stale publication.
@@ -809,6 +810,17 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 		}
 	}
 
+	if !app.Spec.IsDirect() && len(EnvironmentFocus(ctx)) == 0 {
+		releaseOwners, e := p.appReleaseOwners(repoDir, app)
+		if e != nil {
+			return e
+		}
+		if len(releaseOwners) == 0 {
+			if e = p.bootstrapDelivery(repoDir, app.ProjectName, app.Name); e != nil {
+				return e
+			}
+		}
+	}
 	if err := p.publishComposedAppFiles(ctx, repoDir, app, deployEnvs); err != nil {
 		return err
 	}
@@ -2625,6 +2637,9 @@ func SelectDeclaredKargoImages(discovered []tpl.TemplateImage) []KargoImage {
 }
 
 func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	if _, err := os.Stat(p.deliveryFile(repoDir, app.ProjectName, app.Name)); !os.IsNotExist(err) {
+		return fmt.Errorf("Kargo delivery transfer pending")
+	}
 	delivery, annotations, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
 	if routeErr != nil {
 		return routeErr
@@ -2796,7 +2811,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		if err != nil {
 			return err
 		}
-		stageOpts := KargoBuildOptions{KargoNamespace: projectNS, Isolated: native != "" && p.isolated(repoDir, app.Name), NativeLayout: native,
+		stageOpts := KargoBuildOptions{NativeProject: annotations["suparship.io/native-project"], KargoNamespace: projectNS, Isolated: native != "" && p.isolated(repoDir, app.Name), NativeLayout: native,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
 			RegistryInsecure:      p.cfg.RegistryInsecure,

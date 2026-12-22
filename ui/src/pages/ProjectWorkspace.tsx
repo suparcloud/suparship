@@ -245,6 +245,7 @@ export function ProjectsWorkspace({ projects }: { projects: NativeProject[] }) {
           </button>
           {creating && (
             <NewProjectModal
+              provisionDelivery
               onClose={() => create(false)}
               onCreated={(name) => {
                 create(false);

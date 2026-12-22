@@ -20,16 +20,20 @@ import (
 )
 
 type LayoutPlan struct {
-	Dedicated  bool     `json:"dedicated"`
-	Paused     bool     `json:"paused,omitempty"`
-	Isolated   bool     `json:"isolated"`
-	CanUpgrade bool     `json:"canUpgrade"`
-	Target     string   `json:"target"`
-	Standalone bool     `json:"standalone"`
-	Native     bool     `json:"native"`
-	Revision   string   `json:"revision"`
-	Branches   []string `json:"branches"`
-	Values     int      `json:"values"`
+	Delivery        string   `json:"delivery,omitempty"`
+	DeliveryPending bool     `json:"deliveryPending,omitempty"`
+	DeliveryReverse bool     `json:"deliveryReverse,omitempty"`
+	Head            string   `json:"-"`
+	Dedicated       bool     `json:"dedicated"`
+	Paused          bool     `json:"paused,omitempty"`
+	Isolated        bool     `json:"isolated"`
+	CanUpgrade      bool     `json:"canUpgrade"`
+	Target          string   `json:"target"`
+	Standalone      bool     `json:"standalone"`
+	Native          bool     `json:"native"`
+	Revision        string   `json:"revision"`
+	Branches        []string `json:"branches"`
+	Values          int      `json:"values"`
 }
 type layoutIdentity struct {
 	Dedicated  bool   `json:"dedicated,omitempty"`
@@ -188,14 +192,36 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 			if _, err = layoutGit(ctx, dir, "worktree", "add", "--detach", tmp, sha); err != nil {
 				return err
 			}
-			defer layoutGit(context.Background(), dir, "worktree", "remove", "--force", tmp)
+			defer func() { _, _ = layoutGit(context.Background(), dir, "worktree", "remove", "--force", tmp) }()
 			if err := checkCheckout(tmp); err != nil {
 				return err
 			}
-			if delivery, _, routeErr := p.deliveryProject(tmp, scope, name); routeErr != nil {
-				return routeErr
-			} else if delivery != scope {
-				return errors.New("return Kargo delivery to the source project before changing layout")
+			if branch == p.cfg.Branch {
+				plan.Head = sha
+				delivery, _, routeErr := p.deliveryProject(tmp, scope, name)
+				if routeErr != nil {
+					return routeErr
+				}
+				files, e := p.pipelineFiles(tmp, delivery, scope, name)
+				if e != nil {
+					return e
+				}
+				if len(files) > 0 && len(owners) == 0 {
+					plan.Delivery = delivery
+				}
+				if data, e := os.ReadFile(p.deliveryFile(tmp, scope, name)); e == nil {
+					var pending DeliveryTransfer
+					if json.Unmarshal(data, &pending) != nil {
+						return errors.New("invalid delivery transfer")
+					}
+					plan.DeliveryPending = true
+					plan.DeliveryReverse = pending.To == scope
+				} else if !os.IsNotExist(e) {
+					return e
+				}
+				if review != "" && (plan.DeliveryPending || delivery != scope) {
+					return errors.New("restore delivery before changing identity")
+				}
 			}
 			main := branch == p.cfg.Branch
 			change := main && len(groups) > 0 && (!plan.Native || plan.Isolated || upgrade)

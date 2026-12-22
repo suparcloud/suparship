@@ -510,6 +510,19 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				if repo == "" {
 					repo = pubCfg.RepoURL
 				}
+				pubCfg.DeliveryCheck = func(ctx context.Context, d *gitops.DeliveryTransfer) error {
+					return checkDelivery(ctx, dynClient, d, func(ns string) error {
+						if registryStore != nil {
+							if err := registryStore.EnsureKargoCred(ctx, ns); err != nil {
+								return err
+							}
+						}
+						if gitopsConfigStore != nil {
+							return gitopsConfigStore.EnsureKargoGitCred(ctx, ns)
+						}
+						return nil
+					})
+				}
 				pubCfg.Handoff = func(ctx context.Context, h *gitops.Handoff, after bool) error {
 					return reconcileHandoff(ctx, dynClient, h, after)
 				}

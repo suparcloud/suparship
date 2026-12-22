@@ -13,6 +13,9 @@ type Plan = {
     canUpgrade?: boolean;
     isolated?: boolean;
     dedicated?: boolean;
+    delivery?: string;
+    deliveryPending?: boolean;
+    deliveryReverse?: boolean;
     paused?: boolean;
     branches: string[];
     values: number;
@@ -43,6 +46,7 @@ export function MigrateProject({
       | "migrate"
       | "rollback"
       | "combine"
+      | "delivery"
       | "dedicate"
       | "restoreIdentity",
     requested?: string,
@@ -68,7 +72,7 @@ export function MigrateProject({
         });
         setPlan(undefined);
         setResult(
-          action === "dedicate"
+          action === "delivery" ? "Dedicated Kargo delivery verified." : action === "dedicate"
             ? "Dedicated AppProject activated."
             : action === "restoreIdentity"
               ? "Original Argo CD identity restored."
@@ -179,6 +183,14 @@ export function MigrateProject({
                 cluster.
               </p>
             )}
+            {plan.layout.delivery && (
+              <p>
+                Kargo project · kargo-{plan.layout.delivery}
+                {plan.layout.deliveryPending ? " · Transfer paused. Resume to verify the current release." :
+                 !reserved && plan.layout.delivery === scope ? " · Migration moves delivery to kargo-" + plan.layout.target + " and verifies the current release." :
+                 plan.layout.dedicated ? " · Restoring the original identity also returns delivery to kargo-" + scope + "." : ""}
+              </p>
+            )}
             {plan.layout.paused && (
               <p role="alert">
                 Argo CD sync is paused. Retry the interrupted transfer before
@@ -236,7 +248,12 @@ export function MigrateProject({
           >
             Close
           </button>
-          {plan?.layout.isolated && !reserved && (
+          {plan?.layout.dedicated && !plan.layout.deliveryReverse && (plan.layout.delivery === scope || plan.layout.deliveryPending) && (
+            <button type="button" className={secondary} disabled={busy || !!plan.blockers.length} onClick={() => run("delivery")}>
+              {plan.layout.deliveryPending ? "Resume Kargo transfer" : "Move to dedicated Kargo project"}
+            </button>
+          )}
+          {plan?.layout.isolated && !reserved && (!plan.layout.deliveryPending || plan.layout.deliveryReverse) && (
             <button
               type="button"
               className={secondary}
@@ -282,7 +299,7 @@ export function MigrateProject({
                 Restore shared Applications
               </button>
             )}
-          {plan && !migrated && (
+          {plan && !migrated && !plan.layout.deliveryPending && (
             <button
               type="button"
               className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
