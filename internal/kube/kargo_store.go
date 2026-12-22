@@ -813,32 +813,44 @@ func freightNameFromHistory(statusRaw map[string]any) string {
 	return ""
 }
 
-// Newer Kargo stages report readiness through conditions without a phase.
-func stageConditionsReady(status map[string]any, generation int64) bool {
+// Newer Kargo stages report conditions and promotion status without a phase.
+func inferStagePhase(status map[string]any, generation int64, stage *KargoStageStatus) string {
 	if status["currentPromotion"] != nil {
-		return false
+		return "Promoting"
 	}
-	if phase, _, _ := unstructuredString(status, "lastPromotion", "status", "phase"); phase != "" && phase != "Succeeded" {
-		return false
+	phase, _, _ := unstructuredString(status, "lastPromotion", "status", "phase")
+	switch phase {
+	case "Failed", "Errored":
+		return phase
+	case "", "Succeeded":
+	default:
+		return ""
 	}
 	conditions, _ := status["conditions"].([]any)
-	ready := false
+	ready, noFreight, blocked := false, false, false
 	for _, raw := range conditions {
 		c, _ := raw.(map[string]any)
 		switch c["type"] {
 		case "Ready", "Healthy", "Verified":
-			if c["status"] != "True" {
-				return false
-			}
 			if observed, ok := c["observedGeneration"].(int64); ok && observed != generation {
-				return false
+				return ""
+			}
+			if c["status"] != "True" {
+				blocked = true
 			}
 			if c["type"] == "Ready" {
-				ready = true
+				ready = c["status"] == "True"
+				noFreight = c["status"] == "False" && c["reason"] == "NoFreight"
 			}
 		}
 	}
-	return ready
+	if noFreight && stage.CurrentFreight == "" && status["lastPromotion"] == nil {
+		return "Idle"
+	}
+	if ready && !blocked && stage.Health == "Healthy" && stage.Issue == "" {
+		return "Steady"
+	}
+	return ""
 }
 
 func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
@@ -871,8 +883,11 @@ func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
 	}
 
 	s.Issue = unreadyConditionMessage(statusRaw)
-	if s.Phase == "" && s.Health == "Healthy" && s.Issue == "" && stageConditionsReady(statusRaw, obj.GetGeneration()) {
-		s.Phase = "Steady"
+	if s.Phase == "" {
+		s.Phase = inferStagePhase(statusRaw, obj.GetGeneration(), s)
+		if s.Phase == "Idle" {
+			s.Issue = ""
+		}
 	}
 	var run domain.ValidationRun
 	if raw := obj.GetAnnotations()[validationRunAnnotation]; raw != "" && json.Unmarshal([]byte(raw), &run) == nil {

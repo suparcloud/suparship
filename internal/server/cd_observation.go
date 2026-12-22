@@ -12,8 +12,9 @@ import (
 func stageCDObservation(app *domain.App, stage KargoStageStatusResult) cdLiveObservation {
 	terminal := strings.EqualFold(stage.Phase, "Failed") || strings.EqualFold(stage.Phase, "Errored")
 	healthy := strings.EqualFold(stage.Health, "Healthy") && strings.EqualFold(stage.Phase, "Steady") && stage.Issue == ""
+	idle := stage.Issue == "" && (stage.Phase == "Idle" || stage.Phase == "Cleaning")
 	active := stage.CurrentFreight != "" || strings.EqualFold(stage.Phase, "Promoting")
-	failed := terminal || stage.Issue != "" || strings.EqualFold(stage.Health, "Unhealthy") || (active && !healthy && !strings.EqualFold(stage.Health, "Suspended"))
+	failed := !idle && (terminal || stage.Issue != "" || strings.EqualFold(stage.Health, "Unhealthy") || (active && !healthy && !strings.EqualFold(stage.Health, "Suspended")))
 	phase, health := stage.Phase, stage.Health
 	if phase == "" {
 		phase = "Awaiting status"
@@ -39,7 +40,7 @@ func stageCDObservation(app *domain.App, stage KargoStageStatusResult) cdLiveObs
 		message += "\nNext: open this app and environment in Suparship → CD pipeline. Inspect the Kargo promotion step and ArgoCD Application sync conditions. If sync succeeded, check pod events, image pulls, readiness probes, and ExternalSecret status."
 	}
 	event := cdNotification{Environment: stage.EnvName, Message: message}
-	return cdLiveObservation{promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
+	return cdLiveObservation{idle: idle, promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
 }
 
 func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObservation {

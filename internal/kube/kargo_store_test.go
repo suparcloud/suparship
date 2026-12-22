@@ -232,7 +232,7 @@ func TestConditionBasedStagePhase(t *testing.T) {
 		generation               int64
 	}{
 		{"ready", "True", "", "Steady", false, 2},
-		{"active", "True", "", "", true, 2},
+		{"active", "True", "", "Promoting", true, 2},
 		{"stale", "True", "", "", false, 1},
 		{"unready", "False", "", "", false, 2},
 		{"legacy", "True", "Verifying", "Verifying", false, 2},
@@ -248,5 +248,21 @@ func TestConditionBasedStagePhase(t *testing.T) {
 				t.Fatalf("phase %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStageWithoutPhasePromotionLifecycle(t *testing.T) {
+	status := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False", "reason": "NoFreight", "message": "Stage has no current Freight"}}}
+	obj := &unstructured.Unstructured{Object: map[string]any{"status": status}}
+	if s := parseKargoStageStatus(obj); s.Phase != "Idle" || s.Issue != "" {
+		t.Fatalf("held stage %+v", s)
+	}
+	status["lastPromotion"] = map[string]any{"status": map[string]any{"phase": "Errored"}}
+	if s := parseKargoStageStatus(obj); s.Phase != "Errored" {
+		t.Fatalf("failed first promotion %+v", s)
+	}
+	status["currentPromotion"] = map[string]any{"name": "retry"}
+	if s := parseKargoStageStatus(obj); s.Phase != "Promoting" {
+		t.Fatalf("retry %+v", s)
 	}
 }

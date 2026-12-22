@@ -196,14 +196,14 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 }
 
 type cdLiveObservation struct {
-	app                       *domain.App
-	key, state, release       string
-	promotion                 string
-	event                     cdNotification
-	failed, healthy, terminal bool
-	successEnabled            bool
-	configurationRollout      bool
-	alertDelay                time.Duration
+	app                             *domain.App
+	key, state, release             string
+	promotion                       string
+	event                           cdNotification
+	failed, healthy, terminal, idle bool
+	successEnabled                  bool
+	configurationRollout            bool
+	alertDelay                      time.Duration
 }
 
 func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
@@ -235,7 +235,11 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		next.FailureQueued = false
 		next.UnhealthySince = time.Time{}
 	}
-	if observation.healthy {
+	if observation.idle {
+		// An idle stage has no deployment to recover. Start the next run independently.
+		next.FailureNotified = false
+	}
+	if observation.healthy || observation.idle {
 		next.FailureQueued = false
 		next.UnhealthySince = time.Time{}
 	} else if observation.failed && next.UnhealthySince.IsZero() {
@@ -295,8 +299,8 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		event.Kind = "preview-status"
 		shouldQueue = true
 	}
-	if observation.healthy {
-		if pending, ok := state.Pending[observation.key]; ok && pending.Event.Kind == "failure" && pending.LeaseUntil.Before(time.Now()) {
+	if observation.healthy || observation.idle {
+		if pending, ok := state.Pending[observation.key]; ok && pending.Event.Kind == "failure" && pending.LeaseUntil.Before(now) {
 			delete(state.Pending, observation.key)
 			changed = true
 		}
