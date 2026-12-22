@@ -43,6 +43,9 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0, base
   const headers: HeadersInit = isFormData
     ? { ...options?.headers }
     : { "Content-Type": "application/json", ...options?.headers };
+  if (method !== "GET" && document.querySelector('[data-workspace-preview="true"]')) {
+    Object.assign(headers, { "X-Suparship-Workspace": "services" });
+  }
   const res = await fetch(url, {
     ...options,
     headers,

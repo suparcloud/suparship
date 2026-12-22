@@ -46,13 +46,13 @@ func (plan ImportPlan) Inventory(source LegacyImportInput) Inventory {
 	out := Inventory{AccessBindings: len(plan.AccessBindings), TokenScopes: len(plan.TokenScopes), Stacks: len(plan.LegacyStacks)}
 	for _, p := range plan.Projects {
 		spec := specs[p.ID]
-		row := ProjectInventory{DirectDelivery: spec.IsDirect(), ID: p.ID, Name: p.Slug, SecretRefs: len(p.Configuration.SecretRefs)}
+		row := ProjectInventory{DirectDelivery: spec.IsDirect(), ID: p.ID, Name: p.Slug, SecretRefs: secretCount(p.Configuration) + secretCount(p.PreviewConfiguration)}
 		for _, e := range plan.Environments {
 			if e.ProjectID != p.ID {
 				continue
 			}
 			row.Environments = append(row.Environments, EnvironmentInventory{
-				Name: e.Slug, Order: e.Order, SecretRefs: len(e.Configuration.SecretRefs),
+				Name: e.Slug, Order: e.Order, SecretRefs: secretCount(e.Configuration) + secretCount(e.PreviewConfiguration),
 				ClusterOverrides: len(e.Configuration.ClusterOverrides),
 				TargetClusters:   spec.EnvironmentDefaults[e.Slug].TargetClusters,
 			})
@@ -62,11 +62,11 @@ func (plan ImportPlan) Inventory(source LegacyImportInput) Inventory {
 				continue
 			}
 			spec := s.Spec
-			item := ServiceInventory{ID: s.ID, Name: s.Slug, Stateful: spec.Stateful, Enabled: spec.Enabled, SecretRefs: len(spec.Configuration.SecretRefs), ClusterOverrides: len(spec.Configuration.ClusterOverrides)}
+			item := ServiceInventory{ID: s.ID, Name: s.Slug, Stateful: spec.Stateful, Enabled: spec.Enabled, SecretRefs: secretCount(spec.Configuration), ClusterOverrides: len(spec.Configuration.ClusterOverrides)}
 			for name, o := range spec.EnvironmentOverrides {
 				item.EnvironmentOverrides = append(item.EnvironmentOverrides, name)
 				item.ClusterOverrides += len(o.Configuration.ClusterOverrides)
-				item.SecretRefs += len(o.Configuration.SecretRefs)
+				item.SecretRefs += secretCount(o.Configuration)
 			}
 			sort.Strings(item.EnvironmentOverrides)
 			row.Services = append(row.Services, item)
@@ -84,3 +84,5 @@ func (plan ImportPlan) Inventory(source LegacyImportInput) Inventory {
 	sort.Slice(out.Projects, func(i, j int) bool { return out.Projects[i].ID < out.Projects[j].ID })
 	return out
 }
+
+func secretCount(c Configuration) int { return len(c.SecretRefs) + len(c.EnvConfig.SecretRefs) }

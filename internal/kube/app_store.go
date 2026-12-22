@@ -98,6 +98,26 @@ func (s *K8sAppStore) SaveApp(ctx context.Context, projectName string, app *doma
 		return fmt.Errorf("checking app configmap %s: %w", cmName, err)
 	}
 
+	if err := guardWrite(ctx, existing, false); err != nil {
+		return err
+	}
+	if existing.Annotations[ownerKey] == "services" {
+		if app.StoreVersion == "" {
+			return fmt.Errorf("service writes require a revision")
+		}
+		p, err := splitProject(string(data), projectName, app.Name)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		cm.Data[nativeKey] = string(raw)
+		if id, ok := ctx.Value(publicationContext{}).(string); ok && id != "" {
+			existing.Annotations[publicationKey] = id
+		}
+	}
 	if app.StoreVersion != "" && app.StoreVersion != existing.ResourceVersion {
 		return apierrors.NewConflict(corev1.Resource("configmaps"), cmName, fmt.Errorf("app changed; reload and retry"))
 	}
@@ -168,6 +188,9 @@ func (s *K8sAppStore) ListApps(ctx context.Context, projectName string) ([]*doma
 // Runtime-derived fields (Status) are stored as-is; callers should not write
 // live cluster observations back through this method in steady state.
 func (s *K8sAppStore) SaveAppEnvironment(ctx context.Context, projectName string, env *domain.AppEnvironment) error {
+	if err := s.guardParent(ctx, projectName, env.AppName, false); err != nil {
+		return err
+	}
 	env.ProjectName = projectName
 
 	data, err := json.Marshal(env)
@@ -268,13 +291,17 @@ func (s *K8sAppStore) ListAppPreviews(ctx context.Context, projectName, appName 
 func (s *K8sAppStore) DeleteApp(ctx context.Context, projectName, appName string) error {
 	// Verify the app exists first.
 	cmName := appConfigMapName(projectName, appName)
-	if _, err := s.client.CoreV1().ConfigMaps(project.Namespace).Get(ctx, cmName, metav1.GetOptions{}); err != nil {
+	parent, err := s.client.CoreV1().ConfigMaps(project.Namespace).Get(ctx, cmName, metav1.GetOptions{})
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return domain.NotFoundf("app %q not found in project %q", appName, projectName)
 		}
 		return fmt.Errorf("checking app configmap %s: %w", cmName, err)
 	}
 
+	if err := guardWrite(ctx, parent, true); err != nil {
+		return err
+	}
 	// Delete all environment instance ConfigMaps for this app.
 	envCMs, err := s.client.CoreV1().ConfigMaps(project.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: "suparship.io/type=app-environment,suparship.io/project=" + projectName + ",suparship.io/app=" + appName,
@@ -289,7 +316,7 @@ func (s *K8sAppStore) DeleteApp(ctx context.Context, projectName, appName string
 	}
 
 	// Delete the app definition ConfigMap.
-	if err := s.client.CoreV1().ConfigMaps(project.Namespace).Delete(ctx, cmName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	if err := s.client.CoreV1().ConfigMaps(project.Namespace).Delete(ctx, cmName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &parent.ResourceVersion}}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("deleting app configmap %s: %w", cmName, err)
 	}
 	return nil
@@ -297,6 +324,9 @@ func (s *K8sAppStore) DeleteApp(ctx context.Context, projectName, appName string
 
 // DeleteAppEnvironment removes an environment instance ConfigMap.
 func (s *K8sAppStore) DeleteAppEnvironment(ctx context.Context, projectName, appName, envName string) error {
+	if err := s.guardParent(ctx, projectName, appName, true); err != nil {
+		return err
+	}
 	cmName := appEnvConfigMapName(projectName, appName, envName)
 	err := s.client.CoreV1().ConfigMaps(project.Namespace).Delete(ctx, cmName, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
@@ -311,8 +341,11 @@ func (s *K8sAppStore) DeleteAppEnvironment(ctx context.Context, projectName, app
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 func parseAppConfigMap(cm *corev1.ConfigMap) (*domain.App, error) {
-	raw, ok := cm.Data[appConfigMapKey]
-	if !ok {
+	raw, err := nativeData(cm)
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
 		return nil, fmt.Errorf("configmap %s missing key %q", cm.Name, appConfigMapKey)
 	}
 	var app domain.App

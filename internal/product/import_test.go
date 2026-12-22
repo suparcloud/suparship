@@ -32,6 +32,14 @@ func TestLegacyImportAccessAndIdentity(t *testing.T) {
 		if p.Slug == "suite" {
 			scope = "other"
 		}
+		if proof := plan.CompareAccess(input, scope, p.ID); proof.Differences != 0 || proof.Identities < 4 {
+			t.Fatalf("unexpected access proof %+v", proof)
+		}
+		altered := plan
+		altered.AccessBindings = nil
+		if altered.CompareAccess(input, scope, p.ID).Differences == 0 {
+			t.Fatal("missing grants were not detected")
+		}
 		for _, identity := range []struct {
 			user   string
 			groups []string

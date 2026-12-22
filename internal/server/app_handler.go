@@ -1051,6 +1051,10 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// request validation already ran synchronously above, so bad input still
 	// fails fast even in async mode.
 	op := func(ctx context.Context) (status int, result any, opErr error) {
+		revision := app.StoreVersion
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			ctx = kube.TrackPublication(ctx, revision)
+		}
 		if addedValidationEnv != nil {
 			if err := ah.appStore.SaveAppEnvironment(ctx, projectName, addedValidationEnv); err != nil {
 				return http.StatusInternalServerError, nil, fmt.Errorf("save validation environment: %w", err)
@@ -1067,6 +1071,18 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			return http.StatusInternalServerError, nil, errors.New("failed to save app")
 		}
 
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			defer func() {
+				if recoverValue := recover(); recoverValue != nil {
+					panic(recoverValue)
+				}
+				finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if err := kube.NewK8sAppStore(ah.kubeClient).FinishPublication(finish, projectName, appName, revision); err != nil {
+					status, result, opErr = http.StatusConflict, nil, errors.New("check publication status before retrying")
+				}
+			}()
+		}
 		// Re-publish so values.yaml reflects the new inputs (best-effort with
 		// rollback, mirroring upgrade-template). Skip cleanly when no publisher.
 		if ah.gitOpsPublisher != nil {

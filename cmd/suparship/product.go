@@ -16,6 +16,7 @@ func init() {
 	projects := &cobra.Command{Use: "project", Short: "Inspect and import Projects"}
 	services := &cobra.Command{Use: "service", Short: "Inspect Project Services"}
 	rootCmd.AddCommand(projects, services)
+	projects.AddCommand(transitionCommand())
 	var namespace string
 	var report bool
 	var projectSlugs map[string]string

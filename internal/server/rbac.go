@@ -7,6 +7,7 @@ import (
 
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/kube"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
 	"github.com/suparcloud/suparship/internal/secrets"
@@ -95,7 +96,7 @@ func (rh *rbacHandler) requireRole(role rbac.Role, extractProject ProjectExtract
 					writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
 					return
 				}
-				next(w, r)
+				rh.dispatchProject(next, w, r)
 				return
 			}
 
@@ -111,11 +112,24 @@ func (rh *rbacHandler) requireRole(role rbac.Role, extractProject ProjectExtract
 				return
 			}
 
-			next(w, r)
+			rh.dispatchProject(next, w, r)
 		})
 	}
 }
 
+func (rh *rbacHandler) dispatchProject(next http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "HEAD" && r.PathValue("app") != "" && rh.kubeClient != nil {
+		// Select the compatibility adapter only after the normal role/token check.
+		if r.Header.Get("X-Suparship-Workspace") == "services" {
+			r = r.WithContext(kube.WorkspaceWrite(r.Context()))
+		}
+		if err := kube.NewK8sAppStore(rh.kubeClient).CheckWriter(r.Context(), r.PathValue("project"), r.PathValue("app")); err != nil {
+			writeJSON(w, 409, errorResponse{Error: "Configuration write blocked. Check migration ownership and use the service workspace."})
+			return
+		}
+	}
+	next(w, r)
+}
 func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	byProject := ProjectFromPathValue("project")
 
