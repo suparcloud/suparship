@@ -56,7 +56,7 @@ func stageCDObservation(app *domain.App, stage KargoStageStatusResult) cdLiveObs
 		detail += " · " + health
 	}
 	event := cdNotification{Environment: stage.EnvName, Message: message, SlackDetail: detail}
-	return cdLiveObservation{idle: idle, promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
+	return cdLiveObservation{kargoStage: true, idle: idle, promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
 }
 
 func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObservation {

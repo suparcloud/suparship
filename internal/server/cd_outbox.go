@@ -27,15 +27,16 @@ const cdOutboxLimit = 128
 const cdDeploymentGracePeriod = 10 * time.Minute
 
 type cdObservation struct {
-	Promotion       string
-	ContextID       string
-	Actor           string
-	State           string
-	Failed          bool
-	UnhealthySince  time.Time
-	Release         string
-	FailureNotified bool
-	FailureQueued   bool
+	LastHealthyFreight string `json:",omitempty"`
+	Promotion          string
+	ContextID          string
+	Actor              string
+	State              string
+	Failed             bool
+	UnhealthySince     time.Time
+	Release            string
+	FailureNotified    bool
+	FailureQueued      bool
 }
 
 type cdOutboxEntry struct {
@@ -196,6 +197,7 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 }
 
 type cdLiveObservation struct {
+	kargoStage                      bool
 	app                             *domain.App
 	key, state, release             string
 	promotion                       string
@@ -255,6 +257,19 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	if actor, ok := state.Actors[observation.key+"/"+identity]; ok && now.Sub(actor.At) < 30*24*time.Hour {
 		next.Actor = actor.Name
 	}
+	// A stage can briefly lose readiness during reconciliation. Only a new
+	// healthy Freight merits a success. Delivered failures recover independently.
+	successChanged := previous.State != observation.state
+	if observation.kargoStage {
+		// Seed pre-upgrade records even if the first poll catches a transient dip.
+		if next.LastHealthyFreight == "" && previous.Release != "" && previous.State == "Steady/Healthy/"+previous.Release+"/false" {
+			next.LastHealthyFreight = previous.Release
+		}
+		successChanged = observation.release != "" && observation.release != next.LastHealthyFreight
+		if observation.healthy && observation.release != "" {
+			next.LastHealthyFreight = observation.release
+		}
+	}
 	changed := !exists || previous != next
 	// A retry for an older release must not break the new rollout's grace
 	// period. In-flight sends retain their lease; already delivered alerts
@@ -295,7 +310,7 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true
 		next.FailureNotified = false
-	} else if exists && previous.State != observation.state && observation.healthy && observation.successEnabled && !suppressSlack {
+	} else if exists && successChanged && observation.healthy && observation.successEnabled && !suppressSlack {
 		event.Kind = "success"
 		shouldQueue = true
 	} else if (!exists || previous.State != observation.state) && event.PullRequest > 0 && !pendingFailure(state.Pending[observation.key]) {
