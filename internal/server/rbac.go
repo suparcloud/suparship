@@ -88,33 +88,37 @@ func (rh *rbacHandler) requireRole(role rbac.Role, extractProject ProjectExtract
 		return rh.auth.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 			project := extractProject(r)
 
-			// API-token requests are authorized solely by the token's grant —
-			// its fixed project and role — never by the minter's live org
-			// membership. This keeps a token's authority stable and bounded.
-			if tok := tokenFromContext(r.Context()); tok != nil {
-				if tok.Project != project || rbac.RoleLevel(rbac.Role(tok.Role)) < rbac.RoleLevel(role) {
-					writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
-					return
-				}
-				rh.dispatchProject(next, w, r)
-				return
-			}
-
-			sess := sessionFromContext(r.Context())
-			id := rbac.Identity{Username: sess.Username, Groups: sess.Groups}
-			allowed, err := rh.authorizer().Authorize(r.Context(), id, project, role)
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to load org config"})
-				return
-			}
-			if !allowed {
-				writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
-				return
-			}
-
-			rh.dispatchProject(next, w, r)
+			rh.authorizeProject(role, project, next, w, r)
 		})
 	}
+}
+
+func (rh *rbacHandler) authorizeProject(role rbac.Role, project string, next http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	// API-token requests are authorized solely by the token's grant —
+	// its fixed project and role — never by the minter's live org
+	// membership. This keeps a token's authority stable and bounded.
+	if tok := tokenFromContext(r.Context()); tok != nil {
+		if tok.Project != project || rbac.RoleLevel(rbac.Role(tok.Role)) < rbac.RoleLevel(role) {
+			writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
+			return
+		}
+		rh.dispatchProject(next, w, r)
+		return
+	}
+
+	sess := sessionFromContext(r.Context())
+	id := rbac.Identity{Username: sess.Username, Groups: sess.Groups}
+	allowed, err := rh.authorizer().Authorize(r.Context(), id, project, role)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to load org config"})
+		return
+	}
+	if !allowed {
+		writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
+		return
+	}
+
+	rh.dispatchProject(next, w, r)
 }
 
 func (rh *rbacHandler) dispatchProject(next http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
@@ -437,6 +441,9 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		for _, route := range []string{"GET /api/v2/projects", "GET /api/v2/projects/{project}", "GET /api/v2/projects/{project}/services", "GET /api/v2/projects/{project}/services/{service}"} {
 			mux.HandleFunc(route, rh.auth.requireAuth(rh.handleProductCatalog))
 		}
+		mux.HandleFunc("GET /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleViewer, rh.appHandler.handleListAppPreviews))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleCreateAppPreview))
+		mux.HandleFunc("DELETE /api/v2/projects/{projectID}/previews/{name}", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleDeleteAppPreview))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps", viewProject(rh.reads.wrap(rh.appHandler.handleListApps)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}", viewProject(rh.reads.wrap(rh.appHandler.handleGetApp)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}/argocd-links", viewProject(rh.appHandler.handleArgoLinks))

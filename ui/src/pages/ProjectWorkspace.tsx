@@ -9,7 +9,7 @@ import { WorkspaceRelease } from "../components/WorkspaceRelease";
 import { WorkspaceAddService } from "../components/WorkspaceAddService";
 import { ChangeReviews } from "../components/ChangeReviews";
 import { CompareEnvironments } from "../components/CompareEnvironments";
-import { deleteAppPreview } from "../lib/previews";
+import { deleteProjectPreview, listProjectPreviews, projectPreviewPath } from "../lib/previews";
 import { SettingsTab, PreviewsTab } from "./AppDetail";
 import { lazy, Suspense, useState, useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -405,7 +405,27 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   const stable = envs
     .filter((e) => e.envType !== "preview")
     .sort((a, b) => a.order - b.order);
-  const previews = envs.filter((e) => e.envType === "preview");
+  const [previews, setPreviews] = useState<AppEnvironmentSummary[]>();
+  useEffect(() => {
+    if (tab !== "previews" || !app) return;
+    let live = true;
+    setPreviews(undefined);
+    listProjectPreviews(p.id).then(({ previews }) => {
+      if (!live) return;
+      setPreviews(previews.map(item => {
+        // Use the fresh list for membership and the runtime view for live health.
+        const runtime = app.environments.find(e => e.envType === "preview" && e.envName === item.name);
+        return runtime ?? {
+          envName: item.name, envType: "preview", order: 0, isBase: false, deploy: true,
+          namespace: item.namespace, urls: item.urls, status: item.status,
+          preview: { previewName: item.name, baseEnv: item.baseEnv },
+        };
+      }));
+    }).catch(err => {
+      if (live) fail(err instanceof Error ? err.message : "Could not load previews.");
+    });
+    return () => { live = false; };
+  }, [app, p.id, tab]);
   const current =
     envs.find((e) => e.envName === params.get("environment")) ?? stable[0];
   const inventory = p.services.map((s) => {
@@ -755,6 +775,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       )}
       {path && app && tab === "previews" && (
         <WorkspaceRelease
+          projectId={p.id}
           previewsOnly
           app={app}
           environment={current?.envName}
@@ -773,8 +794,8 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                 PR_NUMBER to the pull request number and IMAGE_TAG to the tag you pushed.
                 Set ACTION to the PR event action. Run this Bash script with jq after pushing the image or when the PR closes.
               </p>
-              <pre className="overflow-auto rounded bg-gray-50 p-3">{`url="${window.location.origin}/api/v1/projects/${encodeURIComponent(app.project)}/apps/${encodeURIComponent(app.name)}/previews"
-headers=(-H "Authorization: Bearer $SUPARSHIP_TOKEN" -H "X-Suparship-Workspace: services")
+              <pre className="overflow-auto rounded bg-gray-50 p-3">{`url="${window.location.origin}/api/v2${projectPreviewPath(p.id)}"
+headers=(-H "Authorization: Bearer $SUPARSHIP_TOKEN")
 
 case "$ACTION" in
   opened|reopened|synchronize)
@@ -785,12 +806,12 @@ case "$ACTION" in
     ;;
 esac`}</pre>
             </details>
-            <PreviewsTab
+            {previews && <PreviewsTab
               previewEnvs={previews}
               onDeletePreview={(name) =>
-                void manage(() => deleteAppPreview(app.project, app.name, name))
+                void manage(() => deleteProjectPreview(p.id, name))
               }
-            />
+            />}
           </fieldset>
         </div>
       )}
@@ -908,6 +929,7 @@ esac`}</pre>
                 />
               ) : (
                 <WorkspaceRelease
+                  projectId={p.id}
                   app={app}
                   environment={current.envName}
                   onChanged={() =>

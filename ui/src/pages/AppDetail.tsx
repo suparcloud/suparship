@@ -63,7 +63,7 @@ import {
   draftsToEnvComponentEnvVars,
   toComponentCreate,
 } from "../components/ComposeComponents";
-import { createAppPreview, deleteAppPreview } from "../lib/previews";
+import { createAppPreview, createProjectPreview, deleteAppPreview } from "../lib/previews";
 import {
   getAppEnvConfig,
   getAppEnvEnvConfig,
@@ -1628,14 +1628,16 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                   setPreviewSubmitting(true);
                   setPreviewError(null);
                   try {
-                    await createAppPreview(project, appName, {
+                    const request = {
                       name: previewName.trim(),
                       pullRequest: previewPullRequest ? Number(previewPullRequest) : undefined,
                       // Omit baseEnv to default to the first stable env (staging).
                       baseEnv: previewBaseEnv || undefined,
                       // Omit imageTag to inherit the base env's image.
                       imageTag: previewImageTag.trim() || undefined,
-                    });
+                    };
+                    if (release) await createProjectPreview(release.projectId, request);
+                    else await createAppPreview(project, appName, request);
                     setShowPreviewForm(false);
                     toast.success("Preview created", {
                       description: `Preview environment "${previewName.trim()}" is being provisioned.`,

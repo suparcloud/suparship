@@ -3,7 +3,7 @@ import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { deleteAppPreview } from "../lib/previews";
+import { deleteAppPreview, deleteProjectPreview } from "../lib/previews";
 import { StatusBadge } from "./StatusBadge";
 import type { PreviewGroup } from "../types";
 
@@ -102,7 +102,9 @@ function AppPreviewRow({
   async function remove() {
     setBusy(true);
     try {
-      await deleteAppPreview(project, appName, previewName);
+      if (owner) await deleteProjectPreview(owner.id, previewName);
+      else if (!workspace) await deleteAppPreview(project, appName, previewName);
+      else return;
       onDeleted();
     } catch {
       setBusy(false);
@@ -152,6 +154,7 @@ function AppPreviewRow({
           </span>
         ) : (
           <button
+            disabled={workspace && !owner}
             onClick={() => setConfirming(true)}
             className="text-xs font-medium text-gray-400 hover:text-red-600"
           >

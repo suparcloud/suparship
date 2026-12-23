@@ -55,6 +55,7 @@ async function mock(page,{mode="native"}={}) {
     }
     return route.fulfill({json:{}});
   });
+  await page.route("**/api/v2/projects/*/previews",route=>route.fulfill({json:{previews:[]}}));
   await page.route("**/api/v2/projects",route=>{
     if (mode === "legacy") return route.fulfill({status:404,json:{error:"not available"}});
     if (mode === "forbidden") return route.fulfill({status:403,json:{error:"access denied"}});
@@ -569,17 +570,17 @@ test("ArgoCD links cover project targets and isolate service clusters",async({pa
 test("project preview can be created and deleted from the workspace", async ({page}) => {
   await mock(page);
   await page.addInitScript(() => sessionStorage.setItem("workspace-preview", "on"));
-  const path = "/api/v1/projects/demo/apps/shipnotes";
+  const path = "/api/v2/projects/"+projectID;
   let preview;
   const calls = [];
-  await page.route("**" + path + "**", route => {
+  await page.route("**" + path + "/previews**", route => {
     const req = route.request();
     const url = new URL(req.url());
-    if (url.pathname === path) return route.fulfill({json:{app:{...app,environments:preview ? [environment,preview] : [environment]}}});
+    if (req.method() === "GET") return route.fulfill({json:{previews:preview ? [preview] : []}});
     if (!url.pathname.startsWith(path+"/previews")) return route.fallback();
     calls.push([req.method(),url.pathname,req.headers()["x-suparship-workspace"]]);
     if (req.method() === "POST") {
-      preview = {...environment,envName:req.postDataJSON().name,envType:"preview",namespace:"demo-pr-42"};
+      preview = {...environment,name:req.postDataJSON().name,envType:"preview",namespace:"demo-pr-42"};
       return route.fulfill({status:201,json:preview});
     }
     preview = undefined;
@@ -588,7 +589,7 @@ test("project preview can be created and deleted from the workspace", async ({pa
   await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=previews");
   const main = page.locator("main");
   await main.getByText("Trigger a project preview from CI").click();
-  await expect(main.locator("pre").filter({hasText:path+"/previews"})).toContainText("X-Suparship-Workspace: services");
+  await expect(main.locator("pre").filter({hasText:path+"/previews"})).not.toContainText("X-Suparship-Workspace");
   await main.getByRole("button",{name:"Create preview",exact:true}).click();
   await main.locator("#preview-name").fill("pr-42");
   await main.getByRole("button",{name:"Create",exact:true}).click();
@@ -596,5 +597,5 @@ test("project preview can be created and deleted from the workspace", async ({pa
   await main.getByTitle("Delete preview").click();
   await main.getByRole("button",{name:"Yes",exact:true}).click();
   await expect(main.getByText("No preview environments")).toBeVisible();
-  expect(calls).toEqual([["POST",path+"/previews","services"],["DELETE",path+"/previews/pr-42","services"]]);
+  expect(calls).toEqual([["POST",path+"/previews",undefined],["DELETE",path+"/previews/pr-42",undefined]]);
 });

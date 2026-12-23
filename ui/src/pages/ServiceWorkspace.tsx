@@ -508,6 +508,7 @@ export function ServiceWorkspace({
                     />
                   ) : (
                     <WorkspaceRelease
+                      projectId={project.id}
                       environment={name}
                       app={app}
                       onChanged={reload}

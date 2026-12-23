@@ -106,15 +106,21 @@ Charts can also branch on the platform token **`((platform.envType))`** (which i
 
 ### From the UI
 
-Open the app → click **Preview** (top-right) → enter a preview name (e.g.
+Open **Projects → your project → Previews → Create preview** → enter a preview name (e.g.
 `pr-42`), optionally pick a **Base env** and an **Image tag** (leave the tag
 blank to inherit the base env's image) → **Create**. The preview appears under
-the app's **Previews** tab and on the global [Previews](/previews) page.
+the project's **Previews** tab and on the global [Previews](/previews) page.
 
 ### From the API
 
+Use the stable project ID from the project page URL or the `id` returned by
+`GET /api/v2/projects`. A viewer can list previews with
+`GET /api/v2/projects/{projectId}/previews`. Creating, updating and deleting
+require developer access. The server resolves the project and selects the
+workspace automatically.
+
 ```http
-POST /api/v1/projects/{project}/apps/{app}/previews
+POST /api/v2/projects/{projectId}/previews
 Content-Type: application/json
 
 { "name": "pr-42" }                              # clone staging, inherit its image
@@ -154,7 +160,7 @@ sidecar:
 Tear down with:
 
 ```http
-DELETE /api/v1/projects/{project}/apps/{app}/previews/pr-42
+DELETE /api/v2/projects/{projectId}/previews/pr-42
 ```
 
 Preview names are sanitised to a DNS label; raw inputs like `feature/my-branch`
@@ -166,13 +172,12 @@ Open **Projects → your project → Previews → Trigger a project preview from
 for the exact URL. Enable previews in delivery settings first. One request
 covers all services enabled for preview in the project.
 
-- Set `SUPARSHIP_API` to the server URL including `/api/v1`.
-- Use the source scope for `PROJECT` and the source app for `APP` from the
-  displayed URL. These can differ from the project display name and ID.
-- Store a [developer token](api-tokens.md) for that scope as the
-  `SUPARSHIP_TOKEN` secret. Only expose it to trusted workflows.
-- Send `X-Suparship-Workspace: services` on both writes. A 409 can indicate
-  migration or publication in progress. Retry after it completes.
+- Set `SUPARSHIP_URL` to the server origin without a trailing slash or API suffix.
+- Set `SUPARSHIP_PROJECT_ID` to the full `project-…` ID from the displayed URL.
+- Store a [developer token](api-tokens.md) for the scope shown in the Previews
+  tab as the `SUPARSHIP_TOKEN` secret. Only expose it to trusted workflows.
+- A 409 can indicate a stable environment name collision or a migration or
+  publication in progress. Check the error before retrying.
 - Use the same PR number on every push. Set `IMAGE_TAG` to the exact tag
   pushed by the build. Omit `imageTag` to use the base image on creation.
   To change the base environment, delete the preview and recreate it.
@@ -184,15 +189,13 @@ Actions workflow. Run the corresponding command for each event.
 ```bash
 # on PR opened/synchronize — build & push the image first, then point the
 # preview at that tag. The upsert re-publishes on every push (201 then 200).
-curl -fsS -X POST "$SUPARSHIP_API/projects/$PROJECT/apps/$APP/previews" \
-  -H "X-Suparship-Workspace: services" \
+curl -fsS -X POST "$SUPARSHIP_URL/api/v2/projects/$SUPARSHIP_PROJECT_ID/previews" \
   -H "Authorization: Bearer $SUPARSHIP_TOKEN" \
   -H 'Content-Type: application/json' \
   -d "{\"pullRequest\":${PR_NUMBER},\"name\":\"pr-${PR_NUMBER}\",\"imageTag\":\"${IMAGE_TAG}\"}"
 
 # on PR closed
-curl -fsS -X DELETE "$SUPARSHIP_API/projects/$PROJECT/apps/$APP/previews/pr-${PR_NUMBER}" \
-  -H "X-Suparship-Workspace: services" \
+curl -fsS -X DELETE "$SUPARSHIP_URL/api/v2/projects/$SUPARSHIP_PROJECT_ID/previews/pr-${PR_NUMBER}" \
   -H "Authorization: Bearer $SUPARSHIP_TOKEN"
 ```
 

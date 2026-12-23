@@ -1,15 +1,14 @@
 # Example GitHub Actions workflow — launch a suparship preview per pull request.
 #
 # Creates an ephemeral preview environment when a PR is opened/updated and tears
-# it down when the PR closes. The preview clones the app's default base env
+# it down when the PR closes. The preview clones the project's default base env
 # (staging) — pass "baseEnv" in the create body to base it on another env.
 #
 # See docs/previews.md for the full model. Set these repo secrets/vars:
 #   secrets.SUPARSHIP_TOKEN  — a project API token with developer (or higher)
 #                              role; mint one per docs/api-tokens.md
-#   vars.SUPARSHIP_API       — e.g. https://suparship.acme.com/api/v1
-#   vars.SUPARSHIP_PROJECT   — source scope in the project preview URL
-#   vars.SUPARSHIP_APP       — source app in the same URL
+#   vars.SUPARSHIP_URL        — server origin, e.g. https://suparship.acme.com
+#   vars.SUPARSHIP_PROJECT_ID — stable project ID (project-...) from the Previews tab
 #
 # Find both in Projects → your project → Previews → Trigger a project preview from CI.
 # One request includes every preview-enabled service. Use only for trusted PRs.
@@ -30,9 +29,7 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
-      API: ${{ vars.SUPARSHIP_API }}
-      PROJECT: ${{ vars.SUPARSHIP_PROJECT }}
-      APP: ${{ vars.SUPARSHIP_APP }}
+      PREVIEWS: ${{ vars.SUPARSHIP_URL }}/api/v2/projects/${{ vars.SUPARSHIP_PROJECT_ID }}/previews
       TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       NAME: pr-${{ github.event.pull_request.number }}
@@ -42,7 +39,7 @@ jobs:
       IMAGE_TAG: ${{ github.event.pull_request.head.sha }}
     steps:
       # - name: Build & push image    # your registry/Dockerfile
-      #   run: docker build -t $REGISTRY/$APP:$IMAGE_TAG . && docker push $REGISTRY/$APP:$IMAGE_TAG
+      #   run: docker build -t $REGISTRY/$IMAGE_REPOSITORY:$IMAGE_TAG . && docker push $REGISTRY/$IMAGE_REPOSITORY:$IMAGE_TAG
 
       - name: Create or update preview
         if: github.event.action != 'closed'
@@ -51,8 +48,7 @@ jobs:
           # Passing imageTag re-points the preview at this PR's freshly-built image
           # (omit it to inherit the base env's image).
           code=$(curl -sS -o /tmp/resp -w '%{http_code}' \
-            -X POST "$API/projects/$PROJECT/apps/$APP/previews" \
-            -H "X-Suparship-Workspace: services" \
+            -X POST "$PREVIEWS" \
             -H "Authorization: Bearer $TOKEN" \
             -H 'Content-Type: application/json' \
             -d "{\"pullRequest\":$PR_NUMBER,\"name\":\"$NAME\",\"imageTag\":\"$IMAGE_TAG\"}")
@@ -64,8 +60,7 @@ jobs:
         run: |
           # 200/204 = deleted, 404 = already gone — both OK.
           code=$(curl -sS -o /tmp/resp -w '%{http_code}' \
-            -X DELETE "$API/projects/$PROJECT/apps/$APP/previews/$NAME" \
-            -H "X-Suparship-Workspace: services" \
+            -X DELETE "$PREVIEWS/$NAME" \
             -H "Authorization: Bearer $TOKEN")
           echo "HTTP $code"; cat /tmp/resp
           case "$code" in 200|204|404) ;; *) exit 1 ;; esac

@@ -3,6 +3,7 @@ import { AppDetail } from "../pages/AppDetail";
 import type { AppDetail as Details } from "../types";
 
 export type ReleaseContext = {
+  projectId: string;
   previewsOnly?: boolean;
   app: Details;
   environment?: string;

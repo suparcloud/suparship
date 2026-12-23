@@ -79,8 +79,7 @@ to the token's project and role. For example, the preview CI flow in
 `developer`-role token to create and delete previews:
 
 ```bash
-curl -fsS -X POST "$SUPARSHIP_API/projects/$PROJECT/apps/$APP/previews" \
-  -H "X-Suparship-Workspace: services" \
+curl -fsS -X POST "$SUPARSHIP_URL/api/v2/projects/$SUPARSHIP_PROJECT_ID/previews" \
   -H "Authorization: Bearer $SUPARSHIP_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"pr-42"}'

@@ -64,7 +64,7 @@ to the configured token. These credentials are independent of GitOps repository
 credentials.
 
 Supply the numeric `pullRequest` when creating a preview through
-`POST /api/v1/projects/{project}/apps/{app}/previews`. The saved PR number connects
+`POST /api/v2/projects/{projectId}/previews`. The saved PR number connects
 that preview's subsequent lifecycle updates to its source pull request; Suparship
 does not infer a PR from its environment name or image tag. With no PR number, GitHub notifications are skipped. A preview with a PR number
 requires an effective repository; if it is missing, delivery is retried and
