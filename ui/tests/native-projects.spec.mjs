@@ -547,3 +547,21 @@ for (const dedicated of [false,true]) test(`native project can ${dedicated?"rest
   await expect(dialog).toContainText(dedicated?"Original Argo CD identity restored":"Dedicated AppProject activated");
   expect(actions[1]).toEqual({action:dedicated?"restoreIdentity":"dedicate",review:"reviewed",target:"shipnotes"});
 });
+
+test("ArgoCD links cover project targets and isolate service clusters",async({page})=>{
+  await mock(page);
+  await page.addInitScript(()=>sessionStorage.setItem("workspace-preview","on"));
+  const targets = ["east-api","west-api","east-worker"].map(name=>{
+    const [cluster,service]=name.split("-");
+    return {cluster,name,url:"https://argo.example/applications/argocd/"+name,components:[service],dedicated:true};
+  });
+  await page.route("**/projects/demo/apps/shipnotes/environments/staging/argocd-links",route=>route.fulfill({json:targets}));
+  const project="http://127.0.0.1:5188/projects/"+projectID;
+  await page.goto(project+"?tab=deployments");
+  await page.getByRole("button",{name:"ArgoCD for project"}).click({timeout:6000});
+  for(const target of targets) await expect(page.locator('a[href="'+target.url+'"]')).toBeVisible();
+  await page.goto(project+"/services/"+apiID+"?tab=deployments");
+  await page.getByRole("button",{name:"ArgoCD for api"}).click({timeout:6000});
+  await expect(page.locator('a[href^="https://argo.example/"]')).toHaveCount(2);
+  await expect(page.locator('a[href$="/east-worker"]')).toHaveCount(0);
+});

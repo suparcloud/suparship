@@ -1,3 +1,4 @@
+import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { MigrateProject } from "../components/MigrateProject";
 import { ProjectAccess } from "../components/ProjectAccess";
 import { imageLabel } from "../lib/imageLabel";
@@ -779,6 +780,11 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           <div className="pw-head pw-section">
             <h2>Deployments</h2>
             <div className="pw-row">
+              {app && current && (
+                <ArgoLinks project={app.project} app={app.name} env={current.envName}>
+                  <ArgoLink allServices />
+                </ArgoLinks>
+              )}
               {[
                 ["deployments", "History"],
                 ["compare", "Compare environments"],

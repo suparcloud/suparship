@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -389,4 +390,15 @@ func (r *ArgoCDStatusReader) PreparedApplicationSetReady(ctx context.Context, en
 		}
 	}
 	return nil
+}
+
+// EnvironmentApplications reads the actual names across shared, split and
+// renamed AppProjects. Source labels survive an AppProject migration.
+func (r *ArgoCDStatusReader) EnvironmentApplications(ctx context.Context, project, app, env string) ([]unstructured.Unstructured, error) {
+	selector := labels.Set{"suparship.io/project": project, "suparship.io/app": app, "suparship.io/env": env}.String()
+	list, err := r.dynamic.Resource(argoCDAppGVR).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
 }

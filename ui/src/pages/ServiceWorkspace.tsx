@@ -1,3 +1,4 @@
+import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { ServiceResources } from "../components/ServiceResources";
 import { imageLabel } from "../lib/imageLabel";
 import { EditorVisibility } from "../components/EditorVisibility";
@@ -327,6 +328,9 @@ export function ServiceWorkspace({
                 <div className={row}>
                   <div className="flex flex-wrap items-center gap-3">
                     <h2 className={heading}>Current deployment</h2>
+                    <ArgoLinks project={app.project} app={app.name} env={env.envName}>
+                      <ArgoLink component={source} />
+                    </ArgoLinks>
                     <StatusBadge status={status?.phase ?? "unknown"} />
                   </div>
                   <button

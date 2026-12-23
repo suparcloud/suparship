@@ -1341,7 +1341,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
   const primaryUrl = currentEnv?.urls?.[0];
 
   return (
-    <ArgoLinks project={data.project} app={data.name} env={currentEnv?.envName}>
+    <ArgoLinks project={data.project} app={data.name} env={release ? undefined : currentEnv?.envName}>
     <div className="app-details space-y-5">
       {!release && <>
       {/* Breadcrumb */}
@@ -1451,7 +1451,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
               {release ? "Open endpoint" : "Open app"}
             </a>
           )}
-          <ArgoLink />
+          {!release && <ArgoLink />}
           </>}
           {/* No Logs button here — the Logs tab is the one way to logs. */}
           <button
