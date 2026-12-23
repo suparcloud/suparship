@@ -160,22 +160,39 @@ DELETE /api/v1/projects/{project}/apps/{app}/previews/pr-42
 Preview names are sanitised to a DNS label; raw inputs like `feature/my-branch`
 or `PR-42` are accepted and normalised.
 
-### From CI (per pull request)
+### Trigger a project preview from CI
+
+Open **Projects → your project → Previews → Trigger a project preview from CI**
+for the exact URL. Enable previews in delivery settings first. One request
+covers all services enabled for preview in the project.
+
+- Set `SUPARSHIP_API` to the server URL including `/api/v1`.
+- Use the source scope for `PROJECT` and the source app for `APP` from the
+  displayed URL. These can differ from the project display name and ID.
+- Store a [developer token](api-tokens.md) for that scope as the
+  `SUPARSHIP_TOKEN` secret. Only expose it to trusted workflows.
+- Send `X-Suparship-Workspace: services` on both writes. A 409 can indicate
+  migration or publication in progress. Retry after it completes.
+- Use the same PR number on every push. Set `IMAGE_TAG` to the exact tag
+  pushed by the build. Omit `imageTag` to use the base image on creation.
+  To change the base environment, delete the preview and recreate it.
 
 Create a preview on PR open/update and delete it on close. See
 [`examples/preview-from-pr.yml`](../examples/preview-from-pr.yml) for a GitHub
-Actions workflow. The shape is:
+Actions workflow. Run the corresponding command for each event.
 
 ```bash
 # on PR opened/synchronize — build & push the image first, then point the
 # preview at that tag. The upsert re-publishes on every push (201 then 200).
 curl -fsS -X POST "$SUPARSHIP_API/projects/$PROJECT/apps/$APP/previews" \
+  -H "X-Suparship-Workspace: services" \
   -H "Authorization: Bearer $SUPARSHIP_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d "{\"name\":\"pr-${PR_NUMBER}\",\"imageTag\":\"${COMMIT_SHA}\"}"
+  -d "{\"pullRequest\":${PR_NUMBER},\"name\":\"pr-${PR_NUMBER}\",\"imageTag\":\"${IMAGE_TAG}\"}"
 
 # on PR closed
 curl -fsS -X DELETE "$SUPARSHIP_API/projects/$PROJECT/apps/$APP/previews/pr-${PR_NUMBER}" \
+  -H "X-Suparship-Workspace: services" \
   -H "Authorization: Bearer $SUPARSHIP_TOKEN"
 ```
 

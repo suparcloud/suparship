@@ -766,6 +766,25 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       {path && tab === "previews" && app && (
         <div className="mt-4">
           <fieldset disabled={pending}>
+            <details className="mb-4 rounded-lg border border-gray-200 p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Trigger a project preview from CI</summary>
+              <p className="my-2">
+                Use a developer token scoped to {app.project}. Set SUPARSHIP_TOKEN in CI secrets,
+                PR_NUMBER to the pull request number and IMAGE_TAG to the tag you pushed.
+                Set ACTION to the PR event action. Run this Bash script with jq after pushing the image or when the PR closes.
+              </p>
+              <pre className="overflow-auto rounded bg-gray-50 p-3">{`url="${window.location.origin}/api/v1/projects/${encodeURIComponent(app.project)}/apps/${encodeURIComponent(app.name)}/previews"
+headers=(-H "Authorization: Bearer $SUPARSHIP_TOKEN" -H "X-Suparship-Workspace: services")
+
+case "$ACTION" in
+  opened|reopened|synchronize)
+    curl -fsS "\${headers[@]}" -H "Content-Type: application/json" -X POST "$url" -d "$(jq -nc --arg tag "$IMAGE_TAG" --argjson pr "$PR_NUMBER" '{name:("pr-"+($pr|tostring)),pullRequest:$pr,imageTag:$tag}')"
+    ;;
+  closed)
+    curl -fsS "\${headers[@]}" -X DELETE "$url/pr-$PR_NUMBER"
+    ;;
+esac`}</pre>
+            </details>
             <PreviewsTab
               previewEnvs={previews}
               onDeletePreview={(name) =>

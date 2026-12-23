@@ -1716,6 +1716,12 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	var getErr error
 	prior, getErr = ah.appStore.GetAppEnvironment(ctx, a.ProjectName, a.Name, previewName)
 	existed = getErr == nil
+	if existed && (prior.EnvType != domain.AppEnvPreview || prior.AppName != a.Name || prior.ProjectName != a.ProjectName || prior.EnvName != previewName) {
+		return nil, nil, nil, false, fmt.Errorf("preview name conflicts with an existing environment")
+	}
+	if existed && prior.BaseEnv != "" && prior.BaseEnv != baseEnv {
+		return nil, nil, nil, false, fmt.Errorf("delete the preview before changing its base environment")
+	}
 
 	urls := []string{}
 	if inst.URL != "" {
@@ -1830,6 +1836,12 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 	// (must be a real stable env), else the first stable env by promotion order
 	// (conventionally staging). The preview reuses this env's cluster + vault.
 	stableEnvs := ah.stableEnvsFromOrg(r.Context(), a)
+	for _, stable := range stableEnvs {
+		if stable.EnvName == sanitized {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "preview name conflicts with a stable environment"})
+			return
+		}
+	}
 	baseEnv := req.BaseEnv
 	if baseEnv == "" {
 		if len(stableEnvs) > 0 {

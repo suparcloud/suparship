@@ -565,3 +565,36 @@ test("ArgoCD links cover project targets and isolate service clusters",async({pa
   await expect(page.locator('a[href^="https://argo.example/"]')).toHaveCount(2);
   await expect(page.locator('a[href$="/east-worker"]')).toHaveCount(0);
 });
+
+test("project preview can be created and deleted from the workspace", async ({page}) => {
+  await mock(page);
+  await page.addInitScript(() => sessionStorage.setItem("workspace-preview", "on"));
+  const path = "/api/v1/projects/demo/apps/shipnotes";
+  let preview;
+  const calls = [];
+  await page.route("**" + path + "**", route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === path) return route.fulfill({json:{app:{...app,environments:preview ? [environment,preview] : [environment]}}});
+    if (!url.pathname.startsWith(path+"/previews")) return route.fallback();
+    calls.push([req.method(),url.pathname,req.headers()["x-suparship-workspace"]]);
+    if (req.method() === "POST") {
+      preview = {...environment,envName:req.postDataJSON().name,envType:"preview",namespace:"demo-pr-42"};
+      return route.fulfill({status:201,json:preview});
+    }
+    preview = undefined;
+    return route.fulfill({status:204});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=previews");
+  const main = page.locator("main");
+  await main.getByText("Trigger a project preview from CI").click();
+  await expect(main.locator("pre").filter({hasText:path+"/previews"})).toContainText("X-Suparship-Workspace: services");
+  await main.getByRole("button",{name:"Create preview",exact:true}).click();
+  await main.locator("#preview-name").fill("pr-42");
+  await main.getByRole("button",{name:"Create",exact:true}).click();
+  await expect(main.getByText("pr-42",{exact:true})).toBeVisible({timeout:4000});
+  await main.getByTitle("Delete preview").click();
+  await main.getByRole("button",{name:"Yes",exact:true}).click();
+  await expect(main.getByText("No preview environments")).toBeVisible();
+  expect(calls).toEqual([["POST",path+"/previews","services"],["DELETE",path+"/previews/pr-42","services"]]);
+});

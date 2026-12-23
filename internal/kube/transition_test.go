@@ -32,6 +32,32 @@ func TestTransitionPreservesCurrentProjection(t *testing.T) {
 		t.Fatal("dependency drift accepted")
 	}
 	move("activate")
+	workspace := WorkspaceWrite(ctx)
+	stable := &domain.AppEnvironment{AppName: "notes", EnvName: "staging", EnvType: domain.AppEnvStaging}
+	if err := store.SaveAppEnvironment(workspace, "demo", stable); err != nil {
+		t.Fatal(err)
+	}
+	preview := &domain.AppEnvironment{AppName: "notes", EnvName: "pr-42", EnvType: domain.AppEnvPreview, BaseEnv: "staging"}
+	for _, tag := range []string{"first", "second"} {
+		preview.Release = &domain.AppReleaseRef{Tag: tag}
+		if err := store.SaveAppEnvironment(workspace, "demo", preview); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if store.DeleteAppEnvironment(ctx, "demo", "notes", "pr-42") == nil || store.DeleteAppEnvironment(workspace, "demo", "notes", "staging") == nil {
+		t.Fatal("ownership guard bypassed")
+	}
+	if err := store.DeleteAppEnvironment(workspace, "demo", "notes", "pr-42"); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := store.ListAppPreviews(workspace, "demo", "notes"); err != nil || len(items) != 0 {
+		t.Fatalf("after deletion: %v %v", items, err)
+	}
+	preview.EnvName = "staging"
+	if store.SaveAppEnvironment(workspace, "demo", preview) == nil {
+		t.Fatal("overwrote stable environment")
+	}
+
 	load := func() *domain.App {
 		a, err := store.GetApp(ctx, "demo", "notes")
 		if err != nil {

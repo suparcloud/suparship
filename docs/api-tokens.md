@@ -80,6 +80,7 @@ to the token's project and role. For example, the preview CI flow in
 
 ```bash
 curl -fsS -X POST "$SUPARSHIP_API/projects/$PROJECT/apps/$APP/previews" \
+  -H "X-Suparship-Workspace: services" \
   -H "Authorization: Bearer $SUPARSHIP_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"pr-42"}'

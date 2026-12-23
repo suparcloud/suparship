@@ -228,6 +228,9 @@ func (s *K8sAppStore) SaveAppEnvironment(ctx context.Context, projectName string
 		return fmt.Errorf("checking app-environment configmap %s: %w", cmName, err)
 	}
 
+	if env.EnvType == domain.AppEnvPreview && !matchesPreview(existing, projectName, env.AppName, env.EnvName) {
+		return fmt.Errorf("cannot overwrite unrelated environment %q with preview", env.EnvName)
+	}
 	existing.Labels = cm.Labels
 	existing.Data = cm.Data
 	_, err = s.client.CoreV1().ConfigMaps(project.Namespace).Update(ctx, existing, metav1.UpdateOptions{})
@@ -323,13 +326,32 @@ func (s *K8sAppStore) DeleteApp(ctx context.Context, projectName, appName string
 	return nil
 }
 
-// DeleteAppEnvironment removes an environment instance ConfigMap.
+func matchesPreview(cm *corev1.ConfigMap, scope, app, name string) bool {
+	env, err := parseAppEnvConfigMap(cm)
+	return err == nil && env.EnvType == domain.AppEnvPreview && env.ProjectName == scope && env.AppName == app && env.EnvName == name
+}
+
+// DeleteAppEnvironment permits workspace cleanup only for the exact preview read.
+// Pin deletion to that version so a replacement cannot be deleted in its place.
 func (s *K8sAppStore) DeleteAppEnvironment(ctx context.Context, projectName, appName, envName string) error {
-	if err := s.guardParent(ctx, projectName, appName, true); err != nil {
+	cmName := appEnvConfigMapName(projectName, appName, envName)
+	cms := s.client.CoreV1().ConfigMaps(project.Namespace)
+	opts := metav1.DeleteOptions{}
+	destructive := true
+	if IsWorkspaceWrite(ctx) {
+		cm, err := cms.Get(ctx, cmName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if matchesPreview(cm, projectName, appName, envName) {
+			destructive = false
+			opts.Preconditions = &metav1.Preconditions{UID: &cm.UID, ResourceVersion: &cm.ResourceVersion}
+		}
+	}
+	if err := s.guardParent(ctx, projectName, appName, destructive); err != nil {
 		return err
 	}
-	cmName := appEnvConfigMapName(projectName, appName, envName)
-	err := s.client.CoreV1().ConfigMaps(project.Namespace).Delete(ctx, cmName, metav1.DeleteOptions{})
+	err := cms.Delete(ctx, cmName, opts)
 	if apierrors.IsNotFound(err) {
 		return domain.NotFoundf("environment %q not found for app %q in project %q", envName, appName, projectName)
 	}
