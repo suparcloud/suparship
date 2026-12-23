@@ -3313,8 +3313,8 @@ func (a *kargoPromoterAdapter) ObserveValidation(ctx context.Context, project, a
 func (a *kargoPromoterAdapter) PromoteValidationFreight(ctx context.Context, project, app, env, freight string) error {
 	return a.store.PromoteValidationFreight(ctx, project, app, env, freight)
 }
-func (a *kargoPromoterAdapter) ValidationApplicationsReady(ctx context.Context, names []string, present bool) (bool, error) {
-	return a.store.ValidationApplicationsReady(ctx, names, present)
+func (a *kargoPromoterAdapter) ValidationApplicationsReady(ctx context.Context, project, app, env string, present bool) (bool, error) {
+	return a.store.ValidationApplicationsReady(ctx, project, app, env, present)
 }
 func (a *gitOpsPublisherAdapter) SetValidationWorkloads(ctx context.Context, app *domain.App, env *domain.AppEnvironment, active bool) error {
 	if active && !app.Spec.IsComposed() {

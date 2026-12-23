@@ -15,7 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
 )
 
@@ -264,10 +264,62 @@ func (s *KargoStore) PromoteValidationFreight(ctx context.Context, project, app,
 	return err
 }
 
-// Applications must exist before Kargo syncs; deletion must finish before reuse.
-// Application finalizers perform cascading workload cleanup. Never delete a namespace.
-func (s *KargoStore) ValidationApplicationsReady(ctx context.Context, names []string, present bool) (bool, error) {
-	resource := s.dynamic.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).Namespace("argocd")
+// ValidationApplicationsReady checks the same targets Kargo will sync. Their
+// names can change independently of the source project when services migrate.
+func (s *KargoStore) ValidationApplicationsReady(ctx context.Context, project, app, env string, present bool) (bool, error) {
+	ns, err := s.deliveryNamespace(ctx, project, app, "")
+	if err != nil {
+		return false, err
+	}
+	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, kargoStageName(app, env), metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	names, err := validationApplicationNames(stage)
+	if err != nil {
+		return false, err
+	}
+	return s.validationTargetsReady(ctx, names, present)
+}
+
+func validationApplicationNames(stage *unstructured.Unstructured) ([]string, error) {
+	steps, _, err := unstructured.NestedSlice(stage.Object, "spec", "promotionTemplate", "spec", "steps")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, raw := range steps {
+		step, _ := raw.(map[string]any)
+		if step["uses"] != "argocd-update" {
+			continue
+		}
+		apps, _, err := unstructured.NestedSlice(step, "config", "apps")
+		if err != nil || len(apps) == 0 {
+			return nil, fmt.Errorf("validation stage %s has an empty or invalid argocd-update step", stage.GetName())
+		}
+		for _, entry := range apps {
+			target, _ := entry.(map[string]any)
+			name, _ := target["name"].(string)
+			ns, found, err := unstructured.NestedString(target, "namespace")
+			if err != nil || (found && ns != argoCDNS) || len(validation.IsDNS1123Subdomain(name)) != 0 {
+				return nil, fmt.Errorf("validation stage %s has an invalid Argo CD target", stage.GetName())
+			}
+			if !seen[name] {
+				names = append(names, name)
+				seen[name] = true
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("validation stage %s has no Argo CD targets", stage.GetName())
+	}
+	return names, nil
+}
+
+// Applications must exist before Kargo syncs. Cleanup must finish before reuse.
+func (s *KargoStore) validationTargetsReady(ctx context.Context, names []string, present bool) (bool, error) {
+	resource := s.dynamic.Resource(argoCDAppGVR).Namespace(argoCDNS)
 	for _, name := range names {
 		obj, err := resource.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {

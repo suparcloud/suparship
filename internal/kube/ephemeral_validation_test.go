@@ -131,11 +131,59 @@ func TestValidationApplicationShellReadiness(t *testing.T) {
 				if present {
 					want = tc.prepared
 				}
-				got, err := store.ValidationApplicationsReady(ctx, []string{"validator"}, present)
+				got, err := store.validationTargetsReady(ctx, []string{"validator"}, present)
 				if err != nil || got != want {
 					t.Fatalf("present=%t: got %t, want %t: %v", present, got, want, err)
 				}
 			}
 		})
+	}
+}
+
+func TestValidationUsesStageTargetsAcrossClusters(t *testing.T) {
+	ctx := context.Background()
+	targets := []any{}
+	for _, name := range []string{"calls-east-web", "calls-east-cache", "calls-west-web", "calls-west-cache"} {
+		targets = append(targets, map[string]any{"name": name, "namespace": "argocd"})
+	}
+	step := func(apps []any) any {
+		return map[string]any{"uses": "argocd-update", "config": map[string]any{"apps": apps}}
+	}
+	stage := stageCR("web-validation", testKargoNS, "", []any{step(targets[:2]), step(targets[2:])})
+	store, dyn := newKargoStore(t, stage)
+	resource := dyn.Resource(argoCDAppGVR).Namespace(argoCDNS)
+	check := func(present, want bool) {
+		t.Helper()
+		got, err := store.ValidationApplicationsReady(ctx, "voiceai", "web", "validation", present)
+		if err != nil || got != want {
+			t.Fatalf("present=%t got %t want %t: %v", present, got, want, err)
+		}
+	}
+	for _, raw := range targets {
+		check(true, false)
+		app := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "metadata": raw}}
+		if _, err := resource.Create(ctx, app, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(true, true)
+	for _, raw := range targets {
+		check(false, false)
+		if err := resource.Delete(ctx, raw.(map[string]any)["name"].(string), metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(false, true)
+}
+
+func TestValidationRejectsIncompleteTargetLists(t *testing.T) {
+	for _, apps := range []any{nil, []any{}, []any{map[string]any{"name": "web"}, map[string]any{}}, []any{map[string]any{"name": "web", "namespace": "other"}}} {
+		stage := stageCR("web-validation", testKargoNS, "", []any{map[string]any{"uses": "argocd-update", "config": map[string]any{"apps": apps}}})
+		if _, err := validationApplicationNames(stage); err == nil {
+			t.Fatalf("accepted %v", apps)
+		}
+	}
+	if _, err := validationApplicationNames(stageCR("web-validation", testKargoNS, "", sampleSteps())); err == nil {
+		t.Fatal("accepted missing update step")
 	}
 }
