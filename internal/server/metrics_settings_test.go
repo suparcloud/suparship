@@ -14,11 +14,25 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+func TestLast9OrganizationURL(t *testing.T) {
+	b := rbac.MetricsBackend{Provider: "last9", URL: "https://app.last9.io/api/v4/organizations/example", Secret: "read"}
+	if _, err := newMetricsReader(t.Context(), nil, b); err == nil || !strings.Contains(err.Error(), "cluster Read URL") {
+		t.Fatalf("expected Last9 URL guidance before Secret lookup, got %v", err)
+	}
+}
+
 func TestLast9Read(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
 		if !ok || user != "reader" || password != "example" || r.URL.Path != "/tenant/api/v1/query_range" {
 			t.Error("incorrect Last9 request")
+		}
+		q := r.URL.Query().Get("query")
+		if r.URL.Query().Get("end") != "3600" || !strings.Contains(q, "max_over_time(kube_pod_labels") ||
+			!(strings.Contains(q, "rate(container_cpu_usage_seconds_total") && strings.Contains(q, "[5m]) * 1000") ||
+				strings.Contains(q, "last_over_time(container_memory_working_set_bytes") ||
+				strings.Contains(q, "last_over_time(kube_pod_container_status_restarts_total")) {
+			t.Errorf("unexpected Last9 request %s", r.URL)
 		}
 		for _, part := range []string{`region="east"`, `ns="staging"`, `workload="shipnotes-api"`} {
 			if !strings.Contains(r.URL.Query().Get("query"), part) {
@@ -35,7 +49,7 @@ func TestLast9Read(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader.transport = server.Client().Transport
-	pts, err := reader.series(t.Context(), resourceKey{cluster: "east", namespace: "staging", instance: "shipnotes-api"}, 3600, 900, 15)
+	pts, err := reader.series(t.Context(), resourceKey{cluster: "east", namespace: "staging", instance: "shipnotes-api"}, 3607, 900, 15)
 	if err != nil || len(pts) != 1 {
 		t.Fatalf("%v %v", pts, err)
 	}

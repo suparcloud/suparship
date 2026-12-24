@@ -125,7 +125,7 @@ func (m metricsReader) series(ctx context.Context, k resourceKey, now, seconds, 
 	ns := fallbackLabel(b.NamespaceLabel, "namespace")
 	scope := fmt.Sprintf("%s=%q,%s=%q", fallbackLabel(b.ClusterLabel, "cluster"), fallbackLabel(b.ClusterValue, k.cluster), ns, k.namespace)
 	join := ns + ",pod"
-	pods := fmt.Sprintf("max by (%s) (kube_pod_labels{%s,%s=%q})", join, scope, fallbackLabel(b.WorkloadLabel, "label_app_kubernetes_io_instance"), k.instance)
+	labels := fmt.Sprintf("kube_pod_labels{%s,%s=%q}", scope, fallbackLabel(b.WorkloadLabel, "label_app_kubernetes_io_instance"), k.instance)
 	endpoint := strings.TrimRight(b.URL, "/")
 	filters := scope + `,container!="",container!="POD"`
 	expressions := []string{
@@ -134,6 +134,17 @@ func (m metricsReader) series(ctx context.Context, k resourceKey, now, seconds, 
 		"kube_pod_container_status_restarts_total{" + scope + "}",
 	}
 
+	if b.Provider == "last9" {
+		// Last9 can return sparse, independently timed scrapes on step boundaries.
+		// Evaluate labels and gauges on the same grid without summing old samples.
+		now -= now % step
+		labels = "max_over_time(" + labels + "[5m])"
+		expressions[0] = "rate(container_cpu_usage_seconds_total{" + filters + "}[5m]) * 1000"
+		for i := 1; i < len(expressions); i++ {
+			expressions[i] = "last_over_time(" + expressions[i] + "[5m])"
+		}
+	}
+	pods := fmt.Sprintf("max by (%s) (%s)", join, labels)
 	points := map[int64]*resourcePoint{}
 	cpu := map[int64]int64{}
 	for i, expr := range expressions {

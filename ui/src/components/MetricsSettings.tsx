@@ -58,7 +58,7 @@ function Editor({
         `${r.samples} CPU and memory samples · Restarts ${r.restarts ? "available" : "missing"}`,
       );
     } catch (e) {
-      setMessage(String(e));
+      setMessage(e instanceof Error ? e.message : String(e));
     }
   }
   return (
@@ -110,9 +110,12 @@ function Editor({
       ) : (
         <>
           <p className="text-xs text-slate-500">
-            Use a Prometheus read endpoint. For authentication, annotate the
-            Secret in suparship-system with suparship.io/metrics-endpoint
-            matching the HTTPS URL. Supply username and password or token.
+            {value.provider === "last9"
+              ? "In Last9, open Control Plane → Read Data → Bring Your Own Visualization. Copy the Read URL and use the cluster ID as username and a Query Token as password. Organization API tokens won’t work."
+              : "Use a Prometheus read endpoint. Supply username and password or token for authentication."}{" "}
+            For authenticated access, set the suparship.io/metrics-endpoint
+            annotation on the Secret in suparship-system to the exact HTTPS
+            query base URL.
           </p>
           <details>
             <summary className="cursor-pointer font-semibold text-blue-600">

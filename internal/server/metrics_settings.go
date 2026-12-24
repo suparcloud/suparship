@@ -53,6 +53,9 @@ func validateBackend(b rbac.MetricsBackend) error {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery || (u.Scheme != "https" && (u.Scheme != "http" || b.Secret != "")) {
 		return errors.New("Enter a query base URL without credentials or parameters. Authentication requires HTTPS")
 	}
+	if b.Provider == "last9" && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "app.last9.io") && strings.HasPrefix(u.Path, "/api/v4/organizations/") {
+		return errors.New("Use the Last9 cluster Read URL from Control Plane → Read Data instead of the organization API URL")
+	}
 	if b.Provider == "last9" && b.Secret == "" {
 		return errors.New("Last9 requires a read credential")
 	}
