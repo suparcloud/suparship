@@ -1019,6 +1019,12 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  function openDeleteConfirmation() {
+    setDeleteConfirmInput("");
+    setDeleteError(null);
+    setShowDeleteConfirm(true);
+  }
+
   // Rename app
   const [showRename, setShowRename] = useState(false);
   const [renameInput, setRenameInput] = useState("");
@@ -1567,8 +1573,12 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
             );
           })()}
           </>}
-          {/* Rename/Delete live in Settings → General's danger zone — the
-              header keeps only operational actions. */}
+          <button
+            className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+            onClick={openDeleteConfirmation}
+          >
+            {data.legacyService ? "Delete service" : "Delete app"}
+          </button>
         </div>
       </div>
       {syncState === "error" && syncError && (
@@ -2194,8 +2204,9 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
             </div>
             <h3 className="text-lg font-semibold text-gray-900">Delete {appName}</h3>
             <p className="mt-1 text-sm text-gray-500">
-              This action cannot be undone. The app and all its environments will be permanently removed.
-              GitOps manifests will be deleted from the repository.
+              {data.legacyService
+                ? "This permanently removes the service from Suparship. Deployed resources stay in place."
+                : "This permanently removes the app and its environments. Only verified, unchanged GitOps files will be removed. Argo CD may prune managed workloads."}
             </p>
             <p className="mt-3 text-sm text-gray-700">
               Type <span className="font-mono font-semibold text-gray-900">{appName}</span> to confirm.
@@ -2234,7 +2245,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                 disabled={deleting || deleteConfirmInput !== appName}
                 className="flex-1 rounded-lg bg-red-600 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
               >
-                {deleting ? "Deleting…" : "Delete app"}
+                {deleting ? "Deleting…" : data.legacyService ? "Delete service" : "Delete app"}
               </button>
               <button
                 onClick={() => setShowDeleteConfirm(false)}
@@ -2432,11 +2443,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
             setRenameError(null);
             setShowRename(true);
           }}
-          onDelete={() => {
-            setDeleteConfirmInput("");
-            setDeleteError(null);
-            setShowDeleteConfirm(true);
-          }}
+          onDelete={openDeleteConfirmation}
         />
       )}
       {activeTab === "logs" && (
@@ -4424,7 +4431,7 @@ export function SettingsTab({
                     <WorkspaceCopy workspace="Delete this project" classic="Delete this app" />
                   </p>
                   <p className="text-xs text-gray-500">
-                    <WorkspaceCopy workspace="Removes the project and its GitOps manifests." classic="Removes the app and its gitops manifests." /> This cannot be
+                    <WorkspaceCopy workspace="Removes the project and its verified GitOps files." classic="Removes the app and its verified GitOps files." /> This cannot be
                     undone.
                   </p>
                 </div>

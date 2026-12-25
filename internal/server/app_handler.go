@@ -680,6 +680,27 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// Edit-composed: replace the component list (add / remove / retemplate).
 	// Applied FIRST so the per-component config/values blocks below operate on the
 	// new set. The publisher prunes the stale-mode tree if this flips composed↔single.
+	if req.RemoveComponent != "" {
+		// Delete by identity against the current spec, preserving sibling pins,
+		// image bindings and configuration that the UI summary does not expose.
+		if req.Components != nil || len(prevComponents) <= 1 {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "The last service belongs to the project. Delete the project from its settings instead."})
+			return
+		}
+		remaining := make([]domain.ComponentSpec, 0, len(prevComponents)-1)
+		for _, c := range prevComponents {
+			if c.Name != req.RemoveComponent {
+				remaining = append(remaining, c)
+			}
+		}
+		if len(remaining) == len(prevComponents) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "service not found"})
+			return
+		}
+		app.Spec.Components = remaining
+		pruneRemovedComponentEnvState(&app.Spec)
+		app.Spec.SyncPrimaryTemplate()
+	}
 	if req.Components != nil {
 		// Hand the resolver the current components so an edit preserves each
 		// existing pin instead of re-pinning to whatever the registry now holds.
@@ -1191,31 +1212,38 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteApp handles DELETE /api/v1/projects/{project}/apps/{app}.
 //
-// It deletes the app and all its environment instances from the store, then
-// removes the corresponding GitOps manifests from the repository. The GitOps
-// removal is best-effort — a failure there does not roll back the store delete.
+// Clean up verified GitOps files first so failures leave a retryable app.
 func (ah *appHandler) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 	projectName := r.PathValue("project")
 	appName := r.PathValue("app")
 
-	if _, err := ah.appStore.GetApp(r.Context(), projectName, appName); err != nil {
+	app, err := ah.appStore.GetApp(r.Context(), projectName, appName)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{
 			Error: "app \"" + appName + "\" not found in project \"" + projectName + "\"",
 		})
 		return
 	}
 
+	if app.LegacyService && ah.projectStore != nil {
+		deleteService(w, r, ah.projectStore, projectName, appName, ah.auditor)
+		return
+	}
+	if ah.kubeClient != nil {
+		if err := kube.NewK8sAppStore(ah.kubeClient).CheckDelete(r.Context(), projectName, appName); err != nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Resolve project migration or publication before deleting this project."})
+			return
+		}
+	}
+	if ah.gitOpsPublisher != nil && r.URL.Query().Get("detach") != "true" {
+		if err := ah.gitOpsPublisher.UnpublishApp(r.Context(), projectName, appName); err != nil {
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "GitOps cleanup failed. The app record was retained for retry."})
+			return
+		}
+	}
 	if err := ah.appStore.DeleteApp(r.Context(), projectName, appName); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete app"})
 		return
-	}
-
-	if ah.gitOpsPublisher != nil {
-		if err := ah.gitOpsPublisher.UnpublishApp(r.Context(), projectName, appName); err != nil {
-			slog.Error("gitops unpublish failed — app deleted from store but git not updated",
-				"project", projectName, "app", appName, "error", err,
-			)
-		}
 	}
 
 	recordAudit(r.Context(), ah.auditor, "app.delete", projectName, appName, audit.ResultSuccess, nil)
@@ -5441,6 +5469,7 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 	envDTOs := buildEnvSummaryDTOs(app, envs)
 
 	return AppDetailDTO{
+		LegacyService:               app.LegacyService,
 		DeploymentAlertDelayMinutes: app.Spec.DeploymentAlertDelayMinutes,
 		SlackChannel:                app.Spec.SlackChannel,
 		GitHubRepository:            app.Spec.GitHubRepository,

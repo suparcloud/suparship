@@ -942,6 +942,7 @@ type CDConfig struct {
 // Runtime state for each environment is tracked separately in AppEnvironment.
 type App struct {
 	TargetProject string `json:"-" yaml:"-"` // Derived from migration metadata for display only.
+	LegacyService bool   `json:"-" yaml:"-"`
 	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
 	StoreVersion   string            `json:"-" yaml:"-"`
 	AppliedReviews map[string]string `json:"appliedReviews,omitempty" yaml:"-"`

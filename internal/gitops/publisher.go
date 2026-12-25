@@ -36,9 +36,10 @@ const (
 
 // PublisherConfig holds the configuration for the GitOps publisher.
 type PublisherConfig struct {
-	DeliveryCheck  func(context.Context, *DeliveryTransfer) error
-	Handoff        func(context.Context, *Handoff, bool) error
-	RecheckRelease func(context.Context, ReleaseConfigRevision) error
+	DeliveryCheck    func(context.Context, *DeliveryTransfer) error
+	Handoff          func(context.Context, *Handoff, bool) error
+	RecheckRelease   func(context.Context, ReleaseConfigRevision) error
+	ConnectedProject func(context.Context, string) (bool, error)
 	// ReviewGuard reconciles merged proposals and rejects stale publication.
 	ReviewGuard func(context.Context, string, bool) error
 	// RepoURL is the Git repository URL for cloning and pushing (host-accessible URL).
@@ -280,7 +281,7 @@ func (p *Publisher) kargoGitRepoURL() string {
 // PublishEnvInfra is idempotent; it only creates a commit when content changes.
 func (p *Publisher) PublishEnvInfra(ctx context.Context, projectName string, envs []AppSetEnv) error {
 	return p.withClonedRepo(ctx, func(repoDir string) error {
-		if err := p.writeEnvInfra(repoDir, projectName, envs); err != nil {
+		if err := p.writeEnvInfra(ctx, repoDir, projectName, envs); err != nil {
 			return err
 		}
 		return p.commitAndPush(ctx, repoDir, "feat(infra): update appsets and appprojects for "+projectName)
@@ -290,7 +291,7 @@ func (p *Publisher) PublishEnvInfra(ctx context.Context, projectName string, env
 // writeEnvInfra writes the per-env ApplicationSets + per-project AppProject into
 // repoDir (no git). Extracted from PublishEnvInfra so the batch publisher can
 // write many apps' infra into one clone and commit once.
-func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv) error {
+func (p *Publisher) writeEnvInfra(ctx context.Context, repoDir, projectName string, envs []AppSetEnv) error {
 	{
 		// Collect destinations from all envs to build a single AppProject.
 		destinations := make([]AppProjectDestination, 0, len(envs))
@@ -354,18 +355,37 @@ func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv)
 			AllowClusterResources: true,
 			Destinations:          destinations,
 		})
+		appProject.Metadata.Labels = map[string]string{labelProject: projectName, "app.kubernetes.io/managed-by": "suparship"}
 		appProjectBytes, err := yaml.Marshal(appProject)
 		if err != nil {
 			return fmt.Errorf("marshal appproject for project %s: %w", projectName, err)
 		}
 		appProjectPath := filepath.Join(infraDir, projectName+"-appproject.yaml")
-		if err := checkClassicProject(appProjectPath); err != nil {
-			return err
+		connected := projectName == ""
+		if !connected && p.cfg.ConnectedProject != nil {
+			connected, err = p.cfg.ConnectedProject(ctx, projectName)
+			if err != nil {
+				return err
+			}
 		}
-		if err := p.writeFile(appProjectPath, appProjectBytes); err != nil {
-			return err
+		if !connected {
+			if err := checkClassicProject(appProjectPath); err != nil {
+				return err
+			}
+			// Startup also reconciles projects created before ownership tracking.
+			// Never replace an existing external AppProject with our generated spec.
+			existing, err := os.ReadFile(appProjectPath)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			header := generatedByHeader(appProjectPath, p.cfg.Branding)
+			if os.IsNotExist(err) || (header != "" && bytes.HasPrefix(existing, []byte(header))) {
+				if err := p.writeFile(appProjectPath, appProjectBytes); err != nil {
+					return err
+				}
+				slog.Debug("gitops: wrote appproject", "path", appProjectPath)
+			}
 		}
-		slog.Debug("gitops: wrote appproject", "path", appProjectPath)
 
 		// Write previews-appset.yaml (idempotent; only changes if not present).
 		previewAppSet := BuildArgoPreviewAppSet(p.cfg.ArgoCDRepoURL, AppSetOptions{
@@ -1665,7 +1685,7 @@ func (p *Publisher) PublishApps(ctx context.Context, bundles []AppPublishBundle)
 		for _, b := range bundles {
 			// Infra is per-project and idempotent — write it once per project.
 			if !infraDone[b.App.ProjectName] {
-				if err := p.writeEnvInfra(repoDir, b.App.ProjectName, b.AppSetEnvs); err != nil {
+				if err := p.writeEnvInfra(ctx, repoDir, b.App.ProjectName, b.AppSetEnvs); err != nil {
 					return err
 				}
 				infraDone[b.App.ProjectName] = true
@@ -3665,21 +3685,10 @@ func (u *unpublishHelper) rm(path string) error {
 	return nil
 }
 
-// UnpublishApp removes all GitOps manifests for an app and commits + pushes
-// the deletion. Covered layouts:
-//
-//   - envs/{env}/{project}/{app}/            — app Application + values
-//   - _app-resources/{env}/{project}/{app}/  — platform ConfigMap/ExternalSecret
-//   - _infra/kargo/{ns}-{app}-*.yaml         — Kargo Warehouse + Stage CRs
-//   - previews/*/{project}/*/{app}/          — open preview chart trees (all PRs)
-//   - _app-resources/previews/*/{project}/*/{app}/     — preview platform resources
-//   - _composed-apps/_previews/*/{project}/*/{app}/    — composed preview manifests
-//   - {env}/{project}/{app}/                 — legacy pre-envs/ layout
-//
-// No-op if nothing found.
+// UnpublishApp removes only unchanged, inventoried app files.
 func (p *Publisher) UnpublishApp(ctx context.Context, projectName, appName string) error {
 	return p.withClonedRepo(ctx, func(repoDir string) error {
-		removed, err := p.unpublishAppFiles(repoDir, projectName, appName)
+		removed, err := p.unpublishAppFiles(ctx, repoDir, projectName, appName)
 		if err != nil {
 			return err
 		}
@@ -3693,128 +3702,15 @@ func (p *Publisher) UnpublishApp(ctx context.Context, projectName, appName strin
 	})
 }
 
-// unpublishAppFiles removes all of an app's GitOps files from an already-cloned repo
-// (no git), reporting whether anything was removed. Covers the same layouts listed
-// on UnpublishApp, including preview trees across all open preview names. Extracted
-// for white-box testing without git.
-func (p *Publisher) unpublishAppFiles(repoDir, projectName, appName string) (bool, error) {
-	var u unpublishHelper
-	if err := p.removeManagedPlatformApplications(repoDir, projectName, appName, &u); err != nil {
-		return u.removed, err
+func (p *Publisher) unpublishAppFiles(ctx context.Context, repo, project, app string) (bool, error) {
+	plan, err := p.deletionPlan(ctx, repo, project, app)
+	if err != nil || len(plan.Remove) == 0 {
+		return false, err
 	}
-
-	// envs/{env}/{project}/{app} and _app-resources/{env}/{project}/{app}.
-	for _, base := range []string{"envs", "_app-resources", "_validation-resources"} {
-		baseDir := p.outputDir(repoDir, base)
-		entries, err := os.ReadDir(baseDir)
-		if err != nil {
-			continue // tree absent — nothing to remove
-		}
-		for _, e := range entries {
-			if !e.IsDir() || e.Name() == "previews" {
-				continue
-			}
-			if err := u.rm(filepath.Join(baseDir, e.Name(), projectName, appName)); err != nil {
-				return u.removed, err
-			}
-			// Per-cluster fan-out values: envs/{env}/_clusters/{cluster}/{project}/{app}.
-			clustersDir := filepath.Join(baseDir, e.Name(), "_clusters")
-			if cents, cerr := os.ReadDir(clustersDir); cerr == nil {
-				for _, c := range cents {
-					if !c.IsDir() {
-						continue
-					}
-					if err := u.rm(filepath.Join(clustersDir, c.Name(), projectName, appName)); err != nil {
-						return u.removed, err
-					}
-				}
-			}
-		}
+	if err = p.removeOwned(repo, plan.Remove); err != nil {
+		return false, err
 	}
-
-	// Kargo Warehouse + Stage CRs for this app. Match on BOTH the stamped
-	// suparship.io/project and suparship.io/app labels rather than the filename
-	// prefix: the flat _infra/kargo/ dir holds every project's CRs, so two
-	// projects can own an app with the same name, and a sibling app whose name
-	// extends this one (e.g. "web-admin" vs "web") shares the filename prefix —
-	// either would be wrongly pruned by a name match alone. The project's
-	// Project/ProjectConfig CRs carry no app label, so they are never matched here.
-	kargoDir := p.outputDir(repoDir, "_infra", "kargo")
-	if entries, err := os.ReadDir(kargoDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			path := filepath.Join(kargoDir, e.Name())
-			if kargoManifestLabel(path, labelApp) != appName || kargoManifestLabel(path, labelProject) != projectName {
-				continue
-			}
-			if err := u.rm(path); err != nil {
-				return u.removed, err
-			}
-		}
-	}
-
-	// Drop this app's promotion policies from the project's ProjectConfig
-	// (other apps in the project keep theirs).
-	delivery, _, routeErr := p.deliveryProject(repoDir, projectName, appName)
-	if routeErr != nil {
-		return false, routeErr
-	}
-	projectNS := KargoNamespaceForProject(delivery)
-	if existing, perr := p.readKargoPromotionPolicies(kargoDir, projectNS); perr != nil {
-		return u.removed, perr
-	} else if merged := MergeKargoPromotionPolicies(existing, appName, nil); len(merged) != len(existing) {
-		if werr := p.writeKargoProjectConfig(kargoDir, delivery, merged); werr != nil {
-			return u.removed, werr
-		}
-		u.removed = true
-	}
-
-	// Preview trees for this app across ALL open preview names. Critical for
-	// consolidation: when per-component apps (e.g. lk-sh-web, lk-sh-express-caller)
-	// are merged into a composed app (voiceai-lk-sh), unpublishing each old app must
-	// drop its single-source preview chart, platform, and composed-manifest trees —
-	// otherwise they linger under every open PR and keep rendering as phantom preview
-	// Applications. Layout: {root}/{baseEnv}/{project}/{preview}/{app}.
-	for _, root := range [][]string{
-		{"previews"},
-		{"_app-resources", "previews"},
-		{composedAppsDir, composedPreviewsSubdir},
-	} {
-		pattern := filepath.Join(p.outputDir(repoDir, root...), "*", projectName, "*", appName)
-		matches, gerr := filepath.Glob(pattern)
-		if gerr != nil {
-			return u.removed, fmt.Errorf("glob preview trees %s: %w", pattern, gerr)
-		}
-		for _, m := range matches {
-			if err := u.rm(m); err != nil {
-				return u.removed, err
-			}
-		}
-	}
-	if u.removed {
-		// Keep the previews-composed root app's source path alive so its
-		// prune runs — see ensureComposedPreviewsRoot.
-		if err := p.ensureComposedPreviewsRoot(repoDir); err != nil {
-			return u.removed, err
-		}
-	}
-
-	// Legacy pre-envs/ layout: top-level {env}/{project}/{app}.
-	outputDir := p.outputDir(repoDir)
-	if entries, err := os.ReadDir(outputDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() || isReservedTopLevelDir(e.Name()) {
-				continue
-			}
-			if err := u.rm(filepath.Join(outputDir, e.Name(), projectName, appName)); err != nil {
-				return u.removed, err
-			}
-		}
-	}
-
-	return u.removed, nil
+	return true, nil
 }
 
 // RemoveAppEnv removes a SINGLE environment's GitOps manifests for an app —
@@ -3904,120 +3800,10 @@ func kargoManifestLabel(path, key string) string {
 // platform-owned tree rather than a legacy env directory.
 func isReservedTopLevelDir(name string) bool {
 	switch name {
-	case "previews", "envs", "charts", "_infra", "_app-resources", "_validation-resources", "_secret-stores", "_platform":
+	case ".git", ".suparship", "previews", "envs", "envs-external", composedAppsDir, "charts", "_infra", "_app-resources", "_validation-resources", "_secret-stores", "_platform":
 		return true
 	}
 	return false
-}
-
-// UnpublishProjectApps is PHASE 1 of project deletion: it removes every app
-// directory in every layout, the project's preview trees, and its Kargo CRs —
-// everything EXCEPT the ArgoCD AppProject — and commits + pushes the deletion.
-//
-// The AppProject must outlive the generated Applications: when an Application
-// is pruned, its cleanup finalizer resolves the AppProject to cascade-delete
-// the deployed resources. Removing both in one commit races ArgoCD and leaves
-// Applications stuck in Terminating ("appproject not found"). Call
-// UnpublishProjectInfra (phase 2) once the project's Applications are gone.
-//
-// Per-env ApplicationSets are shared across projects and stay. No-op if
-// nothing found.
-func (p *Publisher) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	return p.withClonedRepo(ctx, func(repoDir string) error {
-		var u unpublishHelper
-		if err := p.removeManagedPlatformApplications(repoDir, projectName, "", &u); err != nil {
-			return err
-		}
-
-		// envs/{env}/{project} and _app-resources/{env}/{project} — for
-		// _app-resources the "previews" entry also nests by project, so it is
-		// intentionally NOT skipped here.
-		for _, base := range []string{"envs", "_app-resources", "_validation-resources"} {
-			baseDir := p.outputDir(repoDir, base)
-			entries, err := os.ReadDir(baseDir)
-			if err != nil {
-				continue
-			}
-			for _, e := range entries {
-				if !e.IsDir() {
-					continue
-				}
-				if err := u.rm(filepath.Join(baseDir, e.Name(), projectName)); err != nil {
-					return err
-				}
-			}
-		}
-
-		// Preview chart trees.
-		if err := u.rm(p.outputDir(repoDir, "previews", projectName)); err != nil {
-			return err
-		}
-
-		// The project's Kargo CRs — Project, ProjectConfig, and every app's
-		// Warehouse/Stage — all live in the kargo-{project} namespace and carry the
-		// stamped suparship.io/project label, so a single label match prunes the
-		// whole project's Kargo tenancy (including the Project + ProjectConfig).
-		// Matching the label rather than the filename prefix avoids collisions with
-		// a hyphen-extended sibling project (e.g. "web" vs "web-admin").
-		kargoDir := p.outputDir(repoDir, "_infra", "kargo")
-		if entries, err := os.ReadDir(kargoDir); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					continue
-				}
-				path := filepath.Join(kargoDir, e.Name())
-				if kargoManifestLabel(path, labelProject) != projectName {
-					continue
-				}
-				if err := u.rm(path); err != nil {
-					return err
-				}
-			}
-		}
-
-		// Legacy pre-envs/ layout: top-level {env}/{project}.
-		outputDir := p.outputDir(repoDir)
-		if entries, err := os.ReadDir(outputDir); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() || isReservedTopLevelDir(e.Name()) {
-					continue
-				}
-				if err := u.rm(filepath.Join(outputDir, e.Name(), projectName)); err != nil {
-					return err
-				}
-			}
-		}
-
-		if !u.removed {
-			slog.Debug("gitops: no project app files found — nothing to delete", "project", projectName)
-			return nil
-		}
-
-		commitMsg := fmt.Sprintf("feat(projects): delete project %s apps (phase 1/2)\n\nDeleted by suparship.", projectName)
-		return p.commitAndPush(ctx, repoDir, commitMsg)
-	})
-}
-
-// UnpublishProjectInfra is PHASE 2 of project deletion: it removes the
-// project's ArgoCD AppProject. Only call this after the project's generated
-// Applications have been pruned (see UnpublishProjectApps). No-op if absent.
-func (p *Publisher) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	return p.withClonedRepo(ctx, func(repoDir string) error {
-		var u unpublishHelper
-		file := p.outputDir(repoDir, "_infra", projectName+"-appproject.yaml")
-		if err := checkClassicProject(file); err != nil {
-			return err
-		}
-		if err := u.rm(file); err != nil {
-			return err
-		}
-		if !u.removed {
-			slog.Debug("gitops: no project infra files found — nothing to delete", "project", projectName)
-			return nil
-		}
-		commitMsg := fmt.Sprintf("feat(projects): delete project %s infra (phase 2/2)\n\nDeleted by suparship.", projectName)
-		return p.commitAndPush(ctx, repoDir, commitMsg)
-	})
 }
 
 // ── internal helpers ──────────────────────────────────────────────────────────
@@ -4550,6 +4336,9 @@ func (p *Publisher) commitAndPush(ctx context.Context, repoDir, msg string) erro
 	}
 	addStart := time.Now()
 	if err := p.git(ctx, repoDir, "add", "."); err != nil {
+		return err
+	}
+	if err := p.updateInventory(ctx, repoDir); err != nil {
 		return err
 	}
 	addDur := time.Since(addStart)

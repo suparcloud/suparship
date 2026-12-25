@@ -216,6 +216,7 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
+	LegacyService               bool              `json:"legacyService,omitempty"`
 	DeploymentAlertDelayMinutes int               `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                string            `json:"slackChannel,omitempty"`
 	GitHubRepository            string            `json:"githubRepository,omitempty"`
@@ -525,6 +526,7 @@ type createAppResponse struct {
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
 type updateAppRequest struct {
+	RemoveComponent             string            `json:"removeComponent,omitempty"`
 	DeploymentAlertDelayMinutes *int              `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                *string           `json:"slackChannel,omitempty"`
 	GitHubRepository            *string           `json:"githubRepository,omitempty"`

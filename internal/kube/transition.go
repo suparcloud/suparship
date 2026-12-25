@@ -294,6 +294,11 @@ func (s *K8sAppStore) Transition(ctx context.Context, scope, name, action, revis
 	return report, nil
 }
 
+// CheckDelete runs the destructive ownership gate before GitOps changes.
+func (s *K8sAppStore) CheckDelete(ctx context.Context, scope, name string) error {
+	return s.guardParent(ctx, scope, name, true)
+}
+
 // CheckWriter runs before handler side effects. Store writes recheck ownership
 // against the resourceVersion they replace.
 func (s *K8sAppStore) CheckWriter(ctx context.Context, scope, name string) error {

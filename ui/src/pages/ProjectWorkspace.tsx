@@ -361,6 +361,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   const path = legacyAppPath(p);
   const catalog = useNativeProjects();
   const navigate = useNavigate();
+  const [detach, setDetach] = useState(false);
   const [danger, confirm] = useState<"rename" | "delete">();
   const [input, type] = useState("");
   const [pending, lock] = useState(false);
@@ -660,6 +661,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                 }}
                 onDelete={() => {
                   type("");
+                  setDetach(false);
                   confirm("delete");
                 }}
               />
@@ -695,6 +697,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                 className="pw-btn text-red-700"
                 onClick={() => {
                   type("");
+                  setDetach(false);
                   confirm("delete");
                 }}
               >
@@ -721,7 +724,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                     () =>
                       danger === "rename"
                         ? renameApp(app.project, app.name, input)
-                        : deleteApp(app.project, app.name),
+                        : deleteApp(app.project, app.name, detach),
                     true,
                   );
                 }}
@@ -733,8 +736,14 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                 <p>
                   {danger === "rename"
                     ? "All services will redeploy under the new name. Re-enter project secrets and update hardcoded references."
-                    : "This permanently removes every service, environment and GitOps manifest for this project."}
+                    : "This removes all service records in this project. Only unchanged, verified GitOps files are eligible for cleanup. Argo CD may prune their workloads."}
                 </p>
+                {danger === "delete" && (
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={detach} disabled={pending} onChange={e => setDetach(e.target.checked)} />
+                    Remove from Suparship only and keep all GitOps files
+                  </label>
+                )}
                 <label>
                   {danger === "rename"
                     ? "New name"

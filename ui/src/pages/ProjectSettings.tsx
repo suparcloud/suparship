@@ -13,7 +13,7 @@ import {
   updateProjectNaming,
 } from "../lib/projects";
 import type { ProjectEnvironment, ProjectNaming } from "../lib/projects";
-import { deleteProject } from "../lib/settings";
+import { deleteProject, projectDeletionPlan, type ProjectDeletionPlan } from "../lib/settings";
 import {
   getProjectEnvConfig,
   updateProjectEnvConfig,
@@ -758,11 +758,24 @@ export function ProjectSettings() {
   const [editEnv, setEditEnv] = useState<ProjectEnvironment | null>(null);
   const [isFirstOverride, setIsFirstOverride] = useState(false);
 
+  const [plan, setPlan] = useState<ProjectDeletionPlan | null>(null);
+  const [detach, setDetach] = useState(false);
   // Delete project
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showDeleteConfirm) return;
+    let cancelled = false;
+    projectDeletionPlan(project).then(result => {
+      if (!cancelled) setPlan(result);
+    }).catch(err => {
+      if (!cancelled) setDeleteError(err instanceof Error ? err.message : "Could not inspect repository");
+    });
+    return () => { cancelled = true; };
+  }, [project, showDeleteConfirm]);
 
   const reload = useCallback(async () => {
     try {
@@ -1104,13 +1117,14 @@ export function ProjectSettings() {
         <div className="rounded-xl border border-red-200 bg-red-50/40 p-6">
           <h2 className="text-base font-semibold text-red-700">Danger zone</h2>
           <p className="mt-1 text-sm text-gray-500">
-            Permanently delete this project and all its apps, environments, and
-            configuration. This action cannot be undone.
+            Remove the project and its app records. Review managed GitOps files before deletion or leave all deployed resources in place.
           </p>
           <button
             onClick={() => {
               setDeleteConfirmInput("");
               setDeleteError(null);
+              setPlan(null);
+              setDetach(false);
               setShowDeleteConfirm(true);
             }}
             className="mt-4 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
@@ -1123,7 +1137,7 @@ export function ProjectSettings() {
       {/* Delete project confirmation modal */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="mx-4 w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div className="mx-4 max-h-[95vh] w-full max-w-md overflow-auto rounded-2xl bg-white p-6 shadow-xl">
             <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-red-100 text-red-600">
               <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
@@ -1131,8 +1145,21 @@ export function ProjectSettings() {
             </div>
             <h3 className="text-lg font-semibold text-gray-900">Delete {project}</h3>
             <p className="mt-1 text-sm text-gray-500">
-              This action cannot be undone. The project, all its apps, environments, and configuration will be permanently removed.
+              This permanently removes the project and its app records from Suparship. Namespaces are preserved.
             </p>
+            <label className="my-3 flex items-center gap-2 text-sm">
+              <input type="checkbox" disabled={deleting} checked={detach} onChange={e => setDetach(e.target.checked)} />
+              Remove from Suparship only and keep all GitOps files
+            </label>
+            {!detach && !plan && !deleteError && <p role="status">Checking GitOps files…</p>}
+            {!detach && plan && <div className="max-h-52 overflow-auto rounded-lg bg-gray-50 p-3 text-xs">
+              <p className="font-medium">Remove {plan.remove?.length ?? 0} managed files</p>
+              {!!plan.remove?.length && <p className="text-red-700">Argo CD may prune the associated workloads.</p>}
+              {plan.remove?.map(path => <div key={path} className="break-all font-mono">{path}</div>)}
+              <p className="mt-2 font-medium">Keep {plan.keep?.length ?? 0} external or shared files</p>
+              {plan.keep?.map(path => <div key={path} className="break-all font-mono">{path}</div>)}
+              <p className="mt-2">{plan.appProject ? `Remove ${plan.appProject} only after Argo CD confirms it is managed and unused.` : "Keep the Argo CD project."}</p>
+            </div>}
             <p className="mt-3 text-sm text-gray-700">
               Type <span className="font-mono font-semibold text-gray-900">{project}</span> to confirm.
             </p>
@@ -1156,7 +1183,7 @@ export function ProjectSettings() {
                   setDeleting(true);
                   setDeleteError(null);
                   try {
-                    await deleteProject(project);
+                    await deleteProject(project, plan?.revision, detach);
                     toast.success("Project deleted", { description: `${project} has been removed.` });
                     navigate("/");
                   } catch (err) {
@@ -1167,7 +1194,7 @@ export function ProjectSettings() {
                     setDeleting(false);
                   }
                 }}
-                disabled={deleting || deleteConfirmInput !== project}
+                disabled={deleting || (!detach && !plan) || deleteConfirmInput !== project}
                 className="flex-1 rounded-lg bg-red-600 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
               >
                 {deleting ? "Deleting…" : "Delete project"}

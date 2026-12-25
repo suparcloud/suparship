@@ -18,7 +18,7 @@ import {
   EnvVarsTab,
 } from "./AppDetail";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Boxes,
   Database,
@@ -28,9 +28,10 @@ import {
   Terminal,
 } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge";
-import { fetchAppLogs, getApp, getAppDeploymentHistory } from "../lib/apps";
+import { fetchAppLogs, getApp, getAppDeploymentHistory, updateApp } from "../lib/apps";
 import { listOrgEnvironments, type OrgEnvironment } from "../lib/settings";
 import {
+  useNativeProjects,
   legacyAppPath,
   nativeProjectPath,
   type NativeProject,
@@ -92,6 +93,24 @@ export function ServiceWorkspace({
   const [revision, refresh] = useState(0);
   const legacy = legacyAppPath(project);
   const source = service.sourceComponent;
+  const navigate = useNavigate();
+  const catalog = useNativeProjects();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  async function removeService() {
+    if (!app || !source || deleting) return;
+    if (window.prompt(`Type ${service.name} to remove this service from ${project.name} in all environments. Argo CD may prune its workloads.`) !== service.name) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await updateApp(app.project, app.name, { removeComponent: source });
+      navigate(nativeProjectPath(project), { replace: true });
+      catalog.refresh();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Could not delete service");
+      setDeleting(false);
+    }
+  }
   useEffect(() => {
     let live = true;
     if (!project.sourceProject || !project.sourceApp) return;
@@ -224,6 +243,17 @@ export function ServiceWorkspace({
               <RefreshCw size={17} />
             </button>
           )}
+          {mapped && legacy && (
+            source && app.components.length > 1 ? (
+              <button className={button + " text-red-700"} disabled={deleting} onClick={removeService}>
+                {deleting ? "Deleting…" : "Delete service"}
+              </button>
+            ) : (
+              <Link className={button + " text-red-700"} to={projectTab("settings")} title="The last service is removed with its project">
+                Delete project and last service
+              </Link>
+            )
+          )}
           {mapped && legacy && env && (
             <>
               <button className={button} onClick={() => choose("Deployments")}>
@@ -239,6 +269,7 @@ export function ServiceWorkspace({
           )}
         </div>
       </header>
+      {deleteError && <p role="alert" className="text-red-700">{deleteError}</p>}
       <nav
         aria-label="Service sections"
         className="flex flex-wrap gap-x-6 border-b border-slate-200"

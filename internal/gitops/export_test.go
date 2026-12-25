@@ -2,6 +2,7 @@ package gitops
 
 import (
 	"context"
+	"testing"
 
 	"github.com/suparcloud/suparship/internal/domain"
 )
@@ -59,7 +60,7 @@ func (p *Publisher) PublishEnvFilesForTest(ctx context.Context, repoDir string, 
 // UnpublishAppFilesForTest exposes UnpublishApp's file-removal (including preview
 // trees across all open preview names) to white-box tests, without git.
 func (p *Publisher) UnpublishAppFilesForTest(repoDir, projectName, appName string) (bool, error) {
-	return p.unpublishAppFiles(repoDir, projectName, appName)
+	return p.unpublishAppFiles(context.Background(), repoDir, projectName, appName)
 }
 
 // CollectComponentImagesForTest exposes collectComponentImages — the composed
@@ -107,3 +108,21 @@ func EnabledDeployEnvsForTest(app *domain.App, envs []AppPublishEnv) []AppPublis
 // path helpers to white-box tests.
 func ChartVersionDirForTest(version string) string     { return chartVersionDir(version) }
 func ChartPathForTest(template, version string) string { return chartPathFor(template, version) }
+
+func (p *Publisher) InventoryForTest(t *testing.T, repo string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}} {
+		if err := p.git(ctx, repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.updateInventory(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.git(ctx, repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "publish"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *Publisher) WriteForTest(path string, data []byte) error { return p.writeFile(path, data) }

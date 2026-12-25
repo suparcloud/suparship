@@ -30,6 +30,7 @@ func (s *migProjectStore) List(context.Context) ([]*project.Project, error) {
 	return s.projects, nil
 }
 func (s *migProjectStore) Get(context.Context, string) (*project.Project, error) { return nil, nil }
+func (s *migProjectStore) Create(context.Context, *project.Project) error        { panic("unexpected create") }
 func (s *migProjectStore) Save(context.Context, *project.Project) error          { return nil }
 func (s *migProjectStore) Delete(context.Context, string) error                  { return nil }
 

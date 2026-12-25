@@ -48,10 +48,8 @@ type rbacHandler struct {
 	// storeReconciler republishes ESO ClusterSecretStores when an environment
 	// is created/changed. Optional; nil disables the hook.
 	storeReconciler SecretStoreReconciler
-	// projectAppCounter sequences the two phases of project deletion: the
-	// AppProject is removed only after the project's generated Applications
-	// are pruned. Optional; nil falls back to a fixed grace delay.
-	projectAppCounter ProjectAppCounter
+	gitProjects     ProjectNameChecker
+	argoProjects    ProjectNameChecker
 	// stuckApps detects + unsticks ArgoCD Applications wedged in Terminating.
 	// Optional; nil disables the platform stuck-apps endpoints.
 	stuckApps StuckAppManager
@@ -182,6 +180,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 
 	// Project lifecycle — org_admin only.
 	mux.HandleFunc("POST /api/v1/projects", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleCreateProject)))
+	mux.HandleFunc("GET /api/v1/projects/{project}/deletion-plan", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleProjectDeletionPlan)))
 	mux.HandleFunc("DELETE /api/v1/projects/{project}", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleDeleteProject)))
 
 	// Platform ops: detect + unstick ArgoCD Applications wedged in Terminating.
@@ -246,6 +245,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	//   POST   .../services/{svc}/promote                   → POST   .../apps/{app}/promote
 	//   GET    .../services/{svc}/logs                      → GET    .../apps/{app}/logs
 	if rh.serviceHandler != nil {
+		mux.HandleFunc("DELETE /api/v1/projects/{project}/services/{service}", manageProject(legacyServiceRoute(rh.handleDeleteService)))
 		mux.HandleFunc("POST /api/v1/projects/{project}/services", devProject(legacyServiceRoute(rh.serviceHandler.handleCreateService)))
 	}
 	if rh.inventoryHandler != nil {

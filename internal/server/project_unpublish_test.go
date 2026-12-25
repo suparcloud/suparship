@@ -2,135 +2,82 @@ package server
 
 import (
 	"context"
-	"sync"
+	"net/http/httptest"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
 )
 
-// twoPhasePublisher records the order of unpublish calls.
-type twoPhasePublisher struct {
-	mu    sync.Mutex
-	calls []string
+// Embedding a nil publisher makes any unintended write fail the test.
+type existingProjectPublisher struct{ GitOpsPublisher }
+
+func (*existingProjectPublisher) ProjectExists(context.Context, string) (bool, error) {
+	return true, nil
 }
 
-func (p *twoPhasePublisher) record(call string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.calls = append(p.calls, call)
-}
-
-func (p *twoPhasePublisher) recorded() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]string(nil), p.calls...)
-}
-
-func (p *twoPhasePublisher) PublishApp(_ context.Context, _ *domain.App, _ []*domain.AppEnvironment) error {
-	return nil
-}
-func (p *twoPhasePublisher) PublishAppEnv(_ context.Context, _ *domain.App, _ *domain.AppEnvironment) error {
-	return nil
-}
-func (p *twoPhasePublisher) PublishAppPreview(_ context.Context, _ *domain.App, _ *domain.EnvironmentInstance, _, _ string) error {
-	return nil
-}
-func (p *twoPhasePublisher) UnpublishApp(_ context.Context, _, _ string) error    { return nil }
-func (p *twoPhasePublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error { return nil }
-func (p *twoPhasePublisher) UnpublishProjectApps(_ context.Context, _ string) error {
-	p.record("apps")
-	return nil
-}
-func (p *twoPhasePublisher) UnpublishProjectInfra(_ context.Context, _ string) error {
-	p.record("infra")
-	return nil
-}
-
-// countdownCounter returns decreasing app counts until it reaches zero.
-type countdownCounter struct {
-	mu     sync.Mutex
-	counts []int
-}
-
-func (c *countdownCounter) CountProjectApplications(_ context.Context, _ string) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.counts) == 0 {
-		return 0, nil
+func TestProjectDetachAndNameConflict(t *testing.T) {
+	store := newMemProjectStore()
+	pub := &existingProjectPublisher{}
+	apps := newMemAppStore()
+	apps.addApp(&domain.App{Name: "api", ProjectName: "myapi"})
+	rh := rbacHandler{gitProjects: pub, projectStore: store, orgStore: &staticOrgProvider{org: testRBACOrg()}, appHandler: &appHandler{gitOpsPublisher: pub, appStore: apps}}
+	_ = store.Save(context.Background(), svcTestProject())
+	req := httptest.NewRequest("DELETE", "/", nil)
+	req.SetPathValue("project", "myapi")
+	w := httptest.NewRecorder()
+	rh.handleDeleteProject(w, req)
+	if w.Code != 204 {
+		t.Fatalf("delete: %d", w.Code)
 	}
-	n := c.counts[0]
-	c.counts = c.counts[1:]
-	return n, nil
-}
-
-func withFastUnpublishTimings(t *testing.T, timeout time.Duration) {
-	t.Helper()
-	origPoll, origTimeout, origGrace := unpublishPollInterval, unpublishPruneTimeout, unpublishGraceDelay
-	unpublishPollInterval = time.Millisecond
-	unpublishPruneTimeout = timeout
-	unpublishGraceDelay = 5 * time.Millisecond
-	t.Cleanup(func() {
-		unpublishPollInterval, unpublishPruneTimeout, unpublishGraceDelay = origPoll, origTimeout, origGrace
-	})
-}
-
-// TestUnpublishProjectTwoPhase_WaitsForPrune verifies the AppProject is only
-// removed after the project's Applications are gone, and that apps go first.
-func TestUnpublishProjectTwoPhase_WaitsForPrune(t *testing.T) {
-	withFastUnpublishTimings(t, time.Second)
-	pub := &twoPhasePublisher{}
-	counter := &countdownCounter{counts: []int{2, 1}} // then 0 forever
-
-	pruned := false
-	unpublishProjectTwoPhase(context.Background(), pub, counter, "demo", func() { pruned = true })
-
-	if got := pub.recorded(); len(got) != 2 || got[0] != "apps" || got[1] != "infra" {
-		t.Fatalf("expected [apps infra], got %v", got)
+	if _, err := apps.GetApp(context.Background(), "myapi", "api"); err == nil {
+		t.Fatal("app remains")
 	}
-	if !pruned {
-		t.Error("expected afterPrune to run after phase 2 completed")
+	if _, err := store.Get(context.Background(), "myapi"); err == nil {
+		t.Fatal("project remains")
+	}
+	w = httptest.NewRecorder()
+	rh.handleCreateProject(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"myapi"}`)))
+	if w.Code != 409 {
+		t.Fatalf("create: %d", w.Code)
 	}
 }
 
-// TestUnpublishProjectTwoPhase_TimeoutKeepsAppProject verifies the AppProject
-// is kept when Applications never finish pruning — a dangling AppProject is
-// benign, stuck Applications are not.
-func TestUnpublishProjectTwoPhase_TimeoutKeepsAppProject(t *testing.T) {
-	withFastUnpublishTimings(t, 10*time.Millisecond)
-	pub := &twoPhasePublisher{}
-	counter := &countdownCounter{counts: func() []int {
-		c := make([]int, 1000)
-		for i := range c {
-			c[i] = 1 // never reaches zero within the timeout
+func TestExplicitProjectConnection(t *testing.T) {
+	store := newMemProjectStore()
+	rh := rbacHandler{projectStore: store, argoProjects: &existingProjectPublisher{}}
+	for _, want := range []int{201, 409} {
+		w := httptest.NewRecorder()
+		rh.handleCreateProject(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"myapi","connect":true}`)))
+		if w.Code != want {
+			t.Fatalf("create: %d %s", w.Code, w.Body)
 		}
-		return c
-	}()}
-
-	pruned := false
-	unpublishProjectTwoPhase(context.Background(), pub, counter, "demo", func() { pruned = true })
-
-	if got := pub.recorded(); len(got) != 1 || got[0] != "apps" {
-		t.Fatalf("expected only [apps] on timeout, got %v", got)
 	}
-	if pruned {
-		t.Error("afterPrune must NOT run when phase 2 didn't complete (workloads still present)")
+	saved, err := store.Get(t.Context(), "myapi")
+	if err != nil || !saved.Metadata.Connected {
+		t.Fatalf("connection not persisted: %v", err)
 	}
 }
 
-// TestUnpublishProjectTwoPhase_NoCounterFallsBackToGraceDelay verifies both
-// phases run when no ArgoCD reader is wired.
-func TestUnpublishProjectTwoPhase_NoCounterFallsBackToGraceDelay(t *testing.T) {
-	withFastUnpublishTimings(t, time.Second)
-	pub := &twoPhasePublisher{}
+type unavailablePublisher struct{ GitOpsPublisher }
 
-	pruned := false
-	unpublishProjectTwoPhase(context.Background(), pub, nil, "demo", func() { pruned = true })
+func (*unavailablePublisher) UnpublishApp(context.Context, string, string) error {
+	return context.DeadlineExceeded
+}
 
-	if got := pub.recorded(); len(got) != 2 || got[0] != "apps" || got[1] != "infra" {
-		t.Fatalf("expected [apps infra], got %v", got)
+func TestAppCleanupFailurePreservesRecord(t *testing.T) {
+	apps := newMemAppStore()
+	apps.addApp(&domain.App{Name: "api", ProjectName: "myapi"})
+	ah := appHandler{appStore: apps, gitOpsPublisher: &unavailablePublisher{}}
+	req := httptest.NewRequest("DELETE", "/", nil)
+	req.SetPathValue("project", "myapi")
+	req.SetPathValue("app", "api")
+	w := httptest.NewRecorder()
+	ah.handleDeleteApp(w, req)
+	if w.Code != 502 {
+		t.Fatalf("unexpected status %d", w.Code)
 	}
-	if !pruned {
-		t.Error("expected afterPrune to run after phase 2 completed")
+	if _, err := apps.GetApp(t.Context(), "myapi", "api"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -240,6 +240,7 @@ export function deleteOrgRoutingProfile(name: ExposeMode): Promise<void> {
 
 export interface CreateProjectRequest {
   provisionDelivery?: boolean;
+  connect?: boolean;
   name: string;
   displayName?: string;
   description?: string;
@@ -249,8 +250,20 @@ export function createProject(req: CreateProjectRequest): Promise<import("../typ
   return api.post<import("../types").Project>("/projects", req);
 }
 
-export function deleteProject(name: string): Promise<void> {
-  return api.del(`/projects/${encodeURIComponent(name)}`);
+export interface ProjectDeletionPlan {
+  remove: string[] | null;
+  keep: string[] | null;
+  appProject?: string;
+  revision: string;
+}
+
+export function projectDeletionPlan(name: string): Promise<ProjectDeletionPlan> {
+  return api.get(`/projects/${encodeURIComponent(name)}/deletion-plan`);
+}
+
+export function deleteProject(name: string, revision = "", detach = false): Promise<void> {
+  const query = new URLSearchParams({ revision, detach: String(detach) });
+  return api.del(`/projects/${encodeURIComponent(name)}?${query}`);
 }
 
 export function fetchProjectDetail(project: string): Promise<ProjectDetail> {

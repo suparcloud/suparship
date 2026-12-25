@@ -402,3 +402,28 @@ func (r *ArgoCDStatusReader) EnvironmentApplications(ctx context.Context, projec
 	}
 	return list.Items, nil
 }
+
+// ProjectExists includes AppProjects without any Applications.
+func (r *ArgoCDStatusReader) ProjectExists(ctx context.Context, name string) (bool, error) {
+	_, err := r.dynamic.Resource(appProjectGVR).Namespace(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// CanRemoveProject requires both live ownership and no remaining consumers.
+func (r *ArgoCDStatusReader) CanRemoveProject(ctx context.Context, name string) (bool, error) {
+	obj, err := r.dynamic.Resource(appProjectGVR).Namespace(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if err == nil {
+		labels := obj.GetLabels()
+		if labels["app.kubernetes.io/managed-by"] != "suparship" || labels["suparship.io/project"] != name {
+			return false, nil
+		}
+	}
+	count, err := r.CountProjectApplications(ctx, name)
+	return count == 0, err
+}

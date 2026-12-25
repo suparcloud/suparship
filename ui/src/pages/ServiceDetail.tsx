@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { LogsDrawer } from "../components/LogsDrawer";
 import { createPreview } from "../lib/previews";
-import { fetchServiceDetail, promoteService } from "../lib/services";
+import { deleteService, fetchServiceDetail, promoteService } from "../lib/services";
 import type {
   ServiceDetailInfo,
   ServiceEnv,
@@ -202,6 +202,8 @@ export function LegacyServiceDetail() {
     null,
   );
 
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [showLogs, setShowLogs] = useState(false);
 
   useEffect(() => {
@@ -292,6 +294,25 @@ export function LegacyServiceDetail() {
 
         {/* Actions */}
         <div className="flex flex-shrink-0 flex-wrap gap-2">
+          <button
+            disabled={deleting}
+            className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+            onClick={async () => {
+              if (!project || !service || window.prompt(`Type ${service} to delete this service from ${project}. Deployed resources will remain.`) !== service) return;
+              setDeleting(true);
+              setDeleteError(null);
+              try {
+                await deleteService(project, service);
+                navigate(`/projects/${encodeURIComponent(project)}`, { replace: true });
+              } catch (err) {
+                setDeleteError(err instanceof Error ? err.message : "Could not delete service");
+                setDeleting(false);
+              }
+            }}
+          >
+            {deleting ? "Deleting…" : "Delete service"}
+          </button>
+          {deleteError && <p role="alert" className="text-sm text-red-700">{deleteError}</p>}
           {primaryUrl && (
             <a
               href={primaryUrl}

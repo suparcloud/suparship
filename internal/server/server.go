@@ -81,22 +81,11 @@ type GitOpsPublisher interface {
 	// ArgoCD prunes that env's workload, leaving other envs and apps intact.
 	// The explicit "remove from cluster" action for a direct-delivery env.
 	RemoveAppEnv(ctx context.Context, projectName, appName, envName string) error
-	// UnpublishProjectApps removes the project's app directories, preview
-	// trees, and Kargo CRs (phase 1 of project deletion). The AppProject is
-	// intentionally kept — ArgoCD needs it to cascade-delete the generated
-	// Applications it prunes. No-op if no files exist.
-	UnpublishProjectApps(ctx context.Context, projectName string) error
-	// UnpublishProjectInfra removes the project's ArgoCD AppProject (phase 2
-	// of project deletion). Call only after the project's Applications have
-	// been pruned. No-op if absent.
-	UnpublishProjectInfra(ctx context.Context, projectName string) error
+	ProjectNameChecker
 }
 
-// ProjectAppCounter counts the live ArgoCD Applications that reference a
-// project via spec.project. Used to sequence the two phases of project
-// deletion: the AppProject is only removed once this reaches zero.
-type ProjectAppCounter interface {
-	CountProjectApplications(ctx context.Context, projectName string) (int, error)
+type ProjectNameChecker interface {
+	ProjectExists(context.Context, string) (bool, error)
 }
 
 // ArgoAppGate reports whether a generated ArgoCD Application exists for an
@@ -340,30 +329,6 @@ func (h *PublisherHolder) RemoveAppEnv(ctx context.Context, projectName, appName
 		return nil
 	}
 	return p.RemoveAppEnv(ctx, projectName, appName, envName)
-}
-
-// UnpublishProjectApps implements GitOpsPublisher. It delegates to the
-// currently held publisher; if none is set it returns nil (no-op).
-func (h *PublisherHolder) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	h.mu.RLock()
-	p := h.p
-	h.mu.RUnlock()
-	if p == nil {
-		return nil
-	}
-	return p.UnpublishProjectApps(ctx, projectName)
-}
-
-// UnpublishProjectInfra implements GitOpsPublisher. It delegates to the
-// currently held publisher; if none is set it returns nil (no-op).
-func (h *PublisherHolder) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	h.mu.RLock()
-	p := h.p
-	h.mu.RUnlock()
-	if p == nil {
-		return nil
-	}
-	return p.UnpublishProjectInfra(ctx, projectName)
 }
 
 // Swap replaces the inner publisher atomically. Subsequent PublishApp calls
@@ -658,7 +623,7 @@ type Config struct {
 	KargoStatusReader       KargoStatusReader               // optional: enables GET promotion-status endpoint
 	KargoPipelineReader     KargoPipelineReader             // optional: enables GET pipeline-stages endpoint
 	DeploymentHistoryReader DeploymentHistoryReader         // optional: enables GET .../environments/{env}/history endpoint
-	ProjectAppCounter       ProjectAppCounter               // optional: sequences two-phase project deletion against live ArgoCD apps
+	ArgoProjects            ProjectNameChecker              // optional live AppProject lookup
 	AppDiagnosticsReader    AppDiagnosticsReader            // optional: surfaces ArgoCD/ESO failure signals in app env status
 	StuckAppManager         StuckAppManager                 // optional: enables platform stuck-app detection + unstick endpoints
 	PlatformCredentials     secrets.PlatformCredentialStore // optional override; defaults to the selected VaultStore
@@ -888,7 +853,8 @@ func New(cfg Config) *Server {
 		if r, ok := cfg.GitOpsPublisher.(SecretStoreReconciler); ok {
 			rh.storeReconciler = r
 		}
-		rh.projectAppCounter = cfg.ProjectAppCounter
+		rh.argoProjects = cfg.ArgoProjects
+		rh.gitProjects = cfg.GitOpsPublisher
 		rh.stuckApps = cfg.StuckAppManager
 		rh.kubeClient = cfg.KubeClient
 		rh.platformCredentials = cfg.PlatformCredentials
@@ -1416,4 +1382,32 @@ func (h *PublisherHolder) RenderReviewValues(ctx context.Context, app *domain.Ap
 		return nil, fmt.Errorf("publisher does not support values review rendering")
 	}
 	return renderer.RenderReviewValues(ctx, app, env, path, current)
+}
+
+func (h *PublisherHolder) ProjectExists(ctx context.Context, name string) (bool, error) {
+	h.mu.RLock()
+	p := h.p
+	h.mu.RUnlock()
+	if p != nil {
+		return p.ProjectExists(ctx, name)
+	}
+	return false, nil
+}
+
+type projectCleaner interface {
+	ProjectCleanup(context.Context, string, string, string) (gitops.DeletionPlan, error)
+}
+
+func (h *PublisherHolder) ProjectCleanup(ctx context.Context, name, action, revision string) (gitops.DeletionPlan, error) {
+	h.mu.RLock()
+	p := h.p
+	h.mu.RUnlock()
+	if p == nil {
+		return gitops.DeletionPlan{}, nil
+	}
+	cleaner, ok := p.(projectCleaner)
+	if !ok {
+		return gitops.DeletionPlan{}, fmt.Errorf("publisher does not support safe cleanup")
+	}
+	return cleaner.ProjectCleanup(ctx, name, action, revision)
 }

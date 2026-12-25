@@ -746,6 +746,7 @@ export interface AppSummary {
 }
 
 export interface AppDetail {
+  legacyService?: boolean;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;

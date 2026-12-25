@@ -160,7 +160,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		kargoStatusReader       server.KargoStatusReader
 		kargoPipelineReader     server.KargoPipelineReader
 		deploymentHistoryReader server.DeploymentHistoryReader
-		projectAppCounter       server.ProjectAppCounter
+		argoProjects            server.ProjectNameChecker
 		appDiagnosticsReader    server.AppDiagnosticsReader
 		argoAppGate             server.ArgoAppGate
 		stuckAppManager         server.StuckAppManager
@@ -258,12 +258,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			kargoPromoter = kargoAdapter
 			kargoStatusReader = kargoAdapter
 			kargoPipelineReader = kargoAdapter
-			// Wire ArgoCD deployment history reader. The same reader also
-			// counts a project's live Applications to sequence two-phase
-			// project deletion.
+			// Read live AppProjects before accepting new project names.
 			argoCDReader := kube.NewArgoCDStatusReaderFromDynamic(dynClient, "")
 			deploymentHistoryReader = &argoCDHistoryAdapter{reader: argoCDReader}
-			projectAppCounter = argoCDReader
+			argoProjects = argoCDReader
 			appDiagnosticsReader = argoCDReader
 			argoAppGate = argoCDReader
 			stuckAppManager = &stuckAppAdapter{reader: argoCDReader}
@@ -573,6 +571,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				pubCfg.RegistryInsecure = registryInsecureResolver(cmd.Context(), registryStore)
 			}
 
+			pubCfg.ConnectedProject = connectedProjectLookup(projectStore)
 			pub, err := gitops.NewPublisher(pubCfg)
 			if err != nil {
 				logger.Warn("gitops publisher disabled", "reason", err.Error())
@@ -742,6 +741,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 			// 3. Rebuild the publisher from the new config.
 			pub, err := gitops.NewPublisher(gitops.PublisherConfig{
+				ConnectedProject:  connectedProjectLookup(projectStore),
 				ReviewGuard:       reviewGuard,
 				RegistryInsecure:  registryInsecureResolver(cmd.Context(), registryStore),
 				RepoURL:           repoCfg.RepoURL,
@@ -838,7 +838,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		KargoStatusReader:       kargoStatusReader,
 		KargoPipelineReader:     kargoPipelineReader,
 		DeploymentHistoryReader: deploymentHistoryReader,
-		ProjectAppCounter:       projectAppCounter,
+		ArgoProjects:            argoProjects,
 		AppDiagnosticsReader:    appDiagnosticsReader,
 		ArgoAppGate:             argoAppGate,
 		ArgoChainNudger:         argoChainNudger,
@@ -2387,18 +2387,6 @@ func (a *gitOpsPublisherAdapter) RemoveAppEnv(ctx context.Context, projectName, 
 	return a.inner.RemoveAppEnv(ctx, projectName, appName, envName)
 }
 
-// UnpublishProjectApps implements server.GitOpsPublisher (phase 1 of project
-// deletion: app dirs, previews, Kargo CRs — the AppProject stays).
-func (a *gitOpsPublisherAdapter) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	return a.inner.UnpublishProjectApps(ctx, projectName)
-}
-
-// UnpublishProjectInfra implements server.GitOpsPublisher (phase 2 of project
-// deletion: the ArgoCD AppProject).
-func (a *gitOpsPublisherAdapter) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	return a.inner.UnpublishProjectInfra(ctx, projectName)
-}
-
 // argoCDHistoryAdapter bridges kube.ArgoCDStatusReader.GetAppDeploymentHistory
 // to the server.DeploymentHistoryReader interface.
 type argoCDHistoryAdapter struct {
@@ -2580,8 +2568,8 @@ func publishInitialEnvInfra(
 		return
 	}
 
-	// Collect project names; fall back to "default" if none exist yet.
-	projectNames := []string{"default"}
+	// Bootstrap shared ApplicationSets without claiming Argo CD’s default project.
+	projectNames := []string{""}
 	if projectStore != nil {
 		if projects, err := projectStore.List(ctx); err == nil && len(projects) > 0 {
 			projectNames = make([]string, 0, len(projects))
@@ -3422,4 +3410,21 @@ func (a *gitOpsPublisherAdapter) RenderReviewValues(ctx context.Context, app *do
 
 func (a *gitOpsPublisherAdapter) ProjectLayout(ctx context.Context, scope, name, target, review string) (gitops.LayoutPlan, error) {
 	return a.inner.ProjectLayout(ctx, scope, name, target, review)
+}
+
+func (a *gitOpsPublisherAdapter) ProjectExists(ctx context.Context, name string) (bool, error) {
+	return a.inner.ProjectExists(ctx, name)
+}
+
+func connectedProjectLookup(store project.Store) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, name string) (bool, error) {
+		p, err := store.Get(ctx, name)
+		if err != nil {
+			return false, err
+		}
+		return p.Metadata.Connected, nil
+	}
+}
+func (a *gitOpsPublisherAdapter) ProjectCleanup(ctx context.Context, name, action, revision string) (gitops.DeletionPlan, error) {
+	return a.inner.ProjectCleanup(ctx, name, action, revision)
 }
