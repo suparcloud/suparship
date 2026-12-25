@@ -98,11 +98,12 @@ type AppReleaseRefDTO struct {
 // instance, derived from cluster observations. Phase matches the domain
 // Status* constants (e.g. "running", "degraded", "not-deployed").
 type AppStatusSummaryDTO struct {
-	Phase        string          `json:"phase"`
-	Replicas     int32           `json:"replicas"`
-	Available    int32           `json:"available"`
-	LastDeployed string          `json:"lastDeployed,omitempty"`
-	Diagnostics  []DiagnosticDTO `json:"diagnostics,omitempty"`
+	Clusters     []domain.ClusterRuntimeStatus `json:"clusters,omitempty"`
+	Phase        string                        `json:"phase"`
+	Replicas     int32                         `json:"replicas"`
+	Available    int32                         `json:"available"`
+	LastDeployed string                        `json:"lastDeployed,omitempty"`
+	Diagnostics  []DiagnosticDTO               `json:"diagnostics,omitempty"`
 	// Components is the per-component live health of a composed app (keyed by
 	// component name). Empty for single-component apps. Lets the UI show which
 	// component of a composed app is degraded.
@@ -215,6 +216,7 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
+	LegacyService               bool              `json:"legacyService,omitempty"`
 	DeploymentAlertDelayMinutes int               `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                string            `json:"slackChannel,omitempty"`
 	GitHubRepository            string            `json:"githubRepository,omitempty"`
@@ -524,6 +526,7 @@ type createAppResponse struct {
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
 type updateAppRequest struct {
+	RemoveComponent             string            `json:"removeComponent,omitempty"`
 	DeploymentAlertDelayMinutes *int              `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                *string           `json:"slackChannel,omitempty"`
 	GitHubRepository            *string           `json:"githubRepository,omitempty"`

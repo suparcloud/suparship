@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "./WorkspaceCopy";
 import { useState } from "react";
 import type { AppDetail } from "../types";
 import { getApp, updateApp, type UpdateAppRequest } from "../lib/apps";
@@ -27,6 +28,7 @@ export function CompareEnvironments({
   data: AppDetail;
   onSaved: () => Promise<void>;
 }) {
+  const workspace = useWorkspaceView();
   const envs = data.environments.filter((e) => e.envType !== "preview");
   const [source, setSource] = useState(envs[0]?.envName ?? "");
   const [target, setTarget] = useState(envs[1]?.envName ?? "");
@@ -63,7 +65,7 @@ export function CompareEnvironments({
       const scopes =
         app.components.length > 1
           ? app.components.map((c) => ({ name: c.name, component: c.name }))
-          : [{ name: "Component values", component: undefined }];
+          : [{ name: workspace ? "Service values" : "Component values", component: undefined }];
       setGroups([
         ...scopes.map((g) => ({
           ...g,
@@ -74,7 +76,7 @@ export function CompareEnvironments({
           ),
         })),
         {
-          name: "App variables",
+          name: workspace ? "Project variables" : "App variables",
           variables: true,
           target: to.vars ?? {},
           changes: compareConfig(from.vars ?? {}, to.vars ?? {}),
@@ -143,8 +145,8 @@ export function CompareEnvironments({
         } catch {
           throw new Error(
             Object.keys(req).length
-              ? "Component values were saved; app variables failed. Compare again to retry the remaining changes."
-              : "App variables could not be saved.",
+              ? workspace ? "Service values were saved. Compare again to retry project variables." : "Component values were saved; app variables failed. Compare again to retry the remaining changes."
+              : workspace ? "Project variables could not be saved." : "App variables could not be saved.",
           );
         }
       }
@@ -167,7 +169,7 @@ export function CompareEnvironments({
         Compare environments
       </h2>
       <p className="text-sm text-gray-500">
-        Select saved component values and app variables to carry forward. Review changes before applying them to the target environment.
+        {workspace ? "Select saved service values and project variables to carry forward." : "Select saved component values and app variables to carry forward."} Review changes before applying them to the target environment.
       </p>
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid gap-1 text-xs text-gray-600">

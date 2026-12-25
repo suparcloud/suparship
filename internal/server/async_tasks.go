@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"github.com/suparcloud/suparship/internal/kube"
 	"net/http"
 	"strings"
 	"sync"
@@ -205,6 +206,11 @@ func wantAsync(r *http.Request) bool {
 // even in async mode.
 func dispatchOp(w http.ResponseWriter, r *http.Request, async *asyncRunner, kind, project string, op asyncOp) {
 	if async != nil && wantAsync(r) {
+		// Preserve the authorized adapter selection without inheriting the HTTP lifetime.
+		original := op
+		if kube.IsWorkspaceWrite(r.Context()) {
+			op = func(ctx context.Context) (int, any, error) { return original(kube.WorkspaceWrite(ctx)) }
+		}
 		async.accept(w, kind, project, op)
 		return
 	}

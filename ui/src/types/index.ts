@@ -100,6 +100,7 @@ export interface PreviewGroupsResponse {
 }
 
 export interface OrgInfo {
+  baseDomain?: string;
   name: string;
   displayName: string;
   createdAt?: string;
@@ -678,6 +679,7 @@ export interface Diagnostic {
 }
 
 export interface AppStatusSummary {
+  clusters?: (Omit<AppStatusSummary, "clusters"> & {clusterRef:string; image?:string; tag?:string})[];
   phase: string;
   replicas: number;
   available: number;
@@ -744,6 +746,7 @@ export interface AppSummary {
 }
 
 export interface AppDetail {
+  legacyService?: boolean;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
@@ -839,6 +842,7 @@ export interface ComponentScaling {
 
 // ClusterValueOverrideDTO mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverrideDTO {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;

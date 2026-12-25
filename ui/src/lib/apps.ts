@@ -78,6 +78,7 @@ export function createApp(
 // for the version).
 // ClusterValueOverride mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverride {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;
@@ -85,6 +86,7 @@ export interface ClusterValueOverride {
 }
 
 export interface UpdateAppRequest {
+  removeComponent?: string;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
@@ -603,9 +605,9 @@ export function fetchAppLogs(
   );
 }
 
-export function deleteApp(project: string, app: string): Promise<void> {
+export function deleteApp(project: string, app: string, detach = false): Promise<void> {
   return api.del(
-    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}`,
+    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}${detach ? "?detach=true" : ""}`,
   );
 }
 

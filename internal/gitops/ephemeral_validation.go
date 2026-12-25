@@ -182,6 +182,11 @@ func (p *Publisher) parkValidationApplications(repo string, app *domain.App, env
 	if len(targets) == 0 {
 		targets = []ClusterTarget{{Name: env.ClusterRef}}
 	}
+	native, err := p.nativeLayout(repo, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
+	isolated := native != "" && p.isolated(repo, app.Name)
 	expected := map[string]bool{}
 	for _, target := range targets {
 		cluster := target.Name
@@ -189,10 +194,13 @@ func (p *Publisher) parkValidationApplications(repo string, app *domain.App, env
 			cluster = fallbackClusterName
 		}
 		files := []string{}
-		if len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+		if !isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
 			files = append(files, "application.yaml")
 		}
-		for _, c := range app.Spec.StatefulComponents() {
+		for _, c := range app.Spec.ComposedComponents() {
+			if !isolated && !c.Stateful {
+				continue
+			}
 			files = append(files, c.Name+"-application.yaml")
 		}
 		for _, filename := range files {

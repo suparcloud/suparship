@@ -1,0 +1,387 @@
+/* Only the opt-in shell sets this attribute. Keep the original form controls and
+   their validation, focus, disabled and destructive action states. */
+main[data-settings] {
+  --settings-line: #dce4ef;
+  --settings-action: #245ae8;
+  color: #182641;
+  scrollbar-gutter: stable;
+  & > :is(nav, div, section, form) {
+    max-width: 72rem;
+    margin-inline: auto;
+  }
+  & h1 {
+    font-size: clamp(1.45rem, 2.6vw, 1.875rem);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+  }
+  & h2:not(.component-inspector *) {
+    font-size: 1.05rem;
+    font-weight: 650;
+    letter-spacing: -0.018em;
+    text-transform: none;
+    color: #172640;
+  }
+  &
+    :is(.rounded-lg, .rounded-xl).bg-white.border:not(
+      button,
+      input,
+      select,
+      textarea
+    ) {
+    border-radius: 0.875rem;
+    border-color: var(--settings-line);
+    box-shadow: 0 2px 4px #1d356006;
+  }
+  & :is(.max-w-xl, .max-w-2xl).bg-white.border {
+    max-width: 52rem;
+  }
+  & :is(.text-gray-500, .text-gray-400) {
+    color: #576986;
+  }
+  & :is(.text-indigo-600, .text-indigo-700, .text-cyan-800) {
+    color: #214dc7;
+  }
+  &
+    :is(
+      input:not([type="checkbox"], [type="radio"], [type="file"]),
+      select,
+      textarea
+    ):not(.configuration-workspace *) {
+    max-width: 100%;
+    border: 1px solid var(--settings-line);
+    background-color: white;
+    border-radius: 0.55rem;
+    padding: 0.6rem 0.8rem;
+    color: #172640;
+    font-size: 0.875rem;
+    &:disabled {
+      background-color: #f3f6fa;
+      color: #61708a;
+    }
+  }
+  & :is(input, select, textarea, button, a, summary):focus-visible {
+    outline: 2px solid #3874ed;
+    outline-offset: 2px;
+  }
+  & :is(input[type="checkbox"], input[type="radio"]) {
+    accent-color: var(--settings-action);
+  }
+  & button {
+    cursor: pointer;
+    transition:
+      background-color 0.15s,
+      border-color 0.15s;
+  }
+  & button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  &
+    button:is(
+      .bg-gray-900,
+      .bg-indigo-600,
+      .bg-cyan-800,
+      .bg-blue-600,
+      .configuration-primary
+    ) {
+    border-color: var(--settings-action);
+    background: var(--settings-action);
+    color: white;
+    padding: 0.6rem 1rem;
+    font-size: 0.84rem;
+    font-weight: 600;
+    border-radius: 0.55rem;
+    &:hover:not(:disabled) {
+      background: #1849cd;
+    }
+  }
+  & :is(div, section):has(> table) {
+    overflow-x: auto;
+  }
+  & table {
+    text-align: left;
+    width: 100%;
+    font-size: 0.84rem;
+  }
+  & th {
+    background: #f7f9fc;
+    color: #586a86;
+    font-size: 0.69rem;
+    text-transform: uppercase;
+    letter-spacing: 0.065em;
+    font-weight: 600;
+  }
+  & td {
+    border-bottom: 1px solid #edf1f6;
+  }
+  & tbody tr:hover {
+    background: #f8faff;
+  }
+  & .configuration-toolbar {
+    align-items: center;
+    gap: 0.625rem;
+  }
+  & .configuration-workspace :is(input, select, button) {
+    font-size: 0.82rem;
+  }
+  & .configuration-toolbar button[aria-pressed="true"] {
+    background: #edf3ff;
+    color: #1e48c7;
+  }
+  & .configuration-workspace .configuration-caption {
+    color: #556785;
+    font-size: 0.76rem;
+  }
+  & .configuration-table td:first-child {
+    overflow-wrap: anywhere;
+  }
+  & .configuration-form .configuration-table input:not([type="checkbox"]) {
+    min-width: 9rem;
+    width: 100%;
+  }
+  & .component-inspector {
+    background: white;
+    box-shadow: -8px 0 36px #162b5114;
+  }
+  & .component-inspector :is(header, .inspector-content) {
+    background: #f8faff;
+    border-color: var(--settings-line);
+  }
+  & .fixed.inset-0.justify-center:has(> .bg-white) {
+    justify-content: flex-end;
+    padding: 0;
+    background: #18264142;
+    & > .bg-white {
+      height: 100%;
+      max-height: 100dvh;
+      overflow-y: auto;
+      border-radius: 1rem 0 0 1rem;
+      padding: 1.75rem;
+    }
+  }
+  & .backend-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 0.75rem;
+  }
+  & .backend-options > label:first-child {
+    grid-column: 1/-1;
+  }
+  & .backend-options > label:has(input) {
+    margin: 0;
+    padding: 1rem;
+  }
+  & .backend-options > label:has(input:checked) {
+    border-color: var(--settings-action);
+    background: #f1f6ff;
+  }
+  @media (max-width: 720px) {
+    & .flex.justify-between:not(.component-inspector *) {
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    & .configuration-toolbar input {
+      flex-basis: 100%;
+      min-width: 0;
+    }
+    & .configuration-toolbar .configuration-primary {
+      width: 100%;
+    }
+    & .settings-clusters {
+      & thead {
+        position: absolute;
+        clip-path: inset(50%);
+      }
+      & tbody > tr:not([hidden]):has(> td:nth-child(4)) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        padding: 16px;
+        & > td {
+          padding: 0;
+          border: none;
+          overflow-wrap: anywhere;
+        }
+        & > td:nth-child(3) {
+          grid-area: 1 / 2;
+        }
+        & > td:is(:nth-child(2), :last-child) {
+          grid-column: 1 / -1;
+        }
+        & > td:last-child > div {
+          align-items: start;
+          & > div {
+            flex-wrap: wrap;
+          }
+        }
+      }
+    }
+    & .configuration-workspace > .overflow-x-auto > table {
+      & thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      & tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+        border-bottom: 1px solid var(--settings-line);
+        padding: 16px;
+      }
+      & td {
+        padding: 0;
+        border: none;
+        overflow-wrap: anywhere;
+      }
+      & td:first-child {
+        font-weight: 600;
+      }
+      & td:nth-child(3) {
+        grid-column: 1/-1;
+      }
+      & td:nth-child(4) {
+        color: #556785;
+      }
+      & td:nth-child(5) {
+        justify-self: end;
+      }
+    }
+    & .configuration-form header {
+      flex-wrap: wrap;
+    }
+    & .configuration-form .configuration-table {
+      & thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      & tr {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 10px 0;
+        border-bottom: 1px solid var(--settings-line);
+      }
+      & td {
+        padding: 0;
+        border: none;
+        align-self: center;
+      }
+      & td:has(input:not([type="checkbox"])) {
+        width: 100%;
+      }
+      & td:has(input[type="checkbox"])::after {
+        content: " Secret";
+      }
+      & td:last-child {
+        margin-left: auto;
+      }
+    }
+    & .fixed.inset-0.justify-center > .bg-white {
+      padding: 1rem;
+      border-radius: 0;
+    }
+  }
+}
+main[data-settings] {
+  & .settings-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+  & .settings-facts > div {
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--settings-line);
+    background: white;
+    border-radius: 0.75rem;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  & .settings-facts dt {
+    font-size: 0.8rem;
+    color: #556785;
+  }
+  & .settings-facts dd {
+    margin-top: 0.3rem;
+    font-size: 0.94rem;
+    font-weight: 600;
+  }
+  & .settings-integration fieldset,
+  & .settings-review fieldset {
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--settings-line);
+    border-radius: 0.875rem;
+    min-width: 0;
+  }
+  & legend {
+    padding-inline: 0.5rem;
+    color: #152c4b;
+  }
+  & .settings-review fieldset {
+    max-width: 100%;
+  }
+  & .settings-routing > div {
+    min-width: 0;
+    border-radius: 0.75rem;
+    padding: 1.2rem;
+    margin: 0;
+  }
+  & .settings-routing > div > div.grid {
+    grid-template-columns: 1fr;
+  }
+  & .settings-routing input {
+    width: 100%;
+  }
+  & .settings-patterns > .space-y-2 {
+    border-bottom: 1px solid var(--settings-line);
+    padding-bottom: 1.25rem;
+  }
+  & .settings-patterns > div > label {
+    font-size: 0.94rem;
+    font-weight: 600;
+  }
+  & .settings-patterns button.bg-indigo-100 {
+    background: #e2ecff;
+    color: #1749cb;
+  }
+  & .settings-patterns button.rounded {
+    padding: 0.35rem 0.65rem;
+    border-radius: 0.5rem;
+  }
+  & .settings-identity dl > div {
+    padding: 1.125rem 1.5rem;
+  }
+  & .settings-identity dd {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  @media (min-width: 1200px) {
+    & .settings-routing {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.25rem;
+    }
+    & .settings-integration {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      align-items: start;
+    }
+    & .settings-integration > * {
+      grid-column: 1/-1;
+      margin: 0;
+    }
+    & .settings-integration > fieldset {
+      grid-column: auto;
+    }
+    & .settings-integration > button {
+      justify-self: start;
+    }
+  }
+}

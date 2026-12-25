@@ -1,7 +1,13 @@
+import {WorkspaceProfile} from "../components/WorkspaceProfile";
+import { WorkspaceCopy } from "../components/WorkspaceCopy";
+import { useSettingsFilter } from "../components/SettingsFilter";
 import { OrgChangeReviewSettings } from "../components/ChangeReviewSettings";
+import { MetricsSettings } from "../components/MetricsSettings";
 import { OrgIntegrationSettings } from "../components/IntegrationSettings";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { PlatformConfiguration } from "../components/PlatformConfiguration";
+import { SettingsDirectory } from "../components/SettingsDirectory";
+import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { AICredentials } from "./AICredentials";
 import { toast } from "sonner";
 
@@ -111,6 +117,7 @@ const emptyEnvForm = (): EnvFormState => ({
 });
 
 function OrgEnvironmentsSection() {
+  const preview=useOutletContext<boolean>();
   const [envs, setEnvs] = useState<OrgEnvironment[]>([]);
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [loading, setLoading] = useState(true);
@@ -287,7 +294,28 @@ function OrgEnvironmentsSection() {
           </p>
         </div>
       ) : (
-        <table className="w-full">
+        preview ? <ol className="divide-y divide-slate-200">
+          {[...envs].sort((a,b)=>a.order-b.order).map(env=>{
+            const targets=env.clusterRefs??[];
+            const active=env.activeClusterRef||targets[0];
+            return <li key={env.name} className="space-y-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div><small className="text-slate-500">Order {env.order}</small>
+                  <h3 className="font-semibold">{env.displayName||env.name} {env.displayName && <small className="font-normal text-slate-500">{env.name}</small>}</h3></div>
+                <div className="flex flex-wrap items-center gap-3 text-sm">
+                  <Link className="text-blue-700" to={"/settings/org?tab=variables&environment="+encodeURIComponent(env.name)}>Variables &amp; secrets</Link>
+                  <button className="rounded-lg border border-slate-200 px-3 py-2" onClick={()=>openEdit(env)}>Edit</button>
+                  <button className="text-red-700" onClick={()=>handleDelete(env)}>Remove</button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                {targets.length ? env.deployMode==="all"?"All clusters":"Active cluster only":"No clusters bound"}
+                {targets.map(c=><span key={c} className={"rounded-md px-2 py-1 text-xs "+(env.deployMode==="all"||active===c?"bg-emerald-50 text-emerald-800":"bg-slate-100 text-slate-600")}>{c}{c===active?" · active":""}</span>)}
+              </div>
+              <p className="text-sm text-slate-500">Base domain · {env.baseDomain||"Default"}　 Namespace · <code>{env.namespacePattern||"{app}-{env}"}</code></p>
+            </li>
+          })}
+        </ol> : <table className="w-full">
           <thead>
             <tr className="border-b border-gray-100 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
               <th className="px-6 py-3">Name</th>
@@ -653,14 +681,14 @@ function EnvironmentTypeEnvConfigSection({
           <EnvConfigEditor
             key={selectedEnvType}
             title={`Variables for "${selectedEnvType}" environments`}
-            description="Applied to every app running in this environment type across all projects."
+            description="Applies across all projects using this environment type."
             fetchFn={fetchFn}
             saveFn={saveFn}
           />
           <SecretEditor
             key={`secrets-${selectedEnvType}`}
             title={`Shared secrets for "${selectedEnvType}"`}
-            description="Shared secrets applied to every app in this environment (env scope). App-level env secrets override these."
+            description="Shared environment secrets can be overridden for individual deployments."
             fetchFn={() => listSharedEnvSecretKeys(selectedEnvType)}
             upsertFn={(entries) => upsertSharedEnvSecrets(selectedEnvType, entries)}
             deleteFn={(key) => deleteSharedEnvSecretKey(selectedEnvType, key)}
@@ -748,7 +776,7 @@ function NamespaceNamingSection() {
         ) : error ? (
           <p className="text-sm text-red-600">{error}</p>
         ) : (
-          <div className="space-y-6">
+          <div className="settings-patterns space-y-6">
             {/* Project namespace pattern */}
             <div className="space-y-2">
               <label className="block text-xs font-medium text-gray-700">
@@ -757,7 +785,7 @@ function NamespaceNamingSection() {
               <p className="text-xs text-gray-400">
                 Tokens: <code className="font-mono">{"{org}"}</code>,{" "}
                 <code className="font-mono">{"{project}"}</code>,{" "}
-                <code className="font-mono">{"{env}"}</code>. Used when an app
+                <code className="font-mono">{"{env}"}</code>. <WorkspaceCopy workspace="Used when a project" classic="Used when an app" />
                 has{" "}
                 <code className="font-mono">namespaceScope: project</code>.
               </p>
@@ -800,10 +828,10 @@ function NamespaceNamingSection() {
               )}
             </div>
 
-            {/* App namespace pattern */}
+            {/* Namespace pattern */}
             <div className="space-y-2">
               <label className="block text-xs font-medium text-gray-700">
-                App namespace pattern
+                <WorkspaceCopy workspace="Project namespace pattern" classic="App namespace pattern" />
               </label>
               <p className="text-xs text-gray-400">
                 Tokens: <code className="font-mono">{"{org}"}</code>,{" "}
@@ -862,7 +890,7 @@ function NamespaceNamingSection() {
                 <code className="font-mono">{"{env}"}</code>,{" "}
                 <code className="font-mono">{"{cluster}"}</code>. Must include{" "}
                 <code className="font-mono">{"{app}"}</code> and{" "}
-                <code className="font-mono">{"{cluster}"}</code> so each app's
+                <code className="font-mono">{"{cluster}"}</code> <WorkspaceCopy workspace="so each project's" classic="so each app's" />
                 per-cluster Application stays uniquely named.
               </p>
               <div className="flex flex-wrap gap-1.5 mb-1">
@@ -1041,13 +1069,13 @@ const ROUTING_TIERS: Array<{
     name: "internal",
     title: "Internal tier",
     description:
-      "For components reachable only from inside the cluster network (e.g. internal nginx, private CA). Components opt in by setting exposeMode: internal.",
+      "For workloads reachable only from inside the cluster network (e.g. internal nginx, private CA). Set exposeMode: internal.",
   },
   {
     name: "external",
     title: "External tier",
     description:
-      "For components reachable from the public internet. Typically points at the public ingress class and a public-facing cert-manager ClusterIssuer like letsencrypt-prod.",
+      "For workloads reachable from the public internet. Typically points at the public ingress class and a public-facing cert-manager ClusterIssuer like letsencrypt-prod.",
   },
 ];
 
@@ -1098,7 +1126,7 @@ function RoutingProfilesSection() {
         <h2 className="text-sm font-medium text-gray-900">Ingress &amp; TLS routing profiles</h2>
         <p className="mt-0.5 text-xs text-gray-500">
           Two named tiers (<code className="font-mono">internal</code>,{" "}
-          <code className="font-mono">external</code>) map components to an
+          <code className="font-mono">external</code>) <WorkspaceCopy workspace="map services to an" classic="map components to an" />
           IngressClass and an optional cert-manager ClusterIssuer. Per-environment
           overrides live on the env record.
         </p>
@@ -1110,7 +1138,7 @@ function RoutingProfilesSection() {
         ) : error ? (
           <p className="text-sm text-red-600">{error}</p>
         ) : (
-          <div className="space-y-6">
+          <div className="settings-routing space-y-6">
             {ROUTING_TIERS.map((tier) => (
               <RoutingProfileEditor
                 key={tier.name}
@@ -1510,7 +1538,7 @@ function SecretsBackendSection() {
       <div className="border-b border-gray-100 px-6 py-4">
         <h2 className="text-sm font-medium text-gray-900">Secrets Backend</h2>
         <p className="mt-0.5 text-xs text-gray-500">
-          Configure how app secrets are stored and delivered to clusters.
+          <WorkspaceCopy workspace="Configure how project secrets are stored and delivered to clusters." classic="Configure how app secrets are stored and delivered to clusters." />
         </p>
       </div>
 
@@ -1522,7 +1550,7 @@ function SecretsBackendSection() {
         ) : config ? (
           <div className="space-y-6">
             {/* Provider selector */}
-            <div className="space-y-2">
+            <div className="backend-options space-y-2">
               <label className="text-xs font-medium text-gray-700">Provider</label>
               {BACKEND_OPTIONS.filter(
                 (opt) => !opt.deprecated || config.type === opt.value,
@@ -1561,7 +1589,7 @@ function SecretsBackendSection() {
               </label>
               <p className="text-xs text-gray-500">
                 How often External Secrets Operator re-pulls secret values into
-                app namespaces (<code className="font-mono">spec.refreshInterval</code>
+                <WorkspaceCopy workspace="project namespaces (" classic="app namespaces (" /><code className="font-mono">spec.refreshInterval</code>
                 on every generated ExternalSecret). Go duration, e.g.{" "}
                 <code className="font-mono">1m</code>,{" "}
                 <code className="font-mono">30s</code>,{" "}
@@ -1647,9 +1675,9 @@ function SecretsBackendSection() {
                         <strong>items inside the env vault</strong> (e.g.{" "}
                         <code>myapp-cluster-eu-1</code>), so clusters need no
                         vault of their own. Each scope holds both org-admin (
-                        <strong>shared</strong>) and per-app secrets; precedence
+                        <strong>shared</strong>) <WorkspaceCopy workspace="and per-project secrets" classic="and per-app secrets" />; precedence
                         is <code>cluster &gt; env &gt; global</code> and{" "}
-                        <code>app &gt; shared</code>. Each cluster runs{" "}
+                        <code><WorkspaceCopy workspace="project" classic="app" /> &gt; shared</code>. Each cluster runs{" "}
                         <strong>one ClusterSecretStore</strong> (
                         <code>suparship-store</code>) listing every vault it
                         reads, authenticated by{" "}
@@ -2663,9 +2691,10 @@ function isOrgTab(v: string | null): v is OrgTab {
   return ORG_TABS.some((t) => t.id === v);
 }
 
-// GeneralTab — the read-only org identity card. Owns its own fetch so the
+// GeneralTab — the organization identity card. Owns its own fetch so the
 // page shell never blocks on it.
 function GeneralTab() {
+  const preview = useOutletContext<boolean>();
   const [org, setOrg] = useState<OrgInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -2695,8 +2724,9 @@ function GeneralTab() {
       </div>
     );
   }
+  if (preview) return <WorkspaceProfile org={org} onSaved={setOrg} />;
   return (
-    <div className="rounded-lg border border-gray-200 bg-white">
+    <div className="settings-identity rounded-lg border border-gray-200 bg-white">
       <div className="border-b border-gray-100 px-6 py-4">
         <h2 className="text-sm font-medium text-gray-900">Organization Details</h2>
       </div>
@@ -2729,6 +2759,7 @@ function GeneralTab() {
 // RoleBindingsTab — read-only view of project role bindings; editing lives
 // in Team settings.
 function RoleBindingsTab() {
+  const filter = useSettingsFilter("Search projects, teams, groups or roles");
   const [bindings, setBindings] = useState<RoleBinding[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -2766,6 +2797,7 @@ function RoleBindingsTab() {
           Manage teams and bindings →
         </Link>
       </div>
+      {filter.input}
       {bindings.length === 0 ? (
         <div className="px-6 py-12 text-center">
           <p className="text-sm text-gray-400">No role bindings configured yet.</p>
@@ -2778,12 +2810,12 @@ function RoleBindingsTab() {
           <thead>
             <tr className="border-b border-gray-100 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
               <th className="px-6 py-3">Project</th>
-              <th className="px-6 py-3">Team</th>
+              <th className="px-6 py-3">{filter.preview?"Subject":"Team"}</th>
               <th className="px-6 py-3">Role</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-50">
-            {bindings.map((rb, i) => (
+            {bindings.filter(rb=>filter.matches(rb.project,rb.team,rb.group,rb.role)).map((rb, i) => (
               <tr key={i} className="hover:bg-gray-50">
                 <td className="px-6 py-3 text-sm text-gray-900">
                   {rb.project === "*" ? (
@@ -2792,7 +2824,7 @@ function RoleBindingsTab() {
                     rb.project
                   )}
                 </td>
-                <td className="px-6 py-3 text-sm text-gray-900">{rb.team}</td>
+                <td className="px-6 py-3 text-sm text-gray-900">{rb.team ?? rb.group}{filter.preview && <small className="ml-2 text-slate-500">{rb.team?"Team":"IdP group"}</small>}</td>
                 <td className="px-6 py-3">
                   <RoleBadge role={rb.role} />
                 </td>
@@ -2806,6 +2838,7 @@ function RoleBindingsTab() {
 }
 
 export function OrgSettings() {
+  const preview = useOutletContext<boolean>();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab");
   const tab: OrgTab = isOrgTab(rawTab) ? rawTab : "general";
@@ -2816,37 +2849,43 @@ export function OrgSettings() {
     setSearchParams(next === "general" ? {} : { tab: next });
   };
 
+  if (preview && rawTab === "overview") return <SettingsDirectory />;
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-900">Organization</h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Organization details, environments, secrets, routing, and access.
-        </p>
+        <h1 className="text-2xl font-semibold text-gray-900">{preview ? ORG_TABS.find(t => t.id === tab)?.label : "Organization"}</h1>
+        {!preview && (
+          <p className="mt-1 text-sm text-gray-500">
+            Organization details, environments, secrets, routing, and access.
+          </p>
+        )}
       </div>
 
-      <div className="flex flex-wrap gap-1 border-b border-gray-200">
-        {ORG_TABS.map((t) => {
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              onClick={() => selectTab(t.id)}
-              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
-                active
-                  ? "border-gray-900 text-gray-900"
-                  : "border-transparent text-gray-500 hover:text-gray-800"
-              }`}
-            >
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+      {!preview && (
+        <div className="flex flex-wrap gap-1 border-b border-gray-200">
+          {ORG_TABS.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => selectTab(t.id)}
+                className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+                  active
+                    ? "border-gray-900 text-gray-900"
+                    : "border-transparent text-gray-500 hover:text-gray-800"
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="space-y-6">
         {tab === "general" && <GeneralTab />}
-        {tab === "integrations" && <OrgIntegrationSettings />}
+        {tab === "integrations" && <><OrgIntegrationSettings />{preview && <MetricsSettings />}</>}
       {tab === "change-reviews" && <OrgChangeReviewSettings />}
 
         {tab === "environments" && <OrgEnvironmentsSection />}
@@ -2854,24 +2893,24 @@ export function OrgSettings() {
         {tab === "ai" && <AICredentials />}
         {tab === "secrets" && <SecretsBackendSection />}
 
-        {tab === "variables" && (
+        {tab === "variables" && (preview ? <PlatformConfiguration /> : (
           <>
             <EnvConfigEditor
               title="Org-wide variables"
-              description="Applied to every app in the org. Lower hierarchy levels override these."
+              description="Organization defaults can be overridden at more specific scopes."
               fetchFn={getOrgEnvConfig}
               saveFn={updateOrgEnvConfig}
             />
             <SecretEditor
               title="Shared global secrets"
-              description="Shared secrets applied to every app in every environment (global scope). App-level global secrets override these."
+              description="Shared across all environments. More specific secret definitions take precedence."
               fetchFn={listSharedGlobalSecretKeys}
               upsertFn={upsertSharedGlobalSecrets}
               deleteFn={deleteSharedGlobalSecretKey}
             />
             <EnvironmentTypeEnvConfigSection />
           </>
-        )}
+        ))}
 
         {tab === "routing" && (
           <>

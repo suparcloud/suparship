@@ -1,7 +1,9 @@
+import { useWorkspaceView } from "./WorkspaceCopy";
+import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { deleteAppPreview } from "../lib/previews";
+import { deleteAppPreview, deleteProjectPreview } from "../lib/previews";
 import { StatusBadge } from "./StatusBadge";
 import type { PreviewGroup } from "../types";
 
@@ -18,6 +20,8 @@ export function PreviewGroupCard({
   onAppDeleted: (appName: string) => void;
   defaultOpen?: boolean;
 }) {
+  const catalog = useNativeProjects();
+  const workspace = useWorkspaceView() && catalog.mode !== "legacy";
   const [open, setOpen] = useState(defaultOpen);
 
   return (
@@ -39,18 +43,18 @@ export function PreviewGroupCard({
           <span className="font-semibold text-gray-900">{group.name}</span>
         </button>
         <div className="flex items-center gap-3">
-          <Link
+          {!workspace && <Link
             to={`/projects/${encodeURIComponent(group.project)}`}
             className="text-xs text-gray-500 hover:text-gray-800"
           >
             {group.project}
-          </Link>
+          </Link>}
           {group.baseEnv && (
             <span className="text-xs text-gray-400">from {group.baseEnv}</span>
           )}
           <StatusBadge status={group.health} />
           <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-500">
-            {group.apps.length} app{group.apps.length === 1 ? "" : "s"}
+            {group.apps.length} {workspace ? "project" : "app"}{group.apps.length === 1 ? "" : "s"}
           </span>
         </div>
       </div>
@@ -89,13 +93,18 @@ function AppPreviewRow({
   url?: string;
   onDeleted: () => void;
 }) {
+  const catalog = useNativeProjects();
+  const workspace = useWorkspaceView() && catalog.mode !== "legacy";
+  const owner = workspace && catalog.mode === "native" ? catalog.projects.find(p => p.sourceProject === project && p.sourceApp === appName) : undefined;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function remove() {
     setBusy(true);
     try {
-      await deleteAppPreview(project, appName, previewName);
+      if (owner) await deleteProjectPreview(owner.id, previewName);
+      else if (!workspace) await deleteAppPreview(project, appName, previewName);
+      else return;
       onDeleted();
     } catch {
       setBusy(false);
@@ -105,12 +114,12 @@ function AppPreviewRow({
 
   return (
     <div className="flex items-center justify-between px-5 py-2.5 pl-10">
-      <Link
-        to={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}`}
+      {workspace && !owner ? <span>{appName}</span> : <Link
+        to={owner ? nativeProjectPath(owner) + "?tab=previews" : `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}`}
         className="font-mono text-sm text-gray-900 hover:text-indigo-600"
       >
-        {appName}
-      </Link>
+        {owner?.displayName || appName}
+      </Link>}
       <div className="flex items-center gap-3">
         <StatusBadge status={phase} />
         {url ? (
@@ -145,6 +154,7 @@ function AppPreviewRow({
           </span>
         ) : (
           <button
+            disabled={workspace && !owner}
             onClick={() => setConfirming(true)}
             className="text-xs font-medium text-gray-400 hover:text-red-600"
           >

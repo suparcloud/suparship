@@ -3,6 +3,7 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,16 @@ func (p *Publisher) RenderReviewValues(ctx context.Context, app *domain.App, env
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
+	// The isolated review render has no checkout to supply its layout marker.
+	if strings.HasPrefix(filepath.ToSlash(clean), p.relativeOutputPath("envs", env.EnvName, app.Name, "services")+"/") {
+		data, err := json.Marshal(layoutIdentity{Scope: app.ProjectName, Name: app.Name, Standalone: !app.Spec.IsComposed()})
+		if err != nil {
+			return nil, err
+		}
+		if err = p.writeFile(p.layoutFile(dir, app.Name), data); err != nil {
+			return nil, err
+		}
+	}
 	dest := filepath.Join(dir, clean)
 	if err = os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		return nil, err

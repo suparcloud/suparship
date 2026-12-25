@@ -39,21 +39,6 @@
 .component-editor-tabs { display:flex; gap:8px; border-bottom:1px solid #d8e4e5; margin-bottom:24px; }
 .component-editor-tabs button { background:transparent; border:0; border-bottom:2px solid transparent; border-radius:0; padding:12px; color:#6a7e82; font-size:12px; }
 .component-editor-tabs button[aria-pressed="true"] { border-bottom-color:#267a88; color:#267a88; }
-.configuration-workspace { background:white; border:1px solid #dce2e8; border-radius:10px; overflow:hidden; }
-.configuration-toolbar { display:flex; flex-wrap:wrap; gap:10px; padding:17px; border-bottom:1px solid #e5e9ee; }
-.configuration-toolbar input { flex:1; min-width:180px; background:#fbfcfd; }
-.configuration-workspace button, .configuration-workspace input, .configuration-workspace select { border:1px solid #dce1e7; border-radius:7px; padding:9px 13px; font-size:12px; }
-.configuration-workspace button:hover { background:#f1f5f8; }
-.configuration-workspace button:disabled { opacity:.45; }
-.configuration-workspace .configuration-primary { background:#226f7d; color:white; border-color:#226f7d; }
-.configuration-table { border-collapse:collapse; width:100%; text-align:left; font-size:12px; }
-.configuration-table th { background:#fbfcfd; padding:15px 18px; color:#788393; text-transform:uppercase; font-size:10px; letter-spacing:.7px; border-bottom:1px solid #e8ecf0; }
-.configuration-table td { padding:18px; border-bottom:1px solid #edf0f3; }
-.configuration-type { border:1px solid #e0e5eb; border-radius:4px; padding:3px 5px; font-size:10px; color:#697687; }
-.configuration-type.secret { color:#856228; background:#fff9ed; border-color:#f1dfb7; }
-.configuration-caption { padding:14px 18px; font-size:11px; color:#7c8795; }
-.configuration-form label { display:block; margin:18px 0; color:#43636b; font-size:12px; font-weight:600; }
-.configuration-form label input, .configuration-form label select { display:block; width:100%; margin-top:8px; background:white; }
 @media(max-width:1100px) {
   .component-table-head { display:none; }
   .component-table-row { grid-template-columns:1fr auto; gap:12px; }
@@ -66,7 +51,6 @@
   .component-table-row { grid-template-columns:1fr; }
   .component-row-status, .component-row-template { grid-column:auto; grid-row:auto; }
   .component-inspector header { padding:18px; }
-  .configuration-table td, .configuration-table th { padding:12px; }
 }
 .inspector-savebar { padding:17px 16px; border-radius:0 0 10px 10px; }
 .draft-workspace { padding-bottom:var(--draft-height, 0px); }

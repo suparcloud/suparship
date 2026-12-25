@@ -160,7 +160,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		kargoStatusReader       server.KargoStatusReader
 		kargoPipelineReader     server.KargoPipelineReader
 		deploymentHistoryReader server.DeploymentHistoryReader
-		projectAppCounter       server.ProjectAppCounter
+		argoProjects            server.ProjectNameChecker
 		appDiagnosticsReader    server.AppDiagnosticsReader
 		argoAppGate             server.ArgoAppGate
 		stuckAppManager         server.StuckAppManager
@@ -258,12 +258,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			kargoPromoter = kargoAdapter
 			kargoStatusReader = kargoAdapter
 			kargoPipelineReader = kargoAdapter
-			// Wire ArgoCD deployment history reader. The same reader also
-			// counts a project's live Applications to sequence two-phase
-			// project deletion.
+			// Read live AppProjects before accepting new project names.
 			argoCDReader := kube.NewArgoCDStatusReaderFromDynamic(dynClient, "")
 			deploymentHistoryReader = &argoCDHistoryAdapter{reader: argoCDReader}
-			projectAppCounter = argoCDReader
+			argoProjects = argoCDReader
 			appDiagnosticsReader = argoCDReader
 			argoAppGate = argoCDReader
 			stuckAppManager = &stuckAppAdapter{reader: argoCDReader}
@@ -419,7 +417,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			ticker := time.NewTicker(5 * time.Minute)
 			defer ticker.Stop()
 			for {
-				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, logger)
+				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, kube.NewKargoStore(dynClient), logger)
 				select {
 				case <-cmd.Context().Done():
 					return
@@ -505,6 +503,31 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			username, password, _ := gitopsConfigStore.GetCredentials(cmd.Context(), repoCfg)
 			pubCfg := repoCfg.ToPublisherConfig()
 			pubCfg.ReviewGuard = reviewGuard
+			if dynClient != nil {
+				repo := pubCfg.ArgoCDRepoURL
+				if repo == "" {
+					repo = pubCfg.RepoURL
+				}
+				pubCfg.DeliveryCheck = func(ctx context.Context, d *gitops.DeliveryTransfer) error {
+					return checkDelivery(ctx, dynClient, d, func(ns string) error {
+						if registryStore != nil {
+							if err := registryStore.EnsureKargoCred(ctx, ns); err != nil {
+								return err
+							}
+						}
+						if gitopsConfigStore != nil {
+							return gitopsConfigStore.EnsureKargoGitCred(ctx, ns)
+						}
+						return nil
+					})
+				}
+				pubCfg.Handoff = func(ctx context.Context, h *gitops.Handoff, after bool) error {
+					return reconcileHandoff(ctx, dynClient, h, after)
+				}
+				pubCfg.RecheckRelease = func(ctx context.Context, rev gitops.ReleaseConfigRevision) error {
+					return recheckRelease(ctx, dynClient, repo, rev)
+				}
+			}
 			if reviews != nil {
 				if err := reviews.ValidateRepository(repoCfg.RepoURL, pubCfg.Branch); err != nil {
 					return err
@@ -548,6 +571,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				pubCfg.RegistryInsecure = registryInsecureResolver(cmd.Context(), registryStore)
 			}
 
+			pubCfg.ConnectedProject = connectedProjectLookup(projectStore)
 			pub, err := gitops.NewPublisher(pubCfg)
 			if err != nil {
 				logger.Warn("gitops publisher disabled", "reason", err.Error())
@@ -717,6 +741,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 			// 3. Rebuild the publisher from the new config.
 			pub, err := gitops.NewPublisher(gitops.PublisherConfig{
+				ConnectedProject:  connectedProjectLookup(projectStore),
 				ReviewGuard:       reviewGuard,
 				RegistryInsecure:  registryInsecureResolver(cmd.Context(), registryStore),
 				RepoURL:           repoCfg.RepoURL,
@@ -770,6 +795,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		authorizationProvider = orgProvider
 	}
 	srv := server.New(server.Config{
+		ReleaseRunner:         newReleaseBridge(dynClient),
 		ArgoServer:            os.Getenv("ARGOCD_SERVER"),
 		ChangeReviewManager:   reviews,
 		Assistant:             assistant.FromEnv(),
@@ -812,7 +838,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		KargoStatusReader:       kargoStatusReader,
 		KargoPipelineReader:     kargoPipelineReader,
 		DeploymentHistoryReader: deploymentHistoryReader,
-		ProjectAppCounter:       projectAppCounter,
+		ArgoProjects:            argoProjects,
 		AppDiagnosticsReader:    appDiagnosticsReader,
 		ArgoAppGate:             argoAppGate,
 		ArgoChainNudger:         argoChainNudger,
@@ -1480,8 +1506,10 @@ func (a *gitOpsPublisherAdapter) PublishApp(ctx context.Context, app *domain.App
 	}
 	// Write appset.yaml + appproject.yaml for each bound environment so ArgoCD
 	// can discover apps through its Git File generator. This is idempotent.
-	if err := a.inner.PublishEnvInfra(ctx, app.ProjectName, appSetEnvs); err != nil {
-		return fmt.Errorf("publish env infra: %w", err)
+	if len(gitops.EnvironmentFocus(ctx)) == 0 {
+		if err := a.inner.PublishEnvInfra(ctx, app.ProjectName, appSetEnvs); err != nil {
+			return fmt.Errorf("publish env infra: %w", err)
+		}
 	}
 	// Write app.yaml + values.yaml for each bound environment.
 	if err := a.inner.PublishApp(ctx, app, pubEnvs); err != nil {
@@ -1562,10 +1590,11 @@ func (a *gitOpsPublisherAdapter) buildAppBundle(ctx context.Context, app *domain
 				infraClusters = res.clusters
 			}
 			appSetEnvs = append(appSetEnvs, gitops.AppSetEnv{
-				EnvName:       env.EnvName,
-				ClusterServer: res.clusterServer,
-				Clusters:      infraClusters,
-				BaseDomain:    res.baseDomain,
+				EnvName:         env.EnvName,
+				ClusterServer:   res.clusterServer,
+				Clusters:        infraClusters,
+				DefaultClusters: res.clusters,
+				BaseDomain:      res.baseDomain,
 			})
 		}
 
@@ -2358,18 +2387,6 @@ func (a *gitOpsPublisherAdapter) RemoveAppEnv(ctx context.Context, projectName, 
 	return a.inner.RemoveAppEnv(ctx, projectName, appName, envName)
 }
 
-// UnpublishProjectApps implements server.GitOpsPublisher (phase 1 of project
-// deletion: app dirs, previews, Kargo CRs — the AppProject stays).
-func (a *gitOpsPublisherAdapter) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	return a.inner.UnpublishProjectApps(ctx, projectName)
-}
-
-// UnpublishProjectInfra implements server.GitOpsPublisher (phase 2 of project
-// deletion: the ArgoCD AppProject).
-func (a *gitOpsPublisherAdapter) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	return a.inner.UnpublishProjectInfra(ctx, projectName)
-}
-
 // argoCDHistoryAdapter bridges kube.ArgoCDStatusReader.GetAppDeploymentHistory
 // to the server.DeploymentHistoryReader interface.
 type argoCDHistoryAdapter struct {
@@ -2538,10 +2555,11 @@ func publishInitialEnvInfra(
 			})
 		}
 		appSetEnvs = append(appSetEnvs, gitops.AppSetEnv{
-			EnvName:       orgEnv.Name,
-			ClusterServer: cluster.APIServer,
-			Clusters:      clusters,
-			BaseDomain:    baseDomain,
+			EnvName:         orgEnv.Name,
+			DefaultClusters: selectClusterTargets(clusters, orgEnv.ResolveDeployTargets()),
+			ClusterServer:   cluster.APIServer,
+			Clusters:        clusters,
+			BaseDomain:      baseDomain,
 		})
 	}
 
@@ -2550,8 +2568,8 @@ func publishInitialEnvInfra(
 		return
 	}
 
-	// Collect project names; fall back to "default" if none exist yet.
-	projectNames := []string{"default"}
+	// Bootstrap shared ApplicationSets without claiming Argo CD’s default project.
+	projectNames := []string{""}
 	if projectStore != nil {
 		if projects, err := projectStore.List(ctx); err == nil && len(projects) > 0 {
 			projectNames = make([]string, 0, len(projects))
@@ -2583,7 +2601,7 @@ func publishInitialEnvInfra(
 // namespace as a Kargo Project namespace. Run at startup so Kargo can authenticate
 // without waiting for a config save or an app publish. Best-effort: per-project
 // failures are logged, not fatal. No-op for a store that is nil/unconfigured.
-func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, gitStore *gitops.ConfigStore, projectStore project.Store, logger *slog.Logger) {
+func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, gitStore *gitops.ConfigStore, projectStore project.Store, kargo *kube.KargoStore, logger *slog.Logger) {
 	if projectStore == nil || (store == nil && gitStore == nil) {
 		return
 	}
@@ -2594,25 +2612,35 @@ func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, git
 	}
 	var ok, failed int
 	for _, p := range projects {
-		ns := gitops.KargoNamespaceForProject(p.Metadata.Name)
-		ferr := false
-		if store != nil {
-			if err := store.EnsureKargoCred(ctx, ns); err != nil {
-				logger.Warn("kargo image cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
-				ferr = true
+		routes, err := kargo.DeliveryRoutes(ctx, p.Metadata.Name)
+		if err != nil {
+			logger.Warn("kargo routes unavailable", "error", err)
+		}
+		targets := []string{p.Metadata.Name}
+		for _, name := range routes {
+			targets = append(targets, name)
+		}
+		for _, target := range targets {
+			ns := gitops.KargoNamespaceForProject(target)
+			ferr := false
+			if store != nil {
+				if err := store.EnsureKargoCred(ctx, ns); err != nil {
+					logger.Warn("kargo image cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
+					ferr = true
+				}
 			}
-		}
-		if gitStore != nil {
-			if err := gitStore.EnsureKargoGitCred(ctx, ns); err != nil {
-				logger.Warn("kargo git cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
-				ferr = true
+			if gitStore != nil {
+				if err := gitStore.EnsureKargoGitCred(ctx, ns); err != nil {
+					logger.Warn("kargo git cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
+					ferr = true
+				}
 			}
+			if ferr {
+				failed++
+				continue
+			}
+			ok++
 		}
-		if ferr {
-			failed++
-			continue
-		}
-		ok++
 	}
 	if ok > 0 || failed > 0 {
 		logger.Info("kargo cred reconcile complete", "provisioned", ok, "failed", failed)
@@ -3273,8 +3301,8 @@ func (a *kargoPromoterAdapter) ObserveValidation(ctx context.Context, project, a
 func (a *kargoPromoterAdapter) PromoteValidationFreight(ctx context.Context, project, app, env, freight string) error {
 	return a.store.PromoteValidationFreight(ctx, project, app, env, freight)
 }
-func (a *kargoPromoterAdapter) ValidationApplicationsReady(ctx context.Context, names []string, present bool) (bool, error) {
-	return a.store.ValidationApplicationsReady(ctx, names, present)
+func (a *kargoPromoterAdapter) ValidationApplicationsReady(ctx context.Context, project, app, env string, present bool) (bool, error) {
+	return a.store.ValidationApplicationsReady(ctx, project, app, env, present)
 }
 func (a *gitOpsPublisherAdapter) SetValidationWorkloads(ctx context.Context, app *domain.App, env *domain.AppEnvironment, active bool) error {
 	if active && !app.Spec.IsComposed() {
@@ -3378,4 +3406,25 @@ func (a *gitOpsPublisherAdapter) RenderReviewValues(ctx context.Context, app *do
 		return nil, err
 	}
 	return a.inner.RenderReviewValues(ctx, app, pub, path, current)
+}
+
+func (a *gitOpsPublisherAdapter) ProjectLayout(ctx context.Context, scope, name, target, review string) (gitops.LayoutPlan, error) {
+	return a.inner.ProjectLayout(ctx, scope, name, target, review)
+}
+
+func (a *gitOpsPublisherAdapter) ProjectExists(ctx context.Context, name string) (bool, error) {
+	return a.inner.ProjectExists(ctx, name)
+}
+
+func connectedProjectLookup(store project.Store) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, name string) (bool, error) {
+		p, err := store.Get(ctx, name)
+		if err != nil {
+			return false, err
+		}
+		return p.Metadata.Connected, nil
+	}
+}
+func (a *gitOpsPublisherAdapter) ProjectCleanup(ctx context.Context, name, action, revision string) (gitops.DeletionPlan, error) {
+	return a.inner.ProjectCleanup(ctx, name, action, revision)
 }

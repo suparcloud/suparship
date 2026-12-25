@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { DraftContext } from "../components/TemplateDraft";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -175,6 +177,7 @@ export function DeveloperValuesSection({
 }) {
   const { user } = useAuth();
   const isOrgAdmin = user?.role === "org_admin";
+  const draft = useContext(DraftContext);
   const inPlace = template.editable === true;
 
   const [editing, setEditing] = useState(false);
@@ -209,16 +212,21 @@ export function DeveloperValuesSection({
   async function saveList(list: ValueField[], successMsg: string) {
     setSaving(true);
     try {
-      const updated = await updateTemplateMetadata(template.name, {
-        developerValues: list,
-      });
+      const updated = await (draft?.stage ?? updateTemplateMetadata)(
+        template.name,
+        {
+          developerValues: list,
+        },
+      );
       onUpdated(updated);
       setRows((updated.developerValues ?? []).map(toRow));
-      toast.success(successMsg);
+      toast.success(draft ? "Developer form added to draft" : successMsg);
       setEditing(false);
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Failed to save developer values",
+        err instanceof ApiError
+          ? err.message
+          : "Failed to save developer values",
       );
     } finally {
       setSaving(false);
@@ -260,7 +268,8 @@ export function DeveloperValuesSection({
 
   const constraintsOf = (f: ValueField): string => {
     const parts: string[] = [];
-    if (f.type === "enum" && f.options?.length) parts.push(f.options.join(" | "));
+    if (f.type === "enum" && f.options?.length)
+      parts.push(f.options.join(" | "));
     if (f.min !== undefined || f.max !== undefined) {
       parts.push(`${f.min ?? "…"}–${f.max ?? "…"}`);
     }
@@ -269,7 +278,10 @@ export function DeveloperValuesSection({
   };
 
   return (
-    <div id="developer-values" className="rounded-xl border border-gray-200 bg-white p-5">
+    <div
+      id="developer-values"
+      className="rounded-xl border border-gray-200 bg-white p-5"
+    >
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold text-gray-900">
@@ -307,7 +319,7 @@ export function DeveloperValuesSection({
               disabled={saving || hasErrors}
               className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
             >
-              {saving ? "Saving…" : "Save"}
+              {saving ? "Saving…" : draft ? "Apply to draft" : "Save"}
             </button>
           </div>
         )}
@@ -514,9 +526,7 @@ export function DeveloperValuesSection({
                   </button>
                 </div>
               </div>
-              {errors[i] && (
-                <p className="text-xs text-red-600">{errors[i]}</p>
-              )}
+              {errors[i] && <p className="text-xs text-red-600">{errors[i]}</p>}
             </div>
           ))}
           <button
@@ -543,11 +553,13 @@ export function DeveloperValuesSection({
             + Add field
           </button>
 
-          <ExposeValuesBrowser
-            templateName={template.name}
-            exposedPaths={exposedPaths}
-            onExpose={(f) => setRows((cur) => [...cur, toRow(f)])}
-          />
+          {!draft?.creating && (
+            <ExposeValuesBrowser
+              templateName={template.name}
+              exposedPaths={exposedPaths}
+              onExpose={(f) => setRows((cur) => [...cur, toRow(f)])}
+            />
+          )}
         </div>
       )}
     </div>
@@ -572,9 +584,9 @@ function ExposeValuesBrowser({
   const [open, setOpen] = useState(false);
   const [envs, setEnvs] = useState<string[] | null>(null);
   const [env, setEnv] = useState("");
-  const [byEnv, setByEnv] = useState<
-    Record<string, Record<string, unknown>>
-  >({});
+  const [byEnv, setByEnv] = useState<Record<string, Record<string, unknown>>>(
+    {},
+  );
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -596,9 +608,7 @@ function ExposeValuesBrowser({
     if (!open || envs === null || byEnv[env] !== undefined) return;
     setLoading(true);
     fetchTemplateEffectiveValues(templateName, env || undefined)
-      .then((res) =>
-        setByEnv((cur) => ({ ...cur, [env]: res.values ?? {} })),
-      )
+      .then((res) => setByEnv((cur) => ({ ...cur, [env]: res.values ?? {} })))
       .catch(() => setByEnv((cur) => ({ ...cur, [env]: {} })))
       .finally(() => setLoading(false));
   }, [open, envs, env, templateName, byEnv]);
@@ -615,9 +625,7 @@ function ExposeValuesBrowser({
         onClick={() => setOpen((o) => !o)}
         className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-gray-600 hover:bg-gray-50"
       >
-        <span>
-          {open ? "▾" : "▸"} Browse effective values to expose fields
-        </span>
+        <span>{open ? "▾" : "▸"} Browse effective values to expose fields</span>
         {open && envs !== null && envs.length > 0 && (
           <select
             value={env}
@@ -645,7 +653,8 @@ function ExposeValuesBrowser({
           ) : (
             rows.map((r, i) => {
               const eligible = r.path !== null && r.kind !== "other";
-              const hasDottedKey = r.path?.some((s) => s.includes(".")) ?? false;
+              const hasDottedKey =
+                r.path?.some((s) => s.includes(".")) ?? false;
               const dotted = r.path?.join(".") ?? "";
               const exposed = eligible && exposedPaths.has(dotted);
               return (

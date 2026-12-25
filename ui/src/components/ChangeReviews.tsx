@@ -1,3 +1,5 @@
+import { useWorkspaceView } from "./WorkspaceCopy";
+import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { ValuesDiff, ArgoDiff } from "./ReviewDiff";
 import { Link } from "react-router-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -18,6 +20,9 @@ function reviewStatus(request: Change) {
 }
 
 export function ChangeReviews({ project, app, environment }: { project: string; app: string; environment: string }) {
+  const catalog = useNativeProjects();
+  const workspace = useWorkspaceView() && catalog.mode === "native";
+  const owner = workspace ? catalog.projects.find(p => p.sourceProject === project && p.sourceApp === app) : undefined;
   const base = `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}/environments/${encodeURIComponent(environment)}/change-requests`;
   const [data, setData] = useState<Response | null>(null);
   const [disabled, setDisabled] = useState(false);
@@ -74,6 +79,9 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
   const peer = data?.identity.user !== current?.author.user;
   const open = items.some(r => r.state === "open" || r.state === "preparing");
   if (!environment) return <p className="p-4 text-slate-600">Select a stable environment to review changes.</p>;
+  if (disabled && workspace) return <p className="p-4 text-slate-600">
+    Reviews are disabled for this environment. {owner ? <Link className="underline" to={nativeProjectPath(owner) + "?tab=settings&environment=" + encodeURIComponent(environment) + "#change-review-settings"}>Configure reviews in project settings</Link> : "Enable reviews in project settings"} after an administrator completes <Link className="underline" to="/settings/org?tab=change-reviews">GitHub and ArgoCD setup</Link>. Direct save remains available.
+  </p>;
   if (disabled) return <p className="p-4 text-slate-600">Optional reviews are not enabled for this app and environment. <Link className="underline" to={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}?tab=settings#change-review-settings`}>Configure reviews in app settings</Link> after an organization administrator completes the <Link className="underline" to="/settings/org?tab=change-reviews">GitHub and ArgoCD setup</Link>. Direct save remains available.</p>;
   return <section className="space-y-5 p-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
@@ -141,7 +149,7 @@ export function ChangeReviews({ project, app, environment }: { project: string; 
     {data?.canEdit && <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
     <details open={!!editing} className="text-sm text-slate-800"><summary className="cursor-pointer font-medium">{editing ? "Edit proposal" : "Quick edit replicas and resources"}</summary><form className="space-y-3 rounded border border-slate-200 p-4" onSubmit={e => { e.preventDefault(); void act(async () => { const created = editing ? await api.patch<Change>(`${base}/${editing.id}`, editing.valuesMode ? {title, values: editedValues(), head: editing.head} : { title, patch: patch(), head: editing.head }) : await api.post<Change>(base, { title, patch: patch() }); setView("Values"); setSelected(created.id); setEditing(null); }, "Change request queued. Its GitOps PR and comparisons will appear here."); }}>
       <label className="block text-sm">Review title <input ref={titleInput} value={title} onChange={e => setTitle(e.target.value)} maxLength={200} className={`${inputClass} ml-2 w-2/3`} placeholder="Increase capacity for production" /></label>
-      {editing?.valuesMode ? <label className="block text-sm">Proposed app values<textarea aria-label="Proposed app values" className={`${inputClass} mt-2 block w-full font-mono`} rows={12} value={valuesText} onChange={e => setValuesText(e.target.value)} /></label> : <div className="grid gap-3 md:grid-cols-3">
+      {editing?.valuesMode ? <label className="block text-sm">{workspace ? "Proposed project values" : "Proposed app values"}<textarea aria-label={workspace ? "Proposed project values" : "Proposed app values"} className={`${inputClass} mt-2 block w-full font-mono`} rows={12} value={valuesText} onChange={e => setValuesText(e.target.value)} /></label> : <div className="grid gap-3 md:grid-cols-3">
         <label className="flex flex-col gap-1 text-sm">Replicas<input type="number" min="0" max="10000" step="1" className={inputClass} value={replicas} onChange={e => setReplicas(e.target.value)} placeholder="Unchanged" /></label>
         <label className="flex flex-col gap-1 text-sm">CPU request<input className={inputClass} value={cpuRequest} onChange={e => setCPURequest(e.target.value)} placeholder="e.g. 100m" /></label>
         <label className="flex flex-col gap-1 text-sm">CPU limit<input className={inputClass} value={cpuLimit} onChange={e => setCPULimit(e.target.value)} placeholder="e.g. 1" /></label>

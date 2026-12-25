@@ -6,3 +6,39 @@
 .component-inspector .cm-editor { background:#f8fbfb; color:#244850; }
 .component-inspector .cm-gutters { background:#eff5f4; border-color:#d8e4e5; }
 .inspector-kicker { text-transform:uppercase; }
+
+.component-inspector.service-inspector { background:white; border-color:#e2e8f0; }
+.service-inspector header, .service-inspector .inspector-content { background:white; }
+.service-inspector header h2 { color:#0f172a; font-size:24px; }
+.service-inspector .inspector-kicker { color:#2563eb; letter-spacing:.08em; font-size:11px; margin-bottom:4px; }
+.service-inspector .component-editor-tabs { overflow-x:auto; border-color:#e2e8f0; }
+.service-inspector .component-editor-tabs button { color:#475569; font-size:14px; font-weight:600; white-space:nowrap; }
+.service-inspector .component-editor-tabs button[aria-pressed=true] { color:#1d4ed8; border-color:#2563eb; }
+.service-inspector .cm-editor { background:white; color:#0f172a; }
+.service-inspector .cm-gutters { background:#f8fafc; border-color:#e2e8f0; }
+.service-inspector .text-gray-400 { color:#64748b; }
+.service-inspector .inspector-content button.bg-gray-900 { background:#1d4ed8; }
+body:has(.service-inspector:not([hidden])) button[aria-controls="assistant-widget"][aria-expanded=false] { display:none; }
+.component-inspector.service-inspector {
+  inset:0 0 0 auto;
+  max-width:100vw;
+  border-radius:14px 0 0 14px;
+  box-shadow:-8px 0 32px #18394816, 0 0 0 100vmax #18394824;
+}
+.service-inspector.wide { max-width:min(1240px,100vw); }
+.service-inspector .inspector-content { padding:18px 24px 0; }
+.service-inspector .component-editor-tabs { margin-bottom:18px; }
+.service-editor-grid { display:grid; gap:18px; grid-template-columns:minmax(0,1fr); }
+.service-editor-grid > div { border:1px solid #dfe5ef; border-radius:12px; padding:16px; }
+.service-inspector [data-origin] { border:0; border-left:3px solid transparent; padding:10px 12px; }
+.service-inspector [data-origin=override] { border-color:#245ce6; background:#edf3ff; }
+.service-inspector [data-origin] input,.service-inspector [data-origin] select { width:100%; max-width:none; font:inherit; font-size:14px; padding:8px 10px; background:white; }
+.service-inspector [data-origin] span.font-medium { font-size:14px; }
+.service-editor-grid pre { margin-top:10px; padding:14px; max-height:36vh; overflow:auto; font-size:12px; color:#193457; background:#f5f8fc; border-radius:8px; }
+.service-review { position:sticky; bottom:0; z-index:5; display:flex; gap:12px; align-items:center; justify-content:space-between; background:white; color:#52647c; font-size:13px; padding:16px 0; border-top:1px solid #e2e8f0; margin-top:16px; }
+.draft-workspace:has(.service-inspector:not([hidden]) .service-review) + .component-draft-bar { display:none; }
+@media(min-width:900px) {
+  .service-inspector.wide .service-editor-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .service-inspector.wide .service-editor-grid > div:last-child { position:sticky; top:0; align-self:start; }
+  .service-inspector.wide .service-editor-grid > div:last-child pre { max-height:58vh; }
+}

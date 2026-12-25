@@ -360,3 +360,56 @@ func TestCDObservationConfiguredAlertDelay(t *testing.T) {
 		})
 	}
 }
+
+func TestStageSuccessOncePerHealthyFreight(t *testing.T) {
+	app := &domain.App{Name: "voiceai-lk-sh", ProjectName: "voiceai"}
+	state := newCDOutbox()
+	stage := KargoStageStatusResult{EnvName: "production", CurrentFreight: "69bd0e70-first", PromotionName: "one", Phase: "Steady", Health: "Healthy"}
+	key := stageCDObservation(app, stage).key
+	// Simulate an existing installation before the new field was introduced.
+	state.Observed[key] = cdObservation{Release: stage.CurrentFreight, State: stageCDObservation(app, stage).state}
+	poll := func(want string) {
+		t.Helper()
+		obs := stageCDObservation(app, stage)
+		obs.successEnabled = true
+		applyCDObservation(state, obs)
+		if got := state.Pending[key].Event.Kind; got != want {
+			t.Fatalf("stage %+v queued %q, want %q", stage, got, want)
+		}
+		delete(state.Pending, key)
+	}
+	stage.Phase = ""
+	poll("")
+	client := kubefake.NewSimpleClientset()
+	if err := mutateCDOutbox(context.Background(), client, func(dst *cdOutbox) bool { *dst = *state; return true }); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := loadCDOutbox(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state = restored
+	stage.Phase = "Steady"
+	poll("")
+	stage.PromotionName = "retry"
+	stage.Phase = "Promoting"
+	poll("")
+	stage.Phase = "Steady"
+	poll("")
+	stage.Health = "Unknown"
+	stage.CurrentFreight = "69bd0e70-second"
+	poll("")
+	stage.Health = "Healthy"
+	poll("success")
+	poll("")
+	stage.CurrentFreight = "69bd0e70-first"
+	poll("success")
+	stage.Phase = "Failed"
+	poll("failure")
+	prev := state.Observed[key]
+	prev.FailureNotified = true
+	state.Observed[key] = prev
+	stage.Phase = "Steady"
+	poll("recovery")
+	poll("")
+}

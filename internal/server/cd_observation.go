@@ -12,8 +12,9 @@ import (
 func stageCDObservation(app *domain.App, stage KargoStageStatusResult) cdLiveObservation {
 	terminal := strings.EqualFold(stage.Phase, "Failed") || strings.EqualFold(stage.Phase, "Errored")
 	healthy := strings.EqualFold(stage.Health, "Healthy") && strings.EqualFold(stage.Phase, "Steady") && stage.Issue == ""
+	idle := stage.Issue == "" && (stage.Phase == "Idle" || stage.Phase == "Cleaning")
 	active := stage.CurrentFreight != "" || strings.EqualFold(stage.Phase, "Promoting")
-	failed := terminal || stage.Issue != "" || strings.EqualFold(stage.Health, "Unhealthy") || (active && !healthy && !strings.EqualFold(stage.Health, "Suspended"))
+	failed := !idle && (terminal || stage.Issue != "" || strings.EqualFold(stage.Health, "Unhealthy") || (active && !healthy && !strings.EqualFold(stage.Health, "Suspended")))
 	phase, health := stage.Phase, stage.Health
 	if phase == "" {
 		phase = "Awaiting status"
@@ -38,8 +39,24 @@ func stageCDObservation(app *domain.App, stage KargoStageStatusResult) cdLiveObs
 	if !healthy {
 		message += "\nNext: open this app and environment in Suparship → CD pipeline. Inspect the Kargo promotion step and ArgoCD Application sync conditions. If sync succeeded, check pod events, image pulls, readiness probes, and ExternalSecret status."
 	}
-	event := cdNotification{Environment: stage.EnvName, Message: message}
-	return cdLiveObservation{promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
+	detail := phase
+	if stage.CurrentFreight != "" {
+		freight := stage.CurrentFreight
+		if len(freight) == 40 && strings.Trim(freight, "0123456789abcdef") == "" {
+			freight = freight[:8]
+		}
+		detail = "Freight " + freight
+		if !healthy {
+			detail += " · " + phase
+		}
+	}
+	if stage.Issue != "" {
+		detail += " · " + notificationDetail(stage.Issue)
+	} else if !healthy && health != "Healthy" {
+		detail += " · " + health
+	}
+	event := cdNotification{Environment: stage.EnvName, Message: message, SlackDetail: detail}
+	return cdLiveObservation{kargoStage: true, idle: idle, promotion: stage.PromotionName, app: app, key: notificationKey(app, event), state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), release: stage.CurrentFreight, event: event, failed: failed, healthy: healthy, terminal: terminal}
 }
 
 func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObservation {
@@ -75,7 +92,11 @@ func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObs
 	if !healthy {
 		message += "\nNext: open this app and environment in Suparship → Deployments and Logs. Check ArgoCD sync errors, pod events/readiness, image pulls, and ExternalSecret status."
 	}
-	event := cdNotification{Environment: env.EnvName, Tag: tag, PullRequest: env.PullRequest, URLs: env.URLs, Message: message}
+	detail := fmt.Sprintf("%s · %d/%d ready", env.Status.Phase, env.Status.Available, env.Status.Replicas)
+	if !healthy && len(env.Status.Diagnostics) > 0 {
+		detail += " · " + notificationDetail(env.Status.Diagnostics[0].Title)
+	}
+	event := cdNotification{SlackDetail: detail, Environment: env.EnvName, Tag: tag, PullRequest: env.PullRequest, URLs: env.URLs, Message: message}
 	if env.EnvType == domain.AppEnvPreview {
 		event.Kind = "preview-status"
 	}

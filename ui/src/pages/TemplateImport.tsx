@@ -1,13 +1,14 @@
+import { TemplateBuilder } from "./TemplateBuilder";
+import { useOutletContext, Link } from "react-router-dom";
+import { useAuth } from "../lib/AuthContext";
+import { drafts, draftKey, type Draft } from "../components/TemplateDraft";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { parse, stringify } from "yaml";
 
 import { ApiError } from "../lib/api";
-import {
-  importTemplate,
-  importTemplatePreview,
-} from "../lib/templates";
+import { importTemplate, importTemplatePreview } from "../lib/templates";
 import type { TemplateImportPreview } from "../types";
 
 // kibibyteFmt formats a byte count for the chart-files panel; charts are
@@ -47,6 +48,12 @@ function parseSpec(yaml: string): {
 
 export function TemplateImport() {
   const navigate = useNavigate();
+  const builder = useOutletContext<boolean>();
+  const { user } = useAuth();
+  const key = draftKey(user?.username ?? "");
+  const [started, start] = useState<Draft | undefined>(() =>
+    builder ? drafts.get(key) : undefined,
+  );
 
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<TemplateImportPreview | null>(null);
@@ -112,9 +119,11 @@ export function TemplateImport() {
     } catch {
       doc = {};
     }
-    const spec = (doc.spec && typeof doc.spec === "object"
-      ? (doc.spec as Record<string, unknown>)
-      : {}) as Record<string, unknown>;
+    const spec = (
+      doc.spec && typeof doc.spec === "object"
+        ? (doc.spec as Record<string, unknown>)
+        : {}
+    ) as Record<string, unknown>;
     spec.title = title.trim();
     spec.category = category.trim();
     if (description.trim()) spec.description = description.trim();
@@ -147,6 +156,52 @@ export function TemplateImport() {
     setError(null);
     try {
       const templateYAML = rawMode ? editedYAML : buildYAML();
+      if (builder) {
+        const { metadata, spec } = parse(templateYAML);
+        if (
+          !metadata?.name ||
+          !metadata.version ||
+          !spec?.title ||
+          !spec.category
+        )
+          throw Error("Include a template name, version, title and category.");
+        if (
+          ![metadata.name, spec.title, spec.category].every(
+            (v) => typeof v === "string" && v.trim(),
+          ) ||
+          [spec.developerValues, spec.images, spec.secretInputs].some(
+            (list) =>
+              list != null &&
+              (!Array.isArray(list) ||
+                list.some((item) => !item || typeof item !== "object")),
+          ) ||
+          spec.developerValues?.some(
+            (field: { path: unknown; options?: unknown; mirrors?: unknown }) =>
+              typeof field.path !== "string" ||
+              !Array.isArray(field.options ?? []) ||
+              !Array.isArray(field.mirrors ?? []),
+          )
+        )
+          throw Error("Check the metadata and field lists in template.yaml.");
+        const next: Draft = {
+          base: {
+            ...spec,
+            name: metadata.name,
+            version: String(metadata.version),
+            engine: "helm",
+            editable: true,
+            inputs: [],
+            advancedInputs: [],
+            secretInputs: spec.secretInputs ?? [],
+            presets: [],
+          },
+          upload: { file, yaml: templateYAML },
+          patch: {},
+        };
+        drafts.set(key, next);
+        start(next);
+        return;
+      }
       const result = await importTemplate(file, templateYAML);
       toast.success(`Imported ${result.name} v${result.version}`);
       navigate(`/templates/${encodeURIComponent(result.name)}`);
@@ -171,16 +226,34 @@ export function TemplateImport() {
     handlePreview(f);
   }
 
+  if (builder && started)
+    return (
+      <TemplateBuilder
+        base={started.base}
+        upload={started.upload}
+        onBack={() => start(undefined)}
+      />
+    );
   return (
     <div className="space-y-6">
+      {builder && (
+        <div className="tb-row">
+          <Link to="/templates">← Templates</Link>
+          <Link className="tb-secondary" to="/templates/sources">
+            External sources →
+          </Link>
+        </div>
+      )}
       <div>
         <h1 className="text-2xl font-semibold text-gray-900">
-          Import a Helm chart
+          {builder
+            ? "Template builder · Import a Helm chart"
+            : "Import a Helm chart"}
         </h1>
         <p className="mt-1 text-sm text-gray-500">
           Upload a packaged chart (.tgz). suparship reads Chart.yaml +
-          values.schema.json (or values.yaml) and generates a starter
-          template you can review before saving.
+          values.schema.json (or values.yaml) and generates a starter template
+          you can review before saving.
         </p>
       </div>
 
@@ -189,7 +262,10 @@ export function TemplateImport() {
           Chart archive
         </label>
         <p className="mt-1 text-xs text-gray-500">
-          Run <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono">helm package ./your-chart</code>{" "}
+          Run{" "}
+          <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono">
+            helm package ./your-chart
+          </code>{" "}
           to produce a .tgz, then upload it here.
         </p>
         <input
@@ -201,7 +277,8 @@ export function TemplateImport() {
         />
         {file && (
           <p className="mt-2 text-xs text-gray-500">
-            Selected: <span className="font-mono">{file.name}</span> ({kibibyteFmt(file.size)})
+            Selected: <span className="font-mono">{file.name}</span> (
+            {kibibyteFmt(file.size)})
           </p>
         )}
       </div>
@@ -254,7 +331,9 @@ export function TemplateImport() {
             <div className="mt-4 space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <label className="block">
-                  <span className="text-sm font-medium text-gray-900">Title</span>
+                  <span className="text-sm font-medium text-gray-900">
+                    Title
+                  </span>
                   <input
                     type="text"
                     value={title}
@@ -263,7 +342,9 @@ export function TemplateImport() {
                   />
                 </label>
                 <label className="block">
-                  <span className="text-sm font-medium text-gray-900">Category</span>
+                  <span className="text-sm font-medium text-gray-900">
+                    Category
+                  </span>
                   <input
                     type="text"
                     value={category}
@@ -274,7 +355,9 @@ export function TemplateImport() {
                 </label>
               </div>
               <label className="block">
-                <span className="text-sm font-medium text-gray-900">Description</span>
+                <span className="text-sm font-medium text-gray-900">
+                  Description
+                </span>
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
@@ -299,7 +382,8 @@ export function TemplateImport() {
                     <span className="font-medium text-gray-900">Canonical</span>
                     <span className="block text-xs text-gray-500">
                       suparship-common contract — the platform injects the
-                      app/platform/components schema and the inferred inputs apply.
+                      app/platform/components schema and the inferred inputs
+                      apply.
                     </span>
                   </span>
                 </label>
@@ -317,9 +401,10 @@ export function TemplateImport() {
                     </span>
                     <span className="block text-xs text-gray-500">
                       The chart brings its own values; the platform only exposes
-                      metadata tokens (<code className="font-mono">{`((platform.*))`}</code>,{" "}
-                      <code className="font-mono">{`((vars.*))`}</code>). Drops the
-                      inferred inputs/mappings.
+                      metadata tokens (
+                      <code className="font-mono">{`((platform.*))`}</code>,{" "}
+                      <code className="font-mono">{`((vars.*))`}</code>). Drops
+                      the inferred inputs/mappings.
                     </span>
                   </span>
                 </label>
@@ -354,7 +439,11 @@ export function TemplateImport() {
             }
             className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-50"
           >
-            {saving ? "Saving…" : "Save template"}
+            {saving
+              ? "Saving…"
+              : builder
+                ? "Continue to builder"
+                : "Save template"}
           </button>
         </div>
       )}
@@ -371,30 +460,43 @@ function PreviewPanel({ preview }: { preview: TemplateImportPreview }) {
       </h2>
       <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
         <div>
-          <dt className="text-xs uppercase tracking-wide text-gray-400">Chart</dt>
+          <dt className="text-xs uppercase tracking-wide text-gray-400">
+            Chart
+          </dt>
           <dd className="mt-1 font-mono text-gray-900">{s.chartName}</dd>
         </div>
         <div>
-          <dt className="text-xs uppercase tracking-wide text-gray-400">Version</dt>
-          <dd className="mt-1 font-mono text-gray-900">{s.chartVersion || "—"}</dd>
+          <dt className="text-xs uppercase tracking-wide text-gray-400">
+            Version
+          </dt>
+          <dd className="mt-1 font-mono text-gray-900">
+            {s.chartVersion || "—"}
+          </dd>
         </div>
         <div>
-          <dt className="text-xs uppercase tracking-wide text-gray-400">Schema</dt>
+          <dt className="text-xs uppercase tracking-wide text-gray-400">
+            Schema
+          </dt>
           <dd className="mt-1 text-gray-900">
             {s.hasSchema ? "values.schema.json" : "values.yaml (inferred)"}
           </dd>
         </div>
         <div>
-          <dt className="text-xs uppercase tracking-wide text-gray-400">Inputs</dt>
+          <dt className="text-xs uppercase tracking-wide text-gray-400">
+            Inputs
+          </dt>
           <dd className="mt-1 text-gray-900">
-            {s.inputCount} input{s.inputCount === 1 ? "" : "s"}, {s.mappingCount} mapping
+            {s.inputCount} input{s.inputCount === 1 ? "" : "s"},{" "}
+            {s.mappingCount} mapping
             {s.mappingCount === 1 ? "" : "s"}, {s.imageCount} image
             {s.imageCount === 1 ? "" : "s"}
           </dd>
         </div>
       </dl>
       {s.description && (
-        <p className="mt-4 text-sm leading-relaxed text-gray-600">{s.description}</p>
+        <p className="mt-4 text-sm leading-relaxed text-gray-600">
+          {s.description}
+        </p>
       )}
       {preview.chartFiles.length > 0 && (
         <details className="mt-5">
@@ -405,7 +507,9 @@ function PreviewPanel({ preview }: { preview: TemplateImportPreview }) {
             {preview.chartFiles.map((f) => (
               <li key={f.path} className="flex justify-between gap-3">
                 <span className="truncate">{f.path}</span>
-                <span className="shrink-0 text-gray-400">{kibibyteFmt(f.size)}</span>
+                <span className="shrink-0 text-gray-400">
+                  {kibibyteFmt(f.size)}
+                </span>
               </li>
             ))}
           </ul>

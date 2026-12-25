@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -389,4 +390,40 @@ func (r *ArgoCDStatusReader) PreparedApplicationSetReady(ctx context.Context, en
 		}
 	}
 	return nil
+}
+
+// EnvironmentApplications reads the actual names across shared, split and
+// renamed AppProjects. Source labels survive an AppProject migration.
+func (r *ArgoCDStatusReader) EnvironmentApplications(ctx context.Context, project, app, env string) ([]unstructured.Unstructured, error) {
+	selector := labels.Set{"suparship.io/project": project, "suparship.io/app": app, "suparship.io/env": env}.String()
+	list, err := r.dynamic.Resource(argoCDAppGVR).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// ProjectExists includes AppProjects without any Applications.
+func (r *ArgoCDStatusReader) ProjectExists(ctx context.Context, name string) (bool, error) {
+	_, err := r.dynamic.Resource(appProjectGVR).Namespace(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// CanRemoveProject requires both live ownership and no remaining consumers.
+func (r *ArgoCDStatusReader) CanRemoveProject(ctx context.Context, name string) (bool, error) {
+	obj, err := r.dynamic.Resource(appProjectGVR).Namespace(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if err == nil {
+		labels := obj.GetLabels()
+		if labels["app.kubernetes.io/managed-by"] != "suparship" || labels["suparship.io/project"] != name {
+			return false, nil
+		}
+	}
+	count, err := r.CountProjectApplications(ctx, name)
+	return count == 0, err
 }

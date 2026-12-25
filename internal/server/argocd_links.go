@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/gitops"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 type argoLink struct {
@@ -49,12 +51,76 @@ func (ah *appHandler) handleArgoLinks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ah.argoLinks(ctx, base, app, env))
 }
 
+type environmentApplicationReader interface {
+	EnvironmentApplications(context.Context, string, string, string) ([]unstructured.Unstructured, error)
+}
+
+func applicationURL(base, namespace, name string) string {
+	return strings.TrimRight(base, "/") + "/applications/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+}
+
+func liveArgoLinks(base string, app *domain.App, items []unstructured.Unstructured) []argoLink {
+	links := []argoLink{}
+	for i := range items {
+		obj := &items[i]
+		if obj.GetDeletionTimestamp() != nil {
+			continue
+		}
+		labels := obj.GetLabels()
+		cluster := labels["suparship.io/cluster"]
+		if cluster == "" || obj.GetNamespace() == "" {
+			continue
+		}
+		// Stateful Applications may lack a service label. The Helm release
+		// identifies their service even when the Application was renamed.
+		sources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "sources")
+		var components []string
+		for _, raw := range sources {
+			source, _ := raw.(map[string]any)
+			release, _, _ := unstructured.NestedString(source, "helm", "releaseName")
+			if component, ok := strings.CutPrefix(release, app.Name+"-"); ok && component != "" {
+				components = append(components, component)
+			}
+		}
+		if len(components) == 0 {
+			continue
+		} // Platform companions have no component releases.
+		dedicated := labels["suparship.io/service"] != "" || labels[gitops.NativeProjectLabel] != ""
+		if len(components) == 1 {
+			for _, c := range app.Spec.Components {
+				if c.Name == components[0] && c.Stateful {
+					dedicated = true
+				}
+			}
+		}
+		links = append(links, argoLink{Cluster: cluster, Name: obj.GetName(), Components: components, Dedicated: dedicated, URL: applicationURL(base, obj.GetNamespace(), obj.GetName())})
+	}
+	sort.Slice(links, func(i, j int) bool {
+		if links[i].Cluster != links[j].Cluster {
+			return links[i].Cluster < links[j].Cluster
+		}
+		return links[i].Name < links[j].Name
+	})
+	return links
+}
+
 func (ah *appHandler) argoLinks(ctx context.Context, base string, app *domain.App, env *domain.AppEnvironment) []argoLink {
 	preview := env.EnvType == domain.AppEnvPreview
 	var targets []argoClusterApp
 	if preview {
 		targets = []argoClusterApp{{cluster: env.EnvName, name: app.Name + "-" + env.EnvName}}
 	} else {
+		if reader, ok := ah.argoAppGate.(environmentApplicationReader); ok && app.Spec.IsComposed() {
+			items, err := reader.EnvironmentApplications(ctx, app.ProjectName, app.Name, env.EnvName)
+			if err == nil {
+				if links := liveArgoLinks(base, app, items); len(links) > 0 {
+					return links
+				}
+			}
+			if app.TargetProject != "" {
+				return []argoLink{}
+			}
+		}
 		targets = ah.argoAppNamesForEnv(ctx, app.ProjectName, app.Name, env.EnvName)
 		app = domain.AppForReleaseValidation(app, env.EnvName)
 	}
@@ -82,7 +148,7 @@ func (ah *appHandler) argoLinks(ctx context.Context, base string, app *domain.Ap
 				Dedicated:  name != target.name,
 				Cluster:    target.cluster,
 				Name:       name,
-				URL:        strings.TrimRight(base, "/") + "/applications/argocd/" + url.PathEscape(name),
+				URL:        applicationURL(base, "argocd", name),
 				Components: components,
 			})
 		}

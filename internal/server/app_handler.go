@@ -39,6 +39,8 @@ import (
 // projectStore is non-nil. The logs route is registered when logsProvider
 // is non-nil.
 type appHandler struct {
+	resources           resourceHistory
+	releaseRunner       http.HandlerFunc
 	platformCredentials secrets.PlatformCredentialStore
 	appStore            domain.AppStore
 	cdNotifications     cdNotificationState
@@ -678,6 +680,27 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// Edit-composed: replace the component list (add / remove / retemplate).
 	// Applied FIRST so the per-component config/values blocks below operate on the
 	// new set. The publisher prunes the stale-mode tree if this flips composed↔single.
+	if req.RemoveComponent != "" {
+		// Delete by identity against the current spec, preserving sibling pins,
+		// image bindings and configuration that the UI summary does not expose.
+		if req.Components != nil || len(prevComponents) <= 1 {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "The last service belongs to the project. Delete the project from its settings instead."})
+			return
+		}
+		remaining := make([]domain.ComponentSpec, 0, len(prevComponents)-1)
+		for _, c := range prevComponents {
+			if c.Name != req.RemoveComponent {
+				remaining = append(remaining, c)
+			}
+		}
+		if len(remaining) == len(prevComponents) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "service not found"})
+			return
+		}
+		app.Spec.Components = remaining
+		pruneRemovedComponentEnvState(&app.Spec)
+		app.Spec.SyncPrimaryTemplate()
+	}
 	if req.Components != nil {
 		// Hand the resolver the current components so an edit preserves each
 		// existing pin instead of re-pinning to whatever the registry now holds.
@@ -1049,6 +1072,10 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// request validation already ran synchronously above, so bad input still
 	// fails fast even in async mode.
 	op := func(ctx context.Context) (status int, result any, opErr error) {
+		revision := app.StoreVersion
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			ctx = kube.TrackPublication(ctx, revision)
+		}
 		if addedValidationEnv != nil {
 			if err := ah.appStore.SaveAppEnvironment(ctx, projectName, addedValidationEnv); err != nil {
 				return http.StatusInternalServerError, nil, fmt.Errorf("save validation environment: %w", err)
@@ -1065,6 +1092,18 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			return http.StatusInternalServerError, nil, errors.New("failed to save app")
 		}
 
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			defer func() {
+				if recoverValue := recover(); recoverValue != nil {
+					panic(recoverValue)
+				}
+				finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if err := kube.NewK8sAppStore(ah.kubeClient).FinishPublication(finish, projectName, appName, revision); err != nil {
+					status, result, opErr = http.StatusConflict, nil, errors.New("check publication status before retrying")
+				}
+			}()
+		}
 		// Re-publish so values.yaml reflects the new inputs (best-effort with
 		// rollback, mirroring upgrade-template). Skip cleanly when no publisher.
 		if ah.gitOpsPublisher != nil {
@@ -1100,9 +1139,14 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				if publishErr == nil {
 					publishErr = ah.publishPreviewsBatch(ctx, targets)
 				}
+			} else if target := stagingClusterUpdate(req, allEnvs); target != nil {
+				publishErr = ah.gitOpsPublisher.PublishAppEnv(ctx, app, target)
 			} else {
-				ah.ensureAppNamespaces(ctx, app, stableEnvs)
-				publishErr = ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs)
+				focus := editedEnvironments(req)
+				if len(focus) == 0 {
+					ah.ensureAppNamespaces(ctx, app, stableEnvs)
+				}
+				publishErr = ah.gitOpsPublisher.PublishApp(gitops.FocusEnvironments(ctx, focus), app, stableEnvs)
 			}
 			if err := publishErr; err != nil {
 				app.Spec.DeploymentAlertDelayMinutes = prevAlertDelay
@@ -1126,8 +1170,14 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				return http.StatusInternalServerError, nil, fmt.Errorf("remove disabled validation instance: %w", err)
 			}
 		}
-		saved, _ := ah.appStore.GetApp(ctx, projectName, appName)
-		savedEnvs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		saved, err := ah.appStore.GetApp(ctx, projectName, appName)
+		if err != nil || saved == nil {
+			return http.StatusServiceUnavailable, nil, fmt.Errorf("update applied but app refresh failed; reload before retrying")
+		}
+		savedEnvs, err := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		if err != nil {
+			return http.StatusServiceUnavailable, nil, fmt.Errorf("update applied but environment refresh failed: %w", err)
+		}
 		if ah.gitOpsPublisher != nil {
 			ah.appConfigurationChanged(r, req)
 		}
@@ -1162,31 +1212,38 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteApp handles DELETE /api/v1/projects/{project}/apps/{app}.
 //
-// It deletes the app and all its environment instances from the store, then
-// removes the corresponding GitOps manifests from the repository. The GitOps
-// removal is best-effort — a failure there does not roll back the store delete.
+// Clean up verified GitOps files first so failures leave a retryable app.
 func (ah *appHandler) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 	projectName := r.PathValue("project")
 	appName := r.PathValue("app")
 
-	if _, err := ah.appStore.GetApp(r.Context(), projectName, appName); err != nil {
+	app, err := ah.appStore.GetApp(r.Context(), projectName, appName)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{
 			Error: "app \"" + appName + "\" not found in project \"" + projectName + "\"",
 		})
 		return
 	}
 
+	if app.LegacyService && ah.projectStore != nil {
+		deleteService(w, r, ah.projectStore, projectName, appName, ah.auditor)
+		return
+	}
+	if ah.kubeClient != nil {
+		if err := kube.NewK8sAppStore(ah.kubeClient).CheckDelete(r.Context(), projectName, appName); err != nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Resolve project migration or publication before deleting this project."})
+			return
+		}
+	}
+	if ah.gitOpsPublisher != nil && r.URL.Query().Get("detach") != "true" {
+		if err := ah.gitOpsPublisher.UnpublishApp(r.Context(), projectName, appName); err != nil {
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "GitOps cleanup failed. The app record was retained for retry."})
+			return
+		}
+	}
 	if err := ah.appStore.DeleteApp(r.Context(), projectName, appName); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete app"})
 		return
-	}
-
-	if ah.gitOpsPublisher != nil {
-		if err := ah.gitOpsPublisher.UnpublishApp(r.Context(), projectName, appName); err != nil {
-			slog.Error("gitops unpublish failed — app deleted from store but git not updated",
-				"project", projectName, "app", appName, "error", err,
-			)
-		}
 	}
 
 	recordAudit(r.Context(), ah.auditor, "app.delete", projectName, appName, audit.ResultSuccess, nil)
@@ -1687,6 +1744,12 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	var getErr error
 	prior, getErr = ah.appStore.GetAppEnvironment(ctx, a.ProjectName, a.Name, previewName)
 	existed = getErr == nil
+	if existed && (prior.EnvType != domain.AppEnvPreview || prior.AppName != a.Name || prior.ProjectName != a.ProjectName || prior.EnvName != previewName) {
+		return nil, nil, nil, false, fmt.Errorf("preview name conflicts with an existing environment")
+	}
+	if existed && prior.BaseEnv != "" && prior.BaseEnv != baseEnv {
+		return nil, nil, nil, false, fmt.Errorf("delete the preview before changing its base environment")
+	}
 
 	urls := []string{}
 	if inst.URL != "" {
@@ -1801,6 +1864,12 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 	// (must be a real stable env), else the first stable env by promotion order
 	// (conventionally staging). The preview reuses this env's cluster + vault.
 	stableEnvs := ah.stableEnvsFromOrg(r.Context(), a)
+	for _, stable := range stableEnvs {
+		if stable.EnvName == sanitized {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "preview name conflicts with a stable environment"})
+			return
+		}
+	}
 	baseEnv := req.BaseEnv
 	if baseEnv == "" {
 		if len(stableEnvs) > 0 {
@@ -4597,6 +4666,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	if env.BaseEnv != "" {
 		routeEnv = env.BaseEnv
 	}
+	env.Status.Clusters = nil
 	clients, unreachable, routed := ah.workloadClustersForEnv(ctx, env.ProjectName, appName, routeEnv)
 
 	// instances are each component's workload identity: the app.kubernetes.io/
@@ -4666,6 +4736,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	}
 
 	for _, name := range unreachable {
+		env.Status.Clusters = append(env.Status.Clusters, domain.ClusterRuntimeStatus{ClusterRef: name, Phase: domain.StatusUnknown})
 		env.Status.Diagnostics = append(env.Status.Diagnostics, domain.Diagnostic{
 			Source:  "runtime",
 			Level:   domain.DiagnosticWarning,
@@ -4704,6 +4775,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	got := false
 	for i, nc := range clients {
 		byComp := perCluster[i]
+		env.Status.Clusters = append(env.Status.Clusters, clusterObservation(nc.name, instances, byComp))
 		if len(byComp) == 0 {
 			continue
 		}
@@ -4716,7 +4788,9 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 				compAgg[comp] = cur
 			}
 			mergeRuntime(cur, info)
-			mergeRuntime(clusterAgg, info)
+			if !slices.ContainsFunc(instances, func(w domain.WorkloadInstance) bool { return w.Component == comp && w.OneShot }) {
+				mergeRuntime(clusterAgg, info)
+			}
 		}
 		if len(clients) > 1 {
 			env.Status.Diagnostics = append(env.Status.Diagnostics, domain.Diagnostic{
@@ -4774,12 +4848,7 @@ func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appNam
 // succeeded for. The fallback name is the instance itself: a composed component's
 // workload fullname IS {app}-{component}, so the name-based fallback still resolves.
 //
-// One-shot components (job/cron) are skipped entirely: they have no steady-state
-// running pods, so a running-replica read would report "not deployed" — dragging
-// the composed app's worst-of aggregate down and showing the component itself as
-// undeployed. Omitting them keeps them out of the aggregate and the per-component
-// list, so the UI renders their row at the app's phase with "—" replicas. A
-// failed migration still surfaces via the app's ArgoCD sync diagnostics.
+// Standalone Jobs contribute component results only, never replica health.
 func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace string, instances []domain.WorkloadInstance, owners ...string) map[string]*runtime.RuntimeInfo {
 	if len(owners) > 0 {
 		kp = kp.WithApplicationScope(owners...)
@@ -4788,6 +4857,14 @@ func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace 
 	runBounded(len(instances), 4, func(i int) {
 		wi := instances[i]
 		if wi.OneShot {
+			if len(instances) > 1 {
+				info, err := kp.LatestJobRuntime(ctx, namespace, wi.Instance)
+				if err != nil {
+					markProjectionFailure(ctx, err)
+					return
+				}
+				infos[i] = info
+			}
 			return
 		}
 		info, err := kp.GetAppRuntime(ctx, namespace, wi.Instance, wi.Instance)
@@ -4831,6 +4908,49 @@ func mergeRuntime(dst, src *runtime.RuntimeInfo) {
 	}
 }
 
+func componentObservation(name string, info *runtime.RuntimeInfo) domain.ComponentRuntimeStatus {
+	return domain.ComponentRuntimeStatus{
+		Component: name,
+		Phase:     info.Status,
+		Replicas:  info.Replicas,
+		Available: info.Available,
+		Image:     info.Image,
+		Tag:       imageTagFromRef(info.Image),
+	}
+}
+
+// clusterObservation uses only this target's live workloads, never an
+// environment release or a sibling cluster's measurements.
+func clusterObservation(name string, instances []domain.WorkloadInstance, byComp map[string]*runtime.RuntimeInfo) domain.ClusterRuntimeStatus {
+	out := domain.ClusterRuntimeStatus{ClusterRef: name, Phase: domain.StatusUnknown}
+	agg := &runtime.RuntimeInfo{Status: runtime.StatusHealthy}
+	for _, wi := range instances {
+		info := byComp[wi.Component]
+		if info == nil {
+			if !wi.OneShot {
+				mergeRuntime(agg, &runtime.RuntimeInfo{Status: runtime.StatusUnknown})
+				out.Phase = agg.Status
+			}
+			continue
+		}
+		if wi.OneShot {
+			out.Components = append(out.Components, componentObservation(wi.Component, info))
+			continue
+		}
+		mergeRuntime(agg, info)
+		out.Phase = agg.Status
+		if len(instances) == 1 {
+			out.Image = info.Image
+			out.Tag = imageTagFromRef(info.Image)
+		}
+		if wi.Component != "" {
+			out.Components = append(out.Components, componentObservation(wi.Component, info))
+		}
+	}
+	out.Replicas, out.Available, out.LastDeployed = agg.Replicas, agg.Available, agg.LastDeployed
+	return out
+}
+
 // applyComponentRuntimes aggregates per-component infos into the env-level status
 // (worst-of phase, summed replicas) and, for a composed app (>1 component),
 // records the per-component breakdown on env.Status.Components. No-op when no
@@ -4844,17 +4964,12 @@ func (ah *appHandler) applyComponentRuntimes(env *domain.AppEnvironment, instanc
 		if info == nil {
 			continue
 		}
-		got = true
-		mergeRuntime(agg, info)
+		if !wi.OneShot {
+			got = true
+			mergeRuntime(agg, info)
+		}
 		if len(instances) > 1 {
-			comps = append(comps, domain.ComponentRuntimeStatus{
-				Component: wi.Component,
-				Phase:     info.Status,
-				Replicas:  info.Replicas,
-				Available: info.Available,
-				Image:     info.Image,
-				Tag:       imageTagFromRef(info.Image),
-			})
+			comps = append(comps, componentObservation(wi.Component, info))
 		}
 	}
 	if !got {
@@ -5354,6 +5469,7 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 	envDTOs := buildEnvSummaryDTOs(app, envs)
 
 	return AppDetailDTO{
+		LegacyService:               app.LegacyService,
 		DeploymentAlertDelayMinutes: app.Spec.DeploymentAlertDelayMinutes,
 		SlackChannel:                app.Spec.SlackChannel,
 		GitHubRepository:            app.Spec.GitHubRepository,
@@ -5540,6 +5656,7 @@ func appEnvToDTO(env *domain.AppEnvironment) AppEnvironmentSummaryDTO {
 
 func appRuntimeStatusDTO(s domain.AppRuntimeStatus) AppStatusSummaryDTO {
 	dto := AppStatusSummaryDTO{
+		Clusters:     s.Clusters,
 		Phase:        s.Phase,
 		Replicas:     s.Replicas,
 		Available:    s.Available,

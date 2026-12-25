@@ -130,7 +130,10 @@ func NewKargoStore(dyn dynamic.Interface) *KargoStore {
 // the project's kargo-{project} namespace. stageName is the Stage name
 // ("{app}-{env}").
 func (s *KargoStore) GetStageStatus(ctx context.Context, projectName, stageName string) (*KargoStageStatus, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, "", stageName)
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	obj, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("get kargo stage %s/%s: %w", ns, stageName, err)
@@ -152,7 +155,10 @@ func (s *KargoStore) GetStageStatus(ctx context.Context, projectName, stageName 
 // project; the query is further scoped to the app by the stamped suparship.io/app
 // label (so a sibling app whose name extends this one isn't matched by prefix).
 func (s *KargoStore) ListAppStageStatuses(ctx context.Context, projectName, appName string) (map[string]*KargoStageStatus, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, appName, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	selector := fmt.Sprintf("%s=%s", labelKargoStageApp, appName)
 	list, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
@@ -197,7 +203,10 @@ func (s *KargoStore) ListAppStageStatuses(ctx context.Context, projectName, appN
 //
 // Returns ErrKargoNoFreight when fromStage has no current Freight to promote.
 func (s *KargoStore) CreatePromotion(ctx context.Context, projectName, appName, fromStage, toStage string) (*KargoPromotionInfo, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, appName, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	// Kargo Stage names follow the "{app}-{env}" convention within the project ns.
 	qualifiedFromStage := kargoStageName(appName, fromStage)
 	qualifiedToStage := kargoStageName(appName, toStage)
@@ -358,7 +367,10 @@ type KargoFreightRecord struct {
 // already garbage-collected by Kargo is skipped — it can't be promoted again, so
 // listing it would offer a rollback that must fail.
 func (s *KargoStore) StageFreightHistory(ctx context.Context, projectName, appName, envName string, limit int) ([]KargoFreightRecord, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, appName, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	stageName := kargoStageName(appName, envName)
 	obj, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
@@ -406,7 +418,10 @@ func (s *KargoStore) StageFreightHistory(ctx context.Context, projectName, appNa
 // own freightHistory, so arbitrary freight can't be pushed to an env through the
 // rollback door.
 func (s *KargoStore) PromoteFreight(ctx context.Context, projectName, appName, envName, freightName string) (*KargoPromotionInfo, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, appName, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	stageName := kargoStageName(appName, envName)
 	obj, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
@@ -467,7 +482,10 @@ func freightNamesFromHistory(statusRaw map[string]any) []string {
 // GetPromotionStatus returns the observed status of a named Kargo Promotion CR
 // in the project's kargo-{project} namespace.
 func (s *KargoStore) GetPromotionStatus(ctx context.Context, projectName, promotionName string) (*KargoPromotionInfo, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, "", strings.SplitN(promotionName, ".", 2)[0])
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	obj, err := s.dynamic.Resource(kargoPromotionGVR).Namespace(ns).Get(ctx, promotionName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("get kargo promotion %s/%s: %w", ns, promotionName, err)
@@ -495,7 +513,10 @@ func (s *KargoStore) GetPromotionStatus(ctx context.Context, projectName, promot
 // kargo-{project} namespace. Used by readiness probes to verify Kargo is
 // functional. warehouseName is the Warehouse name ("{app}").
 func (s *KargoStore) CheckWarehouseReady(ctx context.Context, projectName, warehouseName string) (bool, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, warehouseName, "")
+	if routeErr != nil {
+		return false, routeErr
+	}
 	_, err := s.dynamic.Resource(kargoWarehouseGVR).Namespace(ns).Get(ctx, warehouseName, metav1.GetOptions{})
 	if err != nil {
 		return false, nil //nolint:nilerr // not-found is expected before first deploy
@@ -509,7 +530,10 @@ func (s *KargoStore) CheckWarehouseReady(ctx context.Context, projectName, wareh
 // not an error — it reports Exists=false (CD not provisioned / no image
 // bindings).
 func (s *KargoStore) GetWarehouseStatus(ctx context.Context, projectName, warehouseName string) (*KargoWarehouseStatus, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, warehouseName, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	obj, err := s.dynamic.Resource(kargoWarehouseGVR).Namespace(ns).Get(ctx, warehouseName, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -587,7 +611,10 @@ func (s *KargoStore) getCurrentFreight(ctx context.Context, ns, stageName string
 // non-empty, the image whose repoURL contains it is preferred (multi-image apps);
 // otherwise the first image's tag is returned.
 func (s *KargoStore) CurrentFreightImageTag(ctx context.Context, projectName, appName, env, repoSubstr string) (string, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, appName, "")
+	if routeErr != nil {
+		return "", routeErr
+	}
 	stageName := kargoStageName(appName, env)
 	freightName, err := s.getCurrentFreight(ctx, ns, stageName)
 	if err != nil {
@@ -613,7 +640,10 @@ func (s *KargoStore) CurrentFreightImageTag(ctx context.Context, projectName, ap
 // stage has no current freight (e.g. it only ever held a pinned image). repoSubstr
 // picks the image within a multi-image freight. Returns "" when none exists.
 func (s *KargoStore) LatestFreightImageTag(ctx context.Context, projectName, appName, repoSubstr string) (string, error) {
-	ns := kargoNamespaceForProject(projectName)
+	ns, routeErr := s.deliveryNamespace(ctx, projectName, appName, "")
+	if routeErr != nil {
+		return "", routeErr
+	}
 	list, err := s.dynamic.Resource(kargoFreightGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return "", fmt.Errorf("list kargo freight in %s: %w", ns, err)
@@ -783,6 +813,46 @@ func freightNameFromHistory(statusRaw map[string]any) string {
 	return ""
 }
 
+// Newer Kargo stages report conditions and promotion status without a phase.
+func inferStagePhase(status map[string]any, generation int64, stage *KargoStageStatus) string {
+	if status["currentPromotion"] != nil {
+		return "Promoting"
+	}
+	phase, _, _ := unstructuredString(status, "lastPromotion", "status", "phase")
+	switch phase {
+	case "Failed", "Errored":
+		return phase
+	case "", "Succeeded":
+	default:
+		return ""
+	}
+	conditions, _ := status["conditions"].([]any)
+	ready, noFreight, blocked := false, false, false
+	for _, raw := range conditions {
+		c, _ := raw.(map[string]any)
+		switch c["type"] {
+		case "Ready", "Healthy", "Verified":
+			if observed, ok := c["observedGeneration"].(int64); ok && observed != generation {
+				return ""
+			}
+			if c["status"] != "True" {
+				blocked = true
+			}
+			if c["type"] == "Ready" {
+				ready = c["status"] == "True"
+				noFreight = c["status"] == "False" && c["reason"] == "NoFreight"
+			}
+		}
+	}
+	if noFreight && stage.CurrentFreight == "" && status["lastPromotion"] == nil {
+		return "Idle"
+	}
+	if ready && !blocked && stage.Health == "Healthy" && stage.Issue == "" {
+		return "Steady"
+	}
+	return ""
+}
+
 func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
 	s := &KargoStageStatus{}
 	statusRaw, ok := obj.Object["status"].(map[string]any)
@@ -813,6 +883,12 @@ func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
 	}
 
 	s.Issue = unreadyConditionMessage(statusRaw)
+	if s.Phase == "" {
+		s.Phase = inferStagePhase(statusRaw, obj.GetGeneration(), s)
+		if s.Phase == "Idle" {
+			s.Issue = ""
+		}
+	}
 	var run domain.ValidationRun
 	if raw := obj.GetAnnotations()[validationRunAnnotation]; raw != "" && json.Unmarshal([]byte(raw), &run) == nil {
 		switch run.Phase {

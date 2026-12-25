@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "../components/WorkspaceCopy";
 import { useCallback, useEffect, useState } from "react";
 
 import { listPreviewGroups } from "../lib/previews";
@@ -139,14 +140,15 @@ function PageHeader({ count }: { count: number }) {
 }
 
 function EmptyState() {
+  const workspace = useWorkspaceView();
   return (
     <div className="rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">
       <h3 className="text-sm font-medium text-gray-900">No preview environments</h3>
       <p className="mx-auto mt-1 max-w-md text-sm text-gray-500">
-        A preview is an ephemeral copy of an app (or a stack of apps) — usually one
+        {workspace ? "Create a temporary environment from a project’s Previews tab or automate previews from CI." : <>A preview is an ephemeral copy of an app (or a stack of apps) — usually one
         per pull request — that clones a base env (default: staging). Use an app's{" "}
         <span className="font-medium">Preview</span> button, or automate it from CI
-        (see docs/previews.md).
+        (see docs/previews.md).</>}
       </p>
     </div>
   );

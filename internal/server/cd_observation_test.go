@@ -77,3 +77,34 @@ func TestRuntimeCDObservationStuckAndActionable(t *testing.T) {
 		t.Fatal("stuck progress did not escalate")
 	}
 }
+
+func TestIdleStageDoesNotAlertOrRecoverOldFreight(t *testing.T) {
+	app := &domain.App{Name: "api", ProjectName: "demo"}
+	state := newCDOutbox()
+	now := time.Now()
+	stage := KargoStageStatusResult{EnvName: "validation", Phase: "Idle", Health: "Healthy", CurrentFreight: "old"}
+	obs := stageCDObservation(app, stage)
+	obs.successEnabled = true
+	applyCDObservationAt(state, obs, now)
+	applyCDObservationAt(state, obs, now.Add(time.Hour))
+	if len(state.Pending) != 0 || !state.Observed[obs.key].UnhealthySince.IsZero() {
+		t.Fatal("idle validation treated as stalled")
+	}
+	stage.Phase = "Failed"
+	applyCDObservationAt(state, stageCDObservation(app, stage), now.Add(2*time.Hour))
+	if state.Pending[obs.key].Event.Kind != "failure" {
+		t.Fatal("missing terminal failure")
+	}
+	applyCDObservationAt(state, obs, now.Add(3*time.Hour))
+	if len(state.Pending) != 0 {
+		t.Fatal("stale failure pending after cleanup")
+	}
+	stage.Phase = "Steady"
+	stage.CurrentFreight = "new"
+	next := stageCDObservation(app, stage)
+	next.successEnabled = true
+	applyCDObservationAt(state, next, now.Add(4*time.Hour))
+	if state.Pending[obs.key].Event.Kind != "success" {
+		t.Fatal("next release missing success")
+	}
+}

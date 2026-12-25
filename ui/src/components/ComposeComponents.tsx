@@ -286,7 +286,11 @@ export function ComposeComponents({
   initialEnv,
   appRef,
   focusedIndex,
+  service = false,
+  startWithValues = false,
 }: {
+  service?: boolean;
+  startWithValues?: boolean;
   focusedIndex?: number | null;
   templates: TemplateSummary[];
   components: ComponentDraft[];
@@ -568,7 +572,7 @@ export function ComposeComponents({
             );
           })}
           <span className="text-[11px] text-gray-400">
-            applies to every component below
+            {service ? "Applies to the services below" : "applies to every component below"}
           </span>
         </div>
       )}
@@ -644,14 +648,14 @@ export function ComposeComponents({
                 </select>
               </div>
             )}
-            <button
+            {(!service || focusedIndex == null) && <button
               type="button"
               onClick={() => remove(i)}
               className="mb-0.5 rounded-md px-2 py-1.5 text-xs font-medium text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
               aria-label={`Remove ${c.name || "component"}`}
             >
               Remove
-            </button>
+            </button>}
           </div>
 
           {/* Per-component PER-ENV values — one editor per env tab, pre-filled with
@@ -665,11 +669,11 @@ export function ComposeComponents({
             const hasOverride = Object.values(c.envValues).some(
               (v) => v && Object.keys(v).length > 0,
             );
-            const section = rowSection[i] ?? null;
+            const section = rowSection[i] === undefined && startWithValues && focusedIndex === i ? "values" : rowSection[i];
             const pick = (s: "values" | "env") =>
               setRowSection((cur) => ({
                 ...cur,
-                [i]: cur[i] === s ? null : s,
+                [i]: section === s ? null : s,
               }));
             const segClass = (active: boolean) =>
               `inline-flex items-center gap-1 px-2.5 py-1 ${
@@ -781,7 +785,7 @@ export function ComposeComponents({
                                       : "bg-white text-gray-500 hover:bg-gray-50"
                                   }`}
                                 >
-                                  Form
+                                  {service ? "Developer form" : "Form"}
                                 </button>
                                 <button
                                   type="button"
@@ -794,7 +798,7 @@ export function ComposeComponents({
                                       : "bg-white text-gray-500 hover:bg-gray-50"
                                   }`}
                                 >
-                                  Advanced
+                                  {service ? "values.yaml" : "Advanced"}
                                 </button>
                               </div>
                             )}
@@ -810,7 +814,7 @@ export function ComposeComponents({
                                     Loading fields…
                                   </div>
                                 ) : (
-                                  <ProjectionForm
+                                  <ProjectionForm service={service}
                                     key={`${i}:${env}`}
                                     fields={fields}
                                     overlay={rowOverlay}
@@ -1013,7 +1017,7 @@ export function ComposeComponents({
                 Stateful (database/cache)
               </label>
               <p className="mt-1 text-xs text-gray-400">
-                Its own prune-disabled Application, decoupled from the app's
+                Its own prune-disabled Application, decoupled from the {service ? "project's" : "app's"}
                 auto-sync. Data survival on removal needs the chart's PVC marked{" "}
                 <code>helm.sh/resource-policy: keep</code>.
               </p>
@@ -1048,8 +1052,8 @@ export function ComposeComponents({
                 Include in release validation
               </label>
               <p className="mt-1 text-xs text-gray-400">
-                Included by default. Turn off to omit this component from release validation only.
-                Included components must be able to run without it or use an external dependency.
+                Included by default. Turn off to omit this {service ? "service" : "component"} from release validation only.
+                Included {service ? "services" : "components"} must be able to run without it or use an external dependency.
               </p>
             </div>
 
@@ -1057,13 +1061,13 @@ export function ComposeComponents({
         </div>
       ))}
 
-      <button
+      {(!service || focusedIndex == null) && <button
         type="button"
         onClick={add}
         className="w-full rounded-lg border border-dashed border-gray-300 py-2 text-sm font-medium text-gray-500 transition-colors hover:border-gray-400 hover:bg-gray-50 hover:text-gray-700"
       >
-        + Add component
-      </button>
+        {service ? "+ Add service" : "+ Add component"}
+      </button>}
     </div>
   );
 }

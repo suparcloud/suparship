@@ -19,10 +19,10 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit, attempt = 0): Promise<T> {
+async function request<T>(path: string, options?: RequestInit, attempt = 0, baseURL = BASE_URL): Promise<T> {
   const method = options?.method ?? "GET";
   const sensitive = path.includes("/secrets/") || path.startsWith("/org/integrations") || path.startsWith("/org/change-reviews") || path.startsWith("/change-reviews/identity");
-  const url = `${BASE_URL}${path}`;
+  const url = `${baseURL}${path}`;
 
   // Multipart bodies must NOT carry an explicit Content-Type — the browser
   // sets it (with boundary) when it sees a FormData body. JSON bodies still
@@ -43,11 +43,14 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
   const headers: HeadersInit = isFormData
     ? { ...options?.headers }
     : { "Content-Type": "application/json", ...options?.headers };
+  if (baseURL === BASE_URL && method !== "GET" && document.querySelector('[data-workspace-preview="true"]')) {
+    Object.assign(headers, { "X-Suparship-Workspace": "services" });
+  }
   const res = await fetch(url, {
     ...options,
     headers,
   });
-  recordReadState(path, res.headers);
+  recordReadState(baseURL === BASE_URL ? path : `${baseURL}${path}`, res.headers);
   const readState = res.headers.get("X-Read-State");
   // Cold views never trigger remote reads inline. Bounded retry keeps the page
   // loading while workers synchronize; after our writes also wait for freshness.
@@ -56,7 +59,7 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
        (res.ok && readState === "stale" && Date.now() - lastMutation < 15000))) {
     await res.body?.cancel();
     await new Promise(resolve => setTimeout(resolve, 1000));
-    return request<T>(path, options, attempt + 1);
+    return request<T>(path, options, attempt + 1, baseURL);
   }
   if (method !== "GET" && res.ok) lastMutation = Date.now();
   const elapsed = Math.round(performance.now() - start);
@@ -136,3 +139,12 @@ export const api = {
     });
   },
 };
+
+export function readV2<T>(path: string): Promise<T> {
+  return request<T>(path, undefined, 0, "/api/v2");
+}
+
+
+export function writeV2<T>(path: string, method: "POST" | "DELETE", body?: unknown): Promise<T> {
+  return request<T>(path, { method, body: JSON.stringify(body) }, 0, "/api/v2");
+}

@@ -65,7 +65,8 @@ type Project struct {
 
 // ProjectMeta identifies a project.
 type ProjectMeta struct {
-	Name string `yaml:"name"`
+	Connected bool   `yaml:"connected,omitempty"`
+	Name      string `yaml:"name"`
 }
 
 // ProjectSpec defines the project's environments and apps.

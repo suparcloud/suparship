@@ -24,6 +24,7 @@ type previewPullRequestKey struct{}
 
 type cdNotification struct {
 	Kind, Environment, Tag, Message string
+	SlackDetail                     string `json:",omitempty"`
 	ContextID                       string
 	Actor                           string
 	SummaryOnly                     bool
@@ -84,7 +85,7 @@ func (ah *appHandler) notifyCD(ctx context.Context, app *domain.App, event cdNot
 }
 
 func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIntegrations, creds map[string][]byte, app *domain.App, event cdNotification) error {
-	text := fmt.Sprintf("Suparship: %s/%s", app.ProjectName, app.Name)
+	text := "Suparship: " + notificationAppLabel(app)
 	if event.Environment != "" {
 		text += " · " + event.Environment
 	}
@@ -102,7 +103,7 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 			channel = cfg.Slack.DefaultChannel
 		}
 		if channel != "" && len(creds["slackBotToken"]) > 0 {
-			_, err := sendSlackMessage(ctx, client, string(creds["slackBotToken"]), "chat.postMessage", slackPayload(app, event, channel, true))
+			_, err := sendSlackMessage(ctx, client, string(creds["slackBotToken"]), "chat.postMessage", slackPayload(app, event, channel))
 			if err != nil {
 				failed = append(failed, err)
 			}
