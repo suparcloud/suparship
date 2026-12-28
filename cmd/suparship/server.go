@@ -1071,7 +1071,7 @@ func (a *gitOpsPublisherAdapter) setComponentPlatformOverlays(ctx context.Contex
 		discovered := server.DiscoverComponentImages(ctx, a.kubeClient, tmpl, ov, envName, c.Values, envOverlay)
 		var resolved []gitops.KargoImage
 		if len(c.Images) == 0 {
-			// No explicit selection. Auto-bind the template-DECLARED images ONLY while
+			// No explicit selection. Auto-bind template slots and service build images only while
 			// the user hasn't configured CD — once they have, an empty selection is an
 			// explicit "watch nothing" (they disabled CD for this component's images),
 			// so leave resolved nil instead of re-binding the template defaults.
@@ -1080,7 +1080,7 @@ func (a *gitOpsPublisherAdapter) setComponentPlatformOverlays(ctx context.Contex
 			// docker.io/postgres poisons the Warehouse (a subscription that
 			// discovers nothing blocks freight assembly for the whole app). An
 			// explicit selection on a stateful component still works.
-			if !app.Spec.CD.ImagesConfigured && !c.Stateful {
+			if !app.Spec.CD.ImagesConfigured && !c.Stateful && c.Enabled {
 				resolved = gitops.SelectDeclaredKargoImages(discovered)
 			}
 		} else {

@@ -5317,6 +5317,16 @@ func (ah *appHandler) validateCDImageSource(ctx context.Context, app *domain.App
 		}
 		for _, c := range app.Spec.Components {
 			if c.Template != nil && c.Template.Name != "" {
+				if app.Spec.IsComposed() && !c.Stateful && c.Enabled {
+					if len(app.Spec.EnvironmentDefaults) == 0 && componentBuildRepository(c.Values, nil) != "" {
+						return nil
+					}
+					for _, env := range app.Spec.EnvironmentDefaults {
+						if (env.Deploy == nil || *env.Deploy) && componentBuildRepository(c.Values, env.ComponentValues[c.Name]) != "" {
+							return nil
+						}
+					}
+				}
 				names[c.Template.Name] = true
 			}
 		}
