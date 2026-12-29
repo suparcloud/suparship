@@ -23,20 +23,21 @@ type Config struct {
 	GitHubToken            string       `json:"-"`
 	Kubernetes             *rest.Config `json:"-"`
 
-	PrivateKey            string  `json:"-"`
-	WebhookSecret         string  `json:"-"`
-	ArgoToken             string  `json:"-"`
-	Repository            string  `json:"repository"`
-	Branch                string  `json:"branch"`
-	EligibilityRepository string  `json:"eligibilityRepository"`
-	AppID                 int64   `json:"appID"`
-	InstallationID        int64   `json:"installationID"`
-	PrivateKeyFile        string  `json:"privateKeyFile"`
-	WebhookSecretFile     string  `json:"webhookSecretFile"`
-	ArgoServer            string  `json:"argoServer"`
-	ArgoTokenFile         string  `json:"argoTokenFile"`
-	PublicURL             string  `json:"publicURL"`
-	Scopes                []Scope `json:"scopes"`
+	PrivateKey            string            `json:"-"`
+	WebhookSecret         string            `json:"-"`
+	ArgoToken             string            `json:"-"`
+	Repository            string            `json:"repository"`
+	Branch                string            `json:"branch"`
+	EligibilityRepository string            `json:"eligibilityRepository"`
+	AppID                 int64             `json:"appID"`
+	InstallationID        int64             `json:"installationID"`
+	PrivateKeyFile        string            `json:"privateKeyFile"`
+	WebhookSecretFile     string            `json:"webhookSecretFile"`
+	ArgoAPI               *ArgoAPIReference `json:"argoAPI,omitempty"`
+	ArgoServer            string            `json:"argoServer"`
+	ArgoTokenFile         string            `json:"argoTokenFile"`
+	PublicURL             string            `json:"publicURL"`
+	Scopes                []Scope           `json:"scopes"`
 }
 
 type Scope struct {
@@ -221,12 +222,13 @@ type CheckRun struct {
 }
 
 type Request struct {
-	PreviewOnly       bool       `json:"previewOnly,omitempty"`
-	AppliedBy         string     `json:"appliedBy,omitempty"`
-	AppliedAt         *time.Time `json:"appliedAt,omitempty"`
-	ClosedBy          string     `json:"closedBy,omitempty"`
-	DiffCommentID     int64      `json:"diffCommentID,omitempty"`
-	DiffCommentDigest string     `json:"diffCommentDigest,omitempty"`
+	ComponentChanges  map[string][]ValueChange `json:"componentChanges,omitempty"`
+	PreviewOnly       bool                     `json:"previewOnly,omitempty"`
+	AppliedBy         string                   `json:"appliedBy,omitempty"`
+	AppliedAt         *time.Time               `json:"appliedAt,omitempty"`
+	ClosedBy          string                   `json:"closedBy,omitempty"`
+	DiffCommentID     int64                    `json:"diffCommentID,omitempty"`
+	DiffCommentDigest string                   `json:"diffCommentDigest,omitempty"`
 
 	ValuesMode  bool                `json:"valuesMode,omitempty"`
 	GitChanges  []ValueChange       `json:"gitChanges,omitempty"`
@@ -258,16 +260,17 @@ type Request struct {
 	Deployment  string              `json:"deployment,omitempty"`
 }
 type Marker struct {
-	ValuesMode bool          `json:"valuesMode,omitempty"`
-	GitChanges []ValueChange `json:"gitChanges,omitempty"`
-	ID         string        `json:"id"`
-	Scope      Scope         `json:"scope"`
-	Patch      Patch         `json:"patch"`
-	Before     Patch         `json:"before"`
+	ComponentChanges map[string][]ValueChange `json:"componentChanges,omitempty"`
+	ValuesMode       bool                     `json:"valuesMode,omitempty"`
+	GitChanges       []ValueChange            `json:"gitChanges,omitempty"`
+	ID               string                   `json:"id"`
+	Scope            Scope                    `json:"scope"`
+	Patch            Patch                    `json:"patch"`
+	Before           Patch                    `json:"before"`
 }
 
 func (r *Request) Marker() Marker {
-	return Marker{ID: r.ID, Scope: r.Scope, Patch: r.Patch, Before: r.Before, ValuesMode: r.ValuesMode, GitChanges: r.GitChanges}
+	return Marker{ComponentChanges: r.ComponentChanges, ID: r.ID, Scope: r.Scope, Patch: r.Patch, Before: r.Before, ValuesMode: r.ValuesMode, GitChanges: r.GitChanges}
 }
 
 func Credential(value, filename string) ([]byte, error) {

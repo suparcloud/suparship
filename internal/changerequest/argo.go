@@ -68,9 +68,14 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	var out limitedBuffer
 	out.limit = 4 << 20
 	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
+	var diagnostic limitedBuffer
+	diagnostic.limit = 8192
+	cmd.Stderr = &diagnostic
 	e := cmd.Run()
 	if e != nil {
+		if strings.Contains(diagnostic.String(), "pods/portforward") && strings.Contains(diagnostic.String(), "forbidden") {
+			return nil, -1, fmt.Errorf("ArgoCD core cannot connect to the repo server. Configure Suparship with the existing ArgoCD API server and token")
+		}
 		if x, ok := e.(*exec.ExitError); ok {
 			return out.Bytes(), x.ExitCode(), nil
 		}
@@ -99,8 +104,11 @@ func githubRepository(repo string) string {
 }
 func (a *Argo) application(ctx context.Context, s Scope) (map[string]any, error) {
 	b, code, e := a.run(ctx, "app", "get", s.ArgoApplication, "-o", "json")
-	if e != nil || code != 0 {
-		return nil, fmt.Errorf("cannot read Argo Application")
+	if e != nil {
+		return nil, e
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("cannot read Argo Application %s. Check the ArgoCD connection and application access", s.ArgoApplication)
 	}
 	var app map[string]any
 	if e = json.Unmarshal(b, &app); e != nil {
@@ -122,6 +130,10 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	if e != nil {
 		return nil, e
 	}
+	return a.positionsForApplication(ctx, s, app)
+}
+func (a *Argo) positionsForApplication(ctx context.Context, s Scope, app map[string]any) ([]int, error) {
+	var e error
 	spec := obj(app["spec"])
 	if spec["project"] != s.Project {
 		return nil, fmt.Errorf("Argo Application project does not match scope")
@@ -233,9 +245,104 @@ func (a *Argo) readManifests(ctx context.Context, args []string) ([]map[string]a
 	}
 	return out, nil
 }
+
+func manifestGroupKind(m map[string]any) string {
+	version, _ := m["apiVersion"].(string)
+	group, _, ok := strings.Cut(version, "/")
+	if !ok {
+		group = ""
+	}
+	kind, _ := m["kind"].(string)
+	return group + "/" + kind
+}
+
+// Argo filters out server defaults and ignored fields. Use its resource
+// headers to scope the structured comparison, never its raw diff content.
+// Fall back to all manifests if any header cannot be resolved.
+func liveDiff(raw []byte, current, proposed []map[string]any) (string, error) {
+	changed := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "=====") {
+			continue
+		}
+		if !diffResourceHeader.MatchString(line) {
+			return desiredDiff(current, proposed)
+		}
+		fields := strings.Fields(line)
+		changed[fields[1]+" "+fields[2]] = true
+	}
+	if len(changed) == 0 {
+		return desiredDiff(current, proposed)
+	}
+	filter := func(items []map[string]any) []map[string]any {
+		var result []map[string]any
+		for _, m := range items {
+			meta := obj(m["metadata"])
+			ns, _ := meta["namespace"].(string)
+			name, _ := meta["name"].(string)
+			key := manifestGroupKind(m) + " " + ns + "/" + name
+			if _, ok := changed[key]; ok {
+				changed[key] = true
+				result = append(result, m)
+			}
+		}
+		return result
+	}
+	before, after := filter(current), filter(proposed)
+	for _, found := range changed {
+		if !found {
+			return desiredDiff(current, proposed)
+		}
+	}
+	return desiredDiff(before, after)
+}
+
+// Argo can omit metadata.namespace on Helm output even though the live
+// object has one. Only infer the destination for known namespaced kinds.
+// Never collapse explicit namespaces or guess the scope of unknown CRDs.
+func normalizeNamespaces(app map[string]any, manifests ...[]map[string]any) {
+	dest, _ := obj(obj(app["spec"])["destination"])["namespace"].(string)
+	namespaced := map[string]bool{"apps/Deployment": true, "apps/StatefulSet": true, "apps/DaemonSet": true, "/Service": true, "/ConfigMap": true, "/Secret": true, "batch/Job": true, "batch/CronJob": true}
+	resources, _ := obj(app["status"])["resources"].([]any)
+	for _, r := range resources {
+		item := obj(r)
+		group, _ := item["group"].(string)
+		kind, _ := item["kind"].(string)
+		if ns, _ := item["namespace"].(string); ns != "" {
+			namespaced[group+"/"+kind] = true
+		}
+	}
+	for _, items := range manifests {
+		for _, m := range items {
+			meta := obj(m["metadata"])
+			if meta == nil {
+				continue
+			}
+			if ns, _ := meta["namespace"].(string); ns != "" {
+				continue
+			}
+			gk := manifestGroupKind(m)
+			name, _ := meta["name"].(string)
+			tracking, _ := obj(meta["annotations"])["argocd.argoproj.io/tracking-id"].(string)
+			parts := strings.Split(tracking, ":")
+			if len(parts) == 3 && parts[1] == gk {
+				if ns, n, ok := strings.Cut(parts[2], "/"); ok && ns != "" && n == name && (dest == "" || dest == ns) {
+					meta["namespace"] = ns
+					continue
+				}
+			}
+			if dest != "" && namespaced[gk] {
+				meta["namespace"] = dest
+			}
+		}
+	}
+}
+
 func manifestID(m map[string]any) string {
 	meta := obj(m["metadata"])
-	return fmt.Sprintf("%v/%v/%v/%v", m["apiVersion"], m["kind"], meta["namespace"], meta["name"])
+	ns, _ := meta["namespace"].(string)
+	return fmt.Sprintf("%v/%v/%s/%v", m["apiVersion"], m["kind"], ns, meta["name"])
 }
 
 // Redact structured manifests before formatting them. Raw CLI diff text is
@@ -403,9 +510,23 @@ func redactDiff(b []byte) string {
 	return out.String()
 }
 func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
-	positions, e := a.revisionPositions(ctx, r.Scope)
+	app, e := a.application(ctx, r.Scope)
 	if e != nil {
 		return "", "", e
+	}
+	positions, e := a.positionsForApplication(ctx, r.Scope, app)
+	if e != nil {
+		return "", "", e
+	}
+	// Recheck every sibling on refresh in case the Application sources changed.
+	for name := range r.ComponentChanges {
+		target, err := componentScope(r.Scope, name)
+		if err != nil {
+			return "", "", err
+		}
+		if _, err = a.positionsForApplication(ctx, target, app); err != nil {
+			return "", "", err
+		}
 	}
 	base, e := a.manifests(ctx, r.Scope, positions, r.Base)
 	if e != nil {
@@ -415,6 +536,7 @@ func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
 	if e != nil {
 		return "", "", e
 	}
+	normalizeNamespaces(app, base, proposed)
 	desired, e := desiredDiff(base, proposed)
 	if e != nil {
 		return "", "", e
@@ -430,7 +552,8 @@ func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
 		if err != nil {
 			return "", "", err
 		}
-		live, err = desiredDiff(current, proposed)
+		normalizeNamespaces(app, current)
+		live, err = liveDiff(b, current, proposed)
 		if err != nil {
 			return "", "", err
 		}

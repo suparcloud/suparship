@@ -208,6 +208,8 @@ gitops:
     workspace: ""
   # -- ArgoCD-facing repo URL (if different from repoURL, e.g. in-cluster URL)
   argoCDRepoURL: ""
+  # Browser URL for application links, including any proxy path.
+  argoCDUIURL: ""
   # -- Kargo HTTPS repo URL (if different from repoURL)
   kargoGitRepoURL: ""
 
@@ -406,6 +408,11 @@ extraObjects: []
 # Optional app/environment change reviews. Secret contains config.json plus the
 # credential files referenced in it. See docs/change-reviews.md.
 changeReviews:
+  # Optional existing API credential, independent of legacy review config.
+  argoAPI:
+    server: ""
+    existingSecret: ""
+    tokenKey: token
   enabled: false
   existingSecret: ""
 

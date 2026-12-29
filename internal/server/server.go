@@ -625,6 +625,7 @@ func (h *SealPublisherHolder) Swap(p SealedTokenPublisher) {
 // Config holds server configuration.
 type Config struct {
 	Assistant           assistant.Config
+	ArgoServer          string
 	ChangeReviews       *changerequest.Service
 	ChangeReviewManager *changerequest.Manager
 	Addr                string
@@ -925,6 +926,7 @@ func New(cfg Config) *Server {
 			rh.appHandler.platformCredentials = cfg.PlatformCredentials
 			rh.appHandler.registryStore = cfg.RegistryStore
 			rh.appHandler.gitopsConfigStore = cfg.GitOpsConfigStore
+			rh.appHandler.argoDefaultURL = cfg.argoDefaultURL
 			if cfg.OrgProvider != nil {
 				rh.appHandler.orgProvider = cfg.OrgProvider
 			}
@@ -1118,10 +1120,11 @@ func New(cfg Config) *Server {
 
 	if cfg.GitOpsConfigStore != nil && ah != nil {
 		gh := &gitopsHandler{
-			store:     cfg.GitOpsConfigStore,
-			auth:      ah,
-			logger:    cfg.Logger,
-			activator: cfg.GitOpsActivator,
+			argoDefaultURL: cfg.argoDefaultURL,
+			store:          cfg.GitOpsConfigStore,
+			auth:           ah,
+			logger:         cfg.Logger,
+			activator:      cfg.GitOpsActivator,
 		}
 		if cfg.ChangeReviews != nil {
 			gh.validate = func(repo *gitops.RepoConfig) error {
@@ -1132,6 +1135,10 @@ func New(cfg Config) *Server {
 			gh.validate = func(repo *gitops.RepoConfig) error {
 				return cfg.ChangeReviewManager.ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
 			}
+		}
+		if cfg.OrgProvider != nil {
+			rh := &rbacHandler{auth: ah, orgStore: cfg.OrgProvider, projectStore: cfg.ProjectStore, authz: cfg.Authorizer}
+			gh.admin = rh.requireOrgAdmin
 		}
 		gh.registerRoutes(mux)
 		cfg.Logger.Info("gitops config endpoints enabled")
@@ -1179,6 +1186,7 @@ func New(cfg Config) *Server {
 
 	if ah != nil {
 		eh := &exportHandler{
+			reviewManager:         cfg.ChangeReviewManager,
 			auth:                  ah,
 			orgProvider:           cfg.OrgProvider,
 			clusterStore:          cfg.ClusterStore,

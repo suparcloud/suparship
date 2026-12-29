@@ -29,6 +29,9 @@ data:
     {{- if .Values.gitops.credentialExpiresAt }}
     credentialExpiresAt: {{ .Values.gitops.credentialExpiresAt | quote }}
     {{- end }}
+    {{- if .Values.gitops.argoCDUIURL }}
+    argoCDUIURL: {{ .Values.gitops.argoCDUIURL | quote }}
+    {{- end }}
     {{- if .Values.gitops.argoCDRepoURL }}
     argoCDRepoURL: {{ .Values.gitops.argoCDRepoURL | quote }}
     {{- end }}

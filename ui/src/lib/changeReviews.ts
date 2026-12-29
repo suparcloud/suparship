@@ -7,6 +7,7 @@ export type ReviewAvailability = {
   scope: { component?: string };
   identity: { login?: string };
   canEdit: boolean;
+  requireApproval?: boolean;
   requests: { state: string }[];
 };
 

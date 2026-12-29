@@ -9,7 +9,7 @@ test("reviews reuse existing connections and show only missing access", async ({
       if(route.request().method()==="PUT"){
         const body=route.request().postDataJSON();writes.push(body);
         if(reject)return route.fulfill({status:409,json:{error:"Existing GitOps connection needs Commit statuses write; update that permission in GitOps settings"}});
-        saved={...saved,version:"1",configured:true};
+        saved={...saved,argoAPI:body.argoAPI,version:"1",configured:true};
       }
       return route.fulfill({json:saved});
     }
@@ -25,6 +25,16 @@ test("reviews reuse existing connections and show only missing access", async ({
   await page.getByRole("button",{name:"Check existing connections"}).click();
   await expect(page.getByRole("alert")).toContainText("Commit statuses write");
   expect(writes[1]).toEqual({version:"1"});
+  await expect(page.getByText(/Enable reviews in/)).toHaveCount(0);
+  reject=false;
+  await page.getByLabel("Authentication").selectOption("secret");
+  await page.getByLabel("ArgoCD hostname").fill("argo.example.org");
+  await page.getByLabel("Secret name").fill("argo-review");
+  await page.getByRole("button",{name:"Check and save connection"}).click();
+  await expect(page.getByRole("status")).toContainText("verified");
+  expect(writes[2]).toEqual({version:"1",argoAPI:{server:"argo.example.org",existingSecret:"argo-review",tokenKey:"token"}});
+  await page.reload();
+  await expect(page.getByLabel("Secret name")).toHaveValue("argo-review");
   expect(errors).toEqual([]);
 });
 

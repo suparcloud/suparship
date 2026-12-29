@@ -50,6 +50,9 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 func (s *Service) Identity(ctx context.Context, user string) (Identity, error) {
+	if user == "" {
+		return Identity{}, fmt.Errorf("sign in to review changes")
+	}
 	ids, e := s.Store.Identities(ctx)
 	if e != nil {
 		return Identity{}, e
@@ -59,10 +62,13 @@ func (s *Service) Identity(ctx context.Context, user string) (Identity, error) {
 			return id, nil
 		}
 	}
+	if !s.Config.RequireApproval {
+		return Identity{User: user}, nil
+	}
 	return Identity{}, fmt.Errorf("link your GitHub account before requesting or reviewing changes")
 }
 func (s *Service) eligible(ctx context.Context, r *Request, id Identity) (bool, error) {
-	if id.User == r.Author.User || id.GitHubID == r.Author.GitHubID {
+	if id.User == r.Author.User || (id.GitHubID != 0 && id.GitHubID == r.Author.GitHubID) {
 		return false, nil
 	}
 	ok, e := s.Authz.Authorize(ctx, rbac.Identity{Username: id.User}, r.Scope.Project, rbac.RoleProjectAdmin)
@@ -71,6 +77,23 @@ func (s *Service) eligible(ctx context.Context, r *Request, id Identity) (bool, 
 	}
 	return s.GitHub.CanReview(ctx, id)
 }
+func (s *Service) requestAuthor(ctx context.Context, scope Scope, user string) (Identity, error) {
+	id, err := s.Identity(ctx, user)
+	if err != nil {
+		return Identity{}, err
+	}
+	list, err := s.Store.List(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+	for _, r := range list {
+		if r.Scope.Key() == scope.Key() && (r.State == "preparing" || r.State == "open") {
+			return Identity{}, fmt.Errorf("this app/environment already has an open request: %s", r.ID)
+		}
+	}
+	return id, nil
+}
+
 func (s *Service) Create(ctx context.Context, scope Scope, user, title string, patch Patch) (*Request, error) {
 	return s.create(ctx, scope, user, title, patch, nil, false, false)
 }
@@ -93,18 +116,9 @@ func (s *Service) create(ctx context.Context, scope Scope, user, title string, p
 	id := Identity{User: user}
 	if !preview {
 		var e error
-		id, e = s.Identity(ctx, user)
+		id, e = s.requestAuthor(ctx, scope, user)
 		if e != nil {
 			return nil, e
-		}
-		list, e := s.Store.List(ctx)
-		if e != nil {
-			return nil, e
-		}
-		for _, r := range list {
-			if r.Scope.Key() == scope.Key() && (r.State == "preparing" || r.State == "open") {
-				return nil, fmt.Errorf("this app/environment already has an open request: %s", r.ID)
-			}
 		}
 	}
 	app, e := s.Apps.GetApp(ctx, scope.Project, scope.App)
@@ -164,40 +178,54 @@ func (s *Service) prepare(ctx context.Context, r *Request) error {
 	if e != nil {
 		return e
 	}
-	raw, e := s.GitHub.File(ctx, r.Scope.ValuesPath, base)
-	if e != nil {
-		return e
-	}
-	var values map[string]any
-	if e = yaml.Unmarshal(raw, &values); e != nil {
-		return e
-	}
-	if values == nil {
-		return fmt.Errorf("empty GitOps values")
-	}
-	if r.ValuesMode {
-		if s.RenderValues == nil {
-			return fmt.Errorf("review values renderer is unavailable")
+	files := map[string][]byte{}
+	if len(r.ComponentChanges) > 0 {
+		var drafts []ComponentDraft
+		for name := range r.ComponentChanges {
+			drafts = append(drafts, ComponentDraft{name, obj(r.Before[name]), obj(r.Patch[name])})
 		}
-		before, err := s.RenderValues(ctx, app, r.Scope, raw)
-		if err != nil {
-			return err
+		files, e = s.componentFiles(ctx, r, app, base, drafts)
+		if e != nil {
+			return e
 		}
-		proposed := Clone(app)
-		SetValues(proposed, r.Scope, r.Patch)
-		after, err := s.RenderValues(ctx, proposed, r.Scope, raw)
-		if err != nil {
-			return err
-		}
-		r.GitChanges = ValueChanges(before, after)
-		ApplyValueChanges(values, r.GitChanges)
-		r.GitDigest = Digest(values)
 	} else {
-		Merge(values, r.Patch)
-	}
-	next, e := yaml.Marshal(values)
-	if e != nil {
-		return e
+		raw, e := s.GitHub.File(ctx, r.Scope.ValuesPath, base)
+		if e != nil {
+			return e
+		}
+		var values map[string]any
+		if e = yaml.Unmarshal(raw, &values); e != nil {
+			return e
+		}
+		if values == nil {
+			return fmt.Errorf("empty GitOps values")
+		}
+		if r.ValuesMode {
+			if s.RenderValues == nil {
+				return fmt.Errorf("review values renderer is unavailable")
+			}
+			before, err := s.RenderValues(ctx, app, r.Scope, raw)
+			if err != nil {
+				return err
+			}
+			proposed := Clone(app)
+			SetValues(proposed, r.Scope, r.Patch)
+			after, err := s.RenderValues(ctx, proposed, r.Scope, raw)
+			if err != nil {
+				return err
+			}
+			r.GitChanges = ValueChanges(before, after)
+			ApplyValueChanges(values, r.GitChanges)
+			r.GitDigest = Digest(values)
+		} else {
+			Merge(values, r.Patch)
+		}
+		next, e := yaml.Marshal(values)
+		if e != nil {
+			return e
+		}
+
+		files[r.Scope.ValuesPath] = next
 	}
 	marker, _ := json.MarshalIndent(r.Marker(), "", "  ")
 	r.Base = base
@@ -213,7 +241,8 @@ func (s *Service) prepare(ctx context.Context, r *Request) error {
 			return e
 		}
 	}
-	if e = s.GitHub.Publish(ctx, r, map[string][]byte{r.Scope.ValuesPath: next, r.Scope.Marker(): marker}); e != nil {
+	files[r.Scope.Marker()] = marker
+	if e = s.GitHub.Publish(ctx, r, files); e != nil {
 		return e
 	}
 	if r.PreviewOnly {
@@ -346,13 +375,35 @@ func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
 		if json.Unmarshal(raw, &marker) != nil || Digest(marker) != Digest(r.Marker()) {
 			return fmt.Errorf("merged marker differs from proposal")
 		}
-		raw, e = s.GitHub.File(ctx, r.Scope.ValuesPath, pr.MergeSHA)
-		if e != nil {
-			return e
-		}
-		var values map[string]any
-		if yaml.Unmarshal(raw, &values) != nil || (r.ValuesMode && Digest(values) != r.GitDigest) || (!r.ValuesMode && Digest(Selected(values, r.Patch)) != Digest(r.Patch)) {
-			return fmt.Errorf("merged values differ from reviewed proposal")
+		if len(r.ComponentChanges) > 0 {
+			digests := map[string]string{}
+			for name := range r.ComponentChanges {
+				target, err := componentScope(r.Scope, name)
+				if err != nil {
+					return err
+				}
+				content, err := s.GitHub.File(ctx, target.ValuesPath, pr.MergeSHA)
+				if err != nil {
+					return err
+				}
+				var values map[string]any
+				if yaml.Unmarshal(content, &values) != nil {
+					return fmt.Errorf("invalid merged values")
+				}
+				digests[name] = Digest(values)
+			}
+			if Digest(digests) != r.GitDigest {
+				return fmt.Errorf("merged component values differ from reviewed proposal")
+			}
+		} else {
+			raw, e = s.GitHub.File(ctx, r.Scope.ValuesPath, pr.MergeSHA)
+			if e != nil {
+				return e
+			}
+			var values map[string]any
+			if yaml.Unmarshal(raw, &values) != nil || (r.ValuesMode && Digest(values) != r.GitDigest) || (!r.ValuesMode && Digest(Selected(values, r.Patch)) != Digest(r.Patch)) {
+				return fmt.Errorf("merged values differ from reviewed proposal")
+			}
 		}
 		if e = s.reconcile(ctx, marker); e != nil {
 			return e
@@ -466,6 +517,10 @@ func (s *Service) Refresh(ctx context.Context, r *Request) (refreshErr error) {
 	return s.Store.Save(ctx, r)
 }
 func (s *Service) Review(ctx context.Context, r *Request, user, head, verdict string) error {
+	return s.ReviewAs(ctx, r, rbac.Identity{Username: user}, head, verdict)
+}
+func (s *Service) ReviewAs(ctx context.Context, r *Request, actor rbac.Identity, head, verdict string) error {
+	user := actor.Username
 	if r.State != "open" || head != r.Head || r.Head == "" {
 		return fmt.Errorf("request is not open at the reviewed revision")
 	}
@@ -476,7 +531,18 @@ func (s *Service) Review(ctx context.Context, r *Request, user, head, verdict st
 	if e != nil {
 		return e
 	}
-	ok, e := s.eligible(ctx, r, id)
+	var ok bool
+	if s.Config.RequireApproval {
+		ok, e = s.eligible(ctx, r, id)
+	} else {
+		if user == r.Author.User || (id.GitHubID != 0 && id.GitHubID == r.Author.GitHubID) {
+			return fmt.Errorf("an independent peer is required")
+		}
+		ok, e = s.Authz.Authorize(ctx, actor, r.Scope.Project, rbac.RoleProjectAdmin)
+		if e == nil && !ok {
+			return fmt.Errorf("review requires app edit access")
+		}
+	}
 	if e != nil {
 		return e
 	}
@@ -506,6 +572,9 @@ func (s *Service) EditValues(ctx context.Context, r *Request, user, head, title 
 	return s.edit(ctx, r, user, head, title, values, true)
 }
 func (s *Service) edit(ctx context.Context, r *Request, user, head, title string, patch Patch, valuesMode bool) error {
+	if len(r.ComponentChanges) > 0 {
+		return fmt.Errorf("close and recreate combined proposals to edit them")
+	}
 	if user != r.Author.User || r.State != "open" || head != r.Head {
 		return fmt.Errorf("only the requester can edit an open proposal at its current head")
 	}
@@ -631,17 +700,32 @@ func (s *Service) reconcile(ctx context.Context, m Marker) error {
 	if Digest(latest) != Digest(m) {
 		return fmt.Errorf("current marker differs from reviewed proposal")
 	}
-	current := Selected(Values(a, m.Scope), m.Patch)
-	if m.ValuesMode {
-		current = Patch(ValuesObject(Values(a, m.Scope)))
-	}
-	if Digest(current) != Digest(m.Before) && Digest(current) != Digest(m.Patch) {
-		return fmt.Errorf("merged proposal conflicts with active settings; scoped publication is blocked")
-	}
-	if m.ValuesMode {
-		SetValues(a, m.Scope, m.Patch)
+	if len(m.ComponentChanges) > 0 {
+		a = Clone(a)
+		for name := range m.ComponentChanges {
+			target, err := componentScope(m.Scope, name)
+			if err != nil {
+				return err
+			}
+			current := ValuesObject(Values(a, target))
+			if Digest(current) != Digest(m.Before[name]) && Digest(current) != Digest(m.Patch[name]) {
+				return fmt.Errorf("merged proposal conflicts with active settings for %s", name)
+			}
+			SetValues(a, target, obj(m.Patch[name]))
+		}
 	} else {
-		Apply(a, m.Scope, m.Patch)
+		current := Selected(Values(a, m.Scope), m.Patch)
+		if m.ValuesMode {
+			current = Patch(ValuesObject(Values(a, m.Scope)))
+		}
+		if Digest(current) != Digest(m.Before) && Digest(current) != Digest(m.Patch) {
+			return fmt.Errorf("merged proposal conflicts with active settings; scoped publication is blocked")
+		}
+		if m.ValuesMode {
+			SetValues(a, m.Scope, m.Patch)
+		} else {
+			Apply(a, m.Scope, m.Patch)
+		}
 	}
 	if a.AppliedReviews == nil {
 		a.AppliedReviews = map[string]string{}
@@ -700,27 +784,41 @@ func (s *Service) Guard(ctx context.Context, repo string, beforePush bool) error
 			if e != nil {
 				return e
 			}
-			raw, e := os.ReadFile(filepath.Join(repo, scope.ValuesPath))
-			if e != nil {
-				return fmt.Errorf("review-managed values cannot be removed while scope is enabled")
-			}
-			var values map[string]any
-			if yaml.Unmarshal(raw, &values) != nil {
-				return fmt.Errorf("invalid review-managed values")
-			}
-			if m.ValuesMode {
-				if s.RenderValues == nil {
-					return fmt.Errorf("review values renderer is unavailable")
+			targets := map[Scope][]ValueChange{scope: m.GitChanges}
+			if len(m.ComponentChanges) > 0 {
+				targets = map[Scope][]ValueChange{}
+				for name, changes := range m.ComponentChanges {
+					target, err := componentScope(scope, name)
+					if err != nil {
+						return err
+					}
+					targets[target] = changes
 				}
-				expected, err := s.RenderValues(ctx, a, scope, raw)
-				if err != nil {
-					return err
+			}
+			for scope, changes := range targets {
+				raw, e := os.ReadFile(filepath.Join(repo, scope.ValuesPath))
+				if e != nil {
+					return fmt.Errorf("review-managed values cannot be removed while scope is enabled")
 				}
-				if !sameChangedPaths(values, expected, m.GitChanges) {
+				var values map[string]any
+				if yaml.Unmarshal(raw, &values) != nil {
+					return fmt.Errorf("invalid review-managed values")
+				}
+				if m.ValuesMode {
+					if s.RenderValues == nil {
+						return fmt.Errorf("review values renderer is unavailable")
+					}
+					expected, err := s.RenderValues(ctx, a, scope, raw)
+					if err != nil {
+						return err
+					}
+					if !sameChangedPaths(values, expected, changes) {
+						return fmt.Errorf("renderer used stale reviewed settings; reload the app and retry publication")
+					}
+				} else if Digest(Selected(values, m.Patch)) != Digest(Selected(Values(a, scope), m.Patch)) {
 					return fmt.Errorf("renderer used stale reviewed settings; reload the app and retry publication")
 				}
-			} else if Digest(Selected(values, m.Patch)) != Digest(Selected(Values(a, scope), m.Patch)) {
-				return fmt.Errorf("renderer used stale reviewed settings; reload the app and retry publication")
+
 			}
 			marker, e := os.ReadFile(filepath.Join(repo, scope.Marker()))
 			if e != nil || string(marker) != string(b) {

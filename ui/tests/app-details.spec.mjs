@@ -87,6 +87,13 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
       if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON());
       data = {app};
     }
+    else if (path.endsWith("/argocd-links")) {
+      const clusters = path.includes("/production/") ? ["east", "west"] : ["dev"];
+      data = clusters.flatMap(cluster => [
+        {cluster, name: cluster, components:["web"], url:"https://argo.example/applications/argocd/" + cluster},
+        {cluster, name: cluster+"-cache", components:["valkey-internal"], dedicated:true, url:"https://argo.example/applications/argocd/" + cluster + "-cache"},
+      ]);
+    }
     else if (path.includes("/environments/"))
       data = {
         environment:
@@ -123,7 +130,19 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   });
   await page.goto("http://127.0.0.1:5188/tests/interaction.html");
   await expect(page.locator(".component-table-row")).toHaveCount(8);
+  const argoApp = page.getByRole("link", {name:"ArgoCD for app"});
+  await expect(argoApp).toHaveAttribute("href", "https://argo.example/applications/argocd/dev");
+  await expect(argoApp).toHaveAttribute("target", "_blank");
+  await expect(page.getByRole("link",{name:"ArgoCD for web"})).toHaveAttribute("href", /argocd\/dev$/);
+  await expect(page.getByRole("link",{name:"ArgoCD for valkey-internal"})).toHaveAttribute("href", /dev-cache$/);
   await page.screenshot({path:test.info().outputPath("overview.png")});
+  await page.getByRole("button", {name:/^production/i}).first().click();
+  await page.getByRole("button",{name:"ArgoCD for valkey-internal"}).click();
+  await expect(page.getByRole("link",{name:/east-cache/})).toHaveAttribute("href", /east-cache$/);
+  await expect(page.getByRole("link",{name:/west-cache/})).toHaveAttribute("href", /west-cache$/);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", {name:/^staging/i}).first().click();
+  await expect(argoApp).toHaveAttribute("href", /argocd\/dev$/);
   assert.equal(reviewReads,0, "normal app editing must not call the optional review API");
   await page
     .getByRole("button", { name: /^Values/ })
@@ -307,22 +326,24 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 4");
   await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
   await expect(page.getByRole("region",{name:"Pending component changes"})).toContainText("3 pending changes across 2 components");
-  await page.getByRole("region",{name:"Pending component changes"}).getByRole("button",{name:"Review & save (3)"}).click();
+  const pending = page.getByRole("region",{name:"Pending component changes"});
+  await pending.getByLabel("Review changes before saving").check();
+  await pending.getByRole("button",{name:"Review changes (3)"}).click();
   const reviewDialog = page.getByRole("dialog",{name:"Review component changes"});
   await expect(reviewDialog).toContainText("valkey-internal · staging");
   await expect(reviewDialog.getByRole("button",{name:"Keep editing"})).toBeFocused();
   const firstDiff = reviewDialog.getByRole("button",{name:"Show full YAML"}).first();
   await firstDiff.focus();
   await page.keyboard.press("Shift+Tab");
-  await expect(reviewDialog.getByRole("button",{name:"Save all component changes"})).toBeFocused();
+  await expect(reviewDialog.getByRole("button",{name:"Apply changes"})).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(firstDiff).toBeFocused();
   await page.screenshot({path:test.info().outputPath("shared-review.png")});
-  await reviewDialog.getByRole("button",{name:"Save all component changes"}).click();
+  await reviewDialog.getByRole("button",{name:"Apply changes"}).click();
   await expect(reviewDialog.getByRole("alert")).toContainText("changed since editing began");
   assert.equal(writes.length,1);
   app.components[0].envValues.production = {replicaCount:2};
-  await reviewDialog.getByRole("button",{name:"Save all component changes"}).click();
+  await reviewDialog.getByRole("button",{name:"Apply changes"}).click();
   await expect(reviewDialog).toHaveCount(0);
   assert.equal(writes.length,2);
   assert.deepEqual(writes[1],{envComponentValues:{staging:{web:{replicaCount:7},"valkey-internal":{replicaCount:4}},production:{web:{replicaCount:9}}}});
@@ -331,7 +352,8 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 12");
   await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
   page.once("dialog",dialog=>dialog.accept());
-  await page.getByRole("button",{name:"Discard all",exact:true}).click();
+  await pending.locator("summary").click();
+  await pending.getByRole("button",{name:"Discard changes for valkey-internal · staging"}).click();
   await expect(page.getByRole("region",{name:"Pending component changes"})).toHaveCount(0);
   assert.equal(writes.length,2);
   assert.deepEqual(errors, []);

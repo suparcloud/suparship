@@ -20,6 +20,10 @@ import (
 // A diagnostic status proves Commit statuses write and identifies the PAT
 // owner without asking the operator to duplicate credentials.
 func (m *Manager) VerifyExisting(ctx context.Context, version, publicURL string) error {
+	return m.VerifyWithArgo(ctx, version, publicURL, nil)
+}
+
+func (m *Manager) VerifyWithArgo(ctx context.Context, version, publicURL string, ref *ArgoAPIReference) error {
 	unlock, err := m.Store.Lock(ctx, newID())
 	if err != nil {
 		return err
@@ -37,6 +41,16 @@ func (m *Manager) VerifyExisting(ctx context.Context, version, publicURL string)
 	}
 	c, err := m.Connections(ctx)
 	if err != nil {
+		return err
+	}
+	if ref == nil && old != nil {
+		ref = old.ArgoAPI
+	}
+	if ref != nil && *ref == (ArgoAPIReference{}) {
+		ref = nil
+	}
+	c.ArgoAPI = ref
+	if err = m.resolveArgo(ctx, &c); err != nil {
 		return err
 	}
 	c.UseExistingConnections = true
@@ -82,6 +96,11 @@ func (m *Manager) VerifyExisting(ctx context.Context, version, publicURL string)
 			return fmt.Errorf("existing ArgoCD API connection needs its access token")
 		}
 		s := New(c, m.Store, m.Apps, m.Authz)
+		if c.ArgoAPI != nil && len(c.Scopes) == 0 {
+			if _, code, e := s.Argo.run(ctx, "account", "get-user-info"); e != nil || code != 0 {
+				return fmt.Errorf("ArgoCD API verification failed. Check the server, TLS trust and token")
+			}
+		}
 		c.StatusPublisher, err = s.GitHub.VerifyReviewAccess(ctx)
 		if err != nil {
 			return err

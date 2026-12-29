@@ -1,4 +1,5 @@
 import { useAssistantEnvironment } from "../components/Assistant";
+import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { AppChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { ChangeReviews } from "../components/ChangeReviews";
 import { AppIntegrationSettings } from "../components/IntegrationSettings";
@@ -1329,6 +1330,7 @@ export function AppDetail() {
   const primaryUrl = currentEnv?.urls[0];
 
   return (
+    <ArgoLinks project={data.project} app={data.name} env={currentEnv?.envName}>
     <div className="app-details space-y-5">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1.5 text-sm text-gray-400">
@@ -1430,6 +1432,7 @@ export function AppDetail() {
               Open app
             </a>
           )}
+          <ArgoLink />
           {/* No Logs button here — the Logs tab is the one way to logs. */}
           <button
             onClick={() => {
@@ -2410,6 +2413,7 @@ export function AppDetail() {
       )}
       {activeTab === "traffic" && <TrafficTab />}
     </div>
+    </ArgoLinks>
   );
 }
 
@@ -5247,6 +5251,13 @@ function ComponentsTable({
   const [cardSection, setCardSection] = useState<
     Record<string, "values" | "env" | null>
   >({});
+  const savedVersion = useContext(ComponentDraftContext)?.savedVersion;
+  useEffect(() => {
+    if (savedVersion && activeComponent && cardSection[activeComponent] === "values") {
+      setActiveComponent(null);
+    }
+    // Close only on a successful save, never when opening a subsequent draft.
+  }, [savedVersion]);
   const [envSavingFor, setEnvSavingFor] = useState<string | null>(null);
   const envPanelStableNames = (data.environments ?? [])
     .filter((e) => e.envType !== "preview")
@@ -5708,6 +5719,7 @@ function ComponentsTable({
                         {comp.type}
                       </span>
                       {componentVisibilityBadge(comp)}
+                      <ArgoLink component={comp.name} />
                     </div>
                     {comp.template && (() => {
                       // Version + upgrade badge for the environment selected at
@@ -6100,7 +6112,7 @@ function ComponentValuesPanel({
     return m;
   });
   const [yamlError, setYamlError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saving = workspace?.locked ?? false;
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null);
   const [chartAvailable, setChartAvailable] = useState(true);
   const [configVars, setConfigVars] = useState<ConfigVariables | null>(null);
@@ -6134,7 +6146,7 @@ function ComponentValuesPanel({
   const touchedScopesRef = useRef<Set<string>>(new Set());
   const activeText = texts[scope] ?? "";
   const setActiveText = (t: string) => {
-    if (saving || workspace?.locked) return;
+    if (saving) return;
     touchedScopesRef.current.add(scope);
     setTexts((cur) => ({ ...cur, [scope]: t }));
   };
@@ -6163,20 +6175,25 @@ function ComponentValuesPanel({
     baseByScope[scope] ?? {},
     parsedActive.value ?? {},
   );
-  const dirty = dirtyScopes.length > 0;
+  // Which surface to show: the tri-state form is the default whenever the
+  // template declares a projection and the developer hasn't revealed the whole
+  // base (the form can't represent "everything", so reveal forces YAML).
+  const projectionActive = hasProjection(projection) && !showAllValues;
+  const view = projectionActive ? viewMode : "yaml";
   const sharedScopes = Object.fromEntries(dirtyScopes.map(s => [s, {
     before: draftBaselines.current[s] ?? {},
     after: overlayFor(s).overlay,
-    error: overlayFor(s).error,
+    error: s === scope && view === "form" && formInvalid ? "Invalid form" : overlayFor(s).error,
   }]));
   const sharedKey = JSON.stringify(sharedScopes);
   useEffect(() => {
     workspace?.report(comp.name, dirtyScopes.length ? {
       component: comp.name, appLevel, scopes: sharedScopes,
-      discard: () => {
-        touchedScopesRef.current.clear();
-        setTexts(Object.fromEntries(scopes.map(s => [s, stringifyOverlay(mergeOverlay(baseByScope[s] ?? {}, storedOverride(s)))])));
-        setYamlError(null);
+      discard: env => {
+        const targets = env ? [env] : dirtyScopes;
+        for (const target of targets) touchedScopesRef.current.delete(target);
+        setTexts(old => ({...old, ...Object.fromEntries(targets.map(s => [s, seedText(s)]))}));
+        if (targets.includes(scope)) setYamlError(null);
       },
       committed: () => {
         for (const [s, change] of Object.entries(sharedScopes)) {
@@ -6400,56 +6417,6 @@ function ComponentValuesPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, showEffective, project, data.name, previewEnv, texts, appLevel, templateName, isPreviewScope]);
 
-  async function save() {
-    // Save EVERY edited scope in one request: the editors hold base ⊕ the
-    // developer's changes per env tab; persist each dirty tab's DIFF vs its
-    // platform base. One updateApp = one publish = one gitops commit covering
-    // all edited envs — saving only the active tab used to silently drop the
-    // other tabs' edits when the post-save reload re-seeded their buffers.
-    const overlays: Record<string, Record<string, unknown>> = {};
-    for (const s of dirtyScopes) {
-      const { overlay, error } = overlayFor(s);
-      if (error) {
-        setYamlError(error);
-        toast.error(`Invalid YAML in the ${scopeLabel(s)} tab — fix it before saving.`);
-        return;
-      }
-      overlays[s] = overlay;
-    }
-    if (Object.keys(overlays).length === 0) return;
-    setYamlError(null);
-    setSaving(true);
-    const progress = toast.loading("Saving values — publishing to GitOps…");
-    try {
-      const {app: latest} = await getApp(project, data.name);
-      for (const s of Object.keys(overlays)) {
-        const persisted = (appLevel ? latest.envRawValues?.[s] : latest.components.find(c => c.name === comp.name)?.envValues?.[s]) ?? {};
-        if (!deepEqual(persisted, draftBaselines.current[s] ?? {})) throw new Error(`Saved values for ${s} changed while you were editing. Your draft is preserved; compare it with the latest saved values before retrying.`);
-      }
-
-      const req: UpdateAppRequest = appLevel
-        ? { envRawValues: overlays }
-        : {
-            envComponentValues: Object.fromEntries(
-              Object.entries(overlays).map(([s, ov]) => [s, { [comp.name]: ov }]),
-            ),
-          };
-      await updateApp(project, data.name, req);
-      for (const s of Object.keys(overlays)) touchedScopesRef.current.delete(s);
-      toast.success(
-        `Values saved for ${Object.keys(overlays).map(scopeLabel).join(", ")} and published to GitOps.`,
-        { id: progress },
-      );
-      await onSaved();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Failed to save values", {
-        id: progress,
-      });
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function reloadScope() {
     if (!window.confirm(`Discard your ${scope} draft and load its latest saved values?`)) return;
     try {
@@ -6477,11 +6444,6 @@ function ComponentValuesPanel({
   const scopePaths = leafPaths(activeOverlay);
   const basePaths = leafPaths(devAllEnvs);
 
-  // Which surface to show: the tri-state form is the default whenever the
-  // template declares a projection and the developer hasn't revealed the whole
-  // base (the form can't represent "everything", so reveal forces YAML).
-  const projectionActive = hasProjection(projection) && !showAllValues;
-  const view = projectionActive ? viewMode : "yaml";
   const extraCount = projectionActive
     ? countExtraOverrides(
         activeOverlay,
@@ -6747,29 +6709,8 @@ function ComponentValuesPanel({
           </p>
         </div>
       )}
-      <div className="inspector-savebar sticky bottom-0 mt-4 flex items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
+      <div className="inspector-savebar sticky bottom-0 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
         <button type="button" disabled={saving} onClick={reloadScope} className="text-xs text-gray-600 hover:text-gray-900">Reload saved values</button>
-          <button
-            type="button"
-            onClick={() => {
-              if (workspace) {workspace.review(); return;}
-              const review = dirtyScopes.map(s => `${scopeLabel(s)}:\n${stringifyOverlay(overlayFor(s).overlay)}`).join("\n");
-              if (window.confirm(`Publish these overrides for ${comp.name}?\n\n${review}`)) void save();
-            }}
-            disabled={
-              saving ||
-              !dirty ||
-              yamlError !== null ||
-              (view === "form" && formInvalid)
-            }
-            className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-          >
-            {saving
-              ? "Saving…"
-              : dirtyScopes.length > 1
-                ? `Review & save (${dirtyScopes.length} envs)`
-                : "Review & save"}
-          </button>
       </div>
     </div>
   );

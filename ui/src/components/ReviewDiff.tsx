@@ -46,7 +46,7 @@ function resources(text: string) {
     return text.trim().split(/\n\n(?=Added |Removed |Modified )/).map(block=>{
       const [name, pair] = block.split("\nBefore:\n");
       const [before, after] = pair!.split("\nProposed:\n");
-      return {name, before: JSON.parse(before!) ?? undefined, after: JSON.parse(after!) ?? undefined};
+      return {name:name?.replace("/<nil>/","/"), before: JSON.parse(before!) ?? undefined, after: JSON.parse(after!) ?? undefined};
     });
   } catch { return []; }
 }

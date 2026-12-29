@@ -25,18 +25,19 @@ type OrganizationSettings struct {
 	Inherited       bool   `json:"inherited"`
 	ConnectionError string `json:"connectionError,omitempty"`
 
-	Version                 string `json:"version"`
-	Configured              bool   `json:"configured"`
-	Repository              string `json:"repository"`
-	Branch                  string `json:"branch"`
-	EligibilityRepository   string `json:"eligibilityRepository"`
-	AppID                   int64  `json:"appID"`
-	InstallationID          int64  `json:"installationID"`
-	ArgoServer              string `json:"argoServer"`
-	PublicURL               string `json:"publicURL"`
-	PrivateKeyConfigured    bool   `json:"privateKeyConfigured"`
-	WebhookSecretConfigured bool   `json:"webhookSecretConfigured"`
-	ArgoTokenConfigured     bool   `json:"argoTokenConfigured"`
+	Version                 string            `json:"version"`
+	Configured              bool              `json:"configured"`
+	Repository              string            `json:"repository"`
+	Branch                  string            `json:"branch"`
+	EligibilityRepository   string            `json:"eligibilityRepository"`
+	AppID                   int64             `json:"appID"`
+	InstallationID          int64             `json:"installationID"`
+	ArgoAPI                 *ArgoAPIReference `json:"argoAPI,omitempty"`
+	ArgoServer              string            `json:"argoServer"`
+	PublicURL               string            `json:"publicURL"`
+	PrivateKeyConfigured    bool              `json:"privateKeyConfigured"`
+	WebhookSecretConfigured bool              `json:"webhookSecretConfigured"`
+	ArgoTokenConfigured     bool              `json:"argoTokenConfigured"`
 }
 type OrganizationUpdate struct {
 	OrganizationSettings
@@ -96,6 +97,10 @@ func (m *Manager) readStored(ctx context.Context) (*Config, string, error) {
 	return &c, secret.ResourceVersion, nil
 }
 func (m *Manager) read(ctx context.Context) (*Config, string, error) {
+	return m.readConnections(ctx, true)
+}
+
+func (m *Manager) readConnections(ctx context.Context, needArgo bool) (*Config, string, error) {
 	c, v, e := m.readStored(ctx)
 	if e != nil || c == nil || !c.UseExistingConnections {
 		return c, v, e
@@ -112,6 +117,12 @@ func (m *Manager) read(ctx context.Context) (*Config, string, error) {
 	}
 	c.GitHubToken = connection.GitHubToken
 	c.Kubernetes = connection.Kubernetes
+	if c.ArgoAPI != nil {
+		if !needArgo {
+			return c, v, nil
+		}
+		return c, v, m.resolveArgo(ctx, c)
+	}
 	c.ArgoServer = connection.ArgoServer
 	c.ArgoToken = connection.ArgoToken
 	c.ArgoTokenFile = connection.ArgoTokenFile
@@ -132,6 +143,9 @@ func (m *Manager) Organization(ctx context.Context) (OrganizationSettings, error
 	out := settings(c, v)
 	if m.Connections != nil {
 		out.Inherited = true
+		if c != nil && c.UseExistingConnections {
+			out.ArgoAPI = c.ArgoAPI
+		}
 		connection, err := m.Connections(ctx)
 		if err != nil {
 			out.ConnectionError = err.Error()
@@ -143,6 +157,7 @@ func (m *Manager) Organization(ctx context.Context) (OrganizationSettings, error
 			out.ArgoServer = "Existing Kubernetes connection (argocd namespace)"
 			if connection.ArgoServer != "" {
 				out.ArgoServer = connection.ArgoServer
+				out.ArgoTokenConfigured = true
 			}
 			out.Configured = c != nil && c.UseExistingConnections && c.Repository == connection.Repository && c.Branch == connection.Branch
 		}
@@ -161,7 +176,11 @@ func (m *Manager) Scope(ctx context.Context, project, app, env string) (ScopeSet
 	return out, e
 }
 func (m *Manager) Service(ctx context.Context) (*Service, error) {
-	c, v, e := m.read(ctx)
+	return m.service(ctx, true)
+}
+
+func (m *Manager) service(ctx context.Context, needArgo bool) (*Service, error) {
+	c, v, e := m.readConnections(ctx, needArgo)
 	if e != nil || c == nil {
 		return nil, e
 	}
@@ -182,7 +201,7 @@ func (m *Manager) Service(ctx context.Context) (*Service, error) {
 		return m.RenderValues(ctx, a, scope, b)
 	}
 	s.CheckCurrent = func(ctx context.Context) error {
-		latest, current, e := m.read(ctx)
+		latest, current, e := m.readConnections(ctx, needArgo)
 		if e != nil {
 			return e
 		}
@@ -203,7 +222,8 @@ func (m *Manager) Guard(ctx context.Context, repo string, beforePush bool) error
 	if stored == nil || len(stored.Scopes) == 0 {
 		return nil
 	}
-	s, e := m.Service(ctx)
+	// Direct publication checks Git markers without requiring a working diff credential.
+	s, e := m.service(ctx, false)
 	if e != nil {
 		return e
 	}

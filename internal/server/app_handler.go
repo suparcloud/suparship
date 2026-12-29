@@ -90,6 +90,7 @@ type appHandler struct {
 	// gitopsConfigStore, when set, provisions the Kargo git-credential Secret in
 	// the app's Kargo Project namespace so promotion git-clone/push steps auth.
 	gitopsConfigStore *gitops.ConfigStore
+	argoDefaultURL    func(context.Context) string
 	// auditor records app lifecycle events (create/delete/rename/promote).
 	// Defaults to a Nop when unset.
 	auditor audit.Auditor

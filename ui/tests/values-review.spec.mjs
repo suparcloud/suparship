@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import assert from "node:assert/strict";
-for (const scenario of ["preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
+for (const scenario of ["drawer-error","drawer-direct","multi","preview","enabled", "single-app", "disabled", "html", "unlinked", "arbitrary", "delete-all", "direct-arbitrary", "stale", "wrong-component"]) {
 test(`values editor peer review: ${scenario}`, async ({page}) => {
  const proposals = [];
  const complex = {image:{tag:"v2"},args:["--verbose","--listen=8080"],nested:{list:[1,{enabled:true}],nullable:null},"literal.key":{},empty:[]};
@@ -74,6 +74,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
       if (scenario === "html") return route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><html>app</html>"});
       if (route.request().method() === "POST") {
         proposals.push(route.request().postDataJSON());
+        if(scenario==="multi") return route.fulfill({json:{head:"batch",checkedAt:"2026-01-01T00:00:00Z",desiredDiff:"Web and valkey changes",diff:"Live changes"}});
         if(scenario==="preview") return route.fulfill({json:{id:"draft",ready:true,head:"abc123",checkedAt:"2026-01-01T00:00:00Z",desiredDiff:'Modified Deployment/web\nBefore:\n{"replicas":1}\nProposed:\n{"replicas":3}\n\n',diff:"No live differences."}});
         return route.fulfill({status:scenario === "stale" ? 409 : 202,contentType:"application/json",body:JSON.stringify(scenario === "stale" ? {error:"saved values changed since editing began"} : {id:"request-1",state:"preparing"})});
       }
@@ -89,6 +90,8 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
     if (path.endsWith("/auth/me"))
       data = { username: "maintainer", role: "project_admin" };
     else if (path.endsWith("/apps/voiceai-lk-sh")) {
+      if (scenario === "drawer-error" && route.request().method() === "PATCH")
+        return route.fulfill({status:409,json:{error:"Save conflict"}});
       if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON());
       data = {app};
     }
@@ -133,11 +136,78 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  const editor = page.getByRole("dialog").locator(".cm-content");
  await editor.fill(["arbitrary","direct-arbitrary"].includes(scenario) ? JSON.stringify(complex) : scenario === "delete-all" ? "{}" : "replicaCount: 3");
  await expect(editor).toContainText(["arbitrary","direct-arbitrary"].includes(scenario) ? "v2" : scenario === "delete-all" ? "{}" : "replicaCount: 3");
+ if(scenario==="drawer-error"){
+   await page.getByRole("button",{name:"Save changes (1)"}).click();
+   await expect(page.locator(".component-draft-bar [role=alert]")).toBeVisible();
+   await expect(editor).toBeVisible();
+   await expect(editor).toContainText("replicaCount: 3");
+   await expect(page.getByRole("button",{name:"Save changes (1)"})).toBeEnabled();
+   return;
+ }
+ if(scenario==="drawer-direct"){
+   const drawer=page.getByRole("dialog");
+   await expect(page.getByLabel("Review changes before saving")).not.toBeChecked();
+   await expect(drawer.getByLabel("Review changes before saving")).toHaveCount(0);
+   await expect(drawer.getByRole("button",{name:/Save changes/})).toHaveCount(0);
+   await page.getByRole("button",{name:"Save changes (1)"}).click();
+   await expect(drawer).toBeHidden();
+   await expect(page.getByText("Values saved for staging.")).toBeVisible();
+   await expect.poll(()=>writes.length).toBe(1);
+   await expect(page.getByRole("dialog",{name:"Review component changes"})).toHaveCount(0);
+   assert.equal(reviewReads,0);
+   return;
+ }
  await page.getByRole("button",{name:"Close component drawer"}).click();
- await page.getByRole("button",{name:"Review & save (1)"}).click();
+ const pending=page.getByRole("region",{name:"Pending component changes"});
+ const optIn=pending.getByLabel("Review changes before saving");
+ await expect(optIn).not.toBeChecked();
+ if (scenario==="direct-arbitrary") {
+  await pending.getByRole("button",{name:"Save changes (1)"}).click();
+  await expect(pending).toHaveCount(0);
+  assert.deepEqual(writes,[{envComponentValues:{staging:{web:complex}}}]);
+  assert.equal(reviewReads,0);
+  return;
+ }
+ if(scenario==="multi"){
+  await page.getByRole("button",{name:/^Values/}).nth(1).click();
+  await editor.fill("replicaCount: 4");
+  await expect(editor).toContainText("replicaCount: 4");
+  await page.getByRole("button",{name:"Close component drawer"}).click();
+  await optIn.check();
+  await pending.getByRole("button",{name:"Review changes (2)"}).click();
+  const modal=page.getByRole("dialog",{name:"Review component changes"});
+  await modal.getByRole("button",{name:"Preview ArgoCD diff"}).click();
+  await expect(modal).toContainText("Web and valkey changes");
+  await expect(modal.getByRole("button",{name:"Apply reviewed changes"})).toHaveCount(0);
+  await modal.getByRole("button",{name:"Live → proposed"}).click();
+  await expect(modal).toContainText("Live changes");
+  assert.equal(proposals.length,1);
+  assert.equal(proposals[0].preview,true);
+  assert.deepEqual(Object.fromEntries(proposals[0].components.map(c=>[c.component,c.values.replicaCount])),{web:3,"valkey-internal":4});
+  await modal.getByLabel("Request peer review").check();
+  await modal.getByLabel("Review title").fill("Review both");
+  await modal.getByRole("button",{name:"Create review request"}).click();
+  await expect(modal).toHaveCount(0);
+  assert.deepEqual(proposals[1],{components:proposals[0].components,title:"Review both"});
+  assert.equal(writes.length,0);
+  return;
+ }
+ await optIn.check();
+ await pending.getByRole("button",{name:"Review changes (1)"}).click();
  const dialog = page.getByRole("dialog",{name:"Review component changes"});
- const submit = dialog.getByRole("button",{name:"Request peer review",exact:true});
+ const submit = dialog.getByRole("button",{name:"Create review request",exact:true});
+ await expect(dialog.getByLabel("Request peer review")).not.toBeChecked();
+ assert.equal(proposals.length,0);
+ const previewButton = dialog.getByRole("button",{name:"Preview ArgoCD diff"});
+ if (scenario === "disabled" || scenario === "html") {
+  await expect(previewButton).toBeDisabled();
+  await expect(dialog.getByRole("button",{name:"Check availability again"})).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Apply changes"})).toBeEnabled();
+ }
  if (scenario==="preview") {
+  await page.setViewportSize({width:1100,height:420});
+  await dialog.evaluate(el=>{el.scrollTop=0});
+  await expect(previewButton).toBeInViewport({ratio:1});
   await expect(dialog).toContainText("+replicaCount: 3");
   await dialog.getByRole("button",{name:"Preview ArgoCD diff"}).click();
   await expect(dialog).toContainText("Modified Deployment/web");
@@ -147,28 +217,21 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
   assert.equal(writes.length,0);
   await dialog.getByRole("button",{name:"Live → proposed"}).click();
   await expect(dialog).toContainText("No live differences.");
-  await dialog.getByRole("button",{name:"Apply reviewed changes"}).click();
+  await dialog.getByRole("button",{name:"Apply changes"}).click();
   await expect(dialog).toHaveCount(0);
   assert.deepEqual(proposals[1],{head:"abc123",compared:"2026-01-01T00:00:00Z"});
   assert.deepEqual(errors,[]);
   return;
  }
- if (scenario === "direct-arbitrary") {
-  await dialog.getByRole("button",{name:"Save all component changes"}).click();
-  await expect(dialog).toHaveCount(0);
-  assert.deepEqual(writes,[{envComponentValues:{staging:{web:complex}}}]);
-  assert.equal(proposals.length,0);
-  assert.deepEqual(errors,[]);
-  return;
- }
-
- if (scenario === "enabled" || scenario === "single-app" || scenario === "arbitrary" || scenario === "delete-all" || scenario === "stale") {
+ await dialog.getByLabel("Request peer review").check();
+ await expect(dialog.getByRole("button",{name:"Apply changes"})).toHaveCount(0);
+ if (scenario === "unlinked" || scenario === "enabled" || scenario === "single-app" || scenario === "arbitrary" || scenario === "delete-all" || scenario === "stale") {
   await dialog.getByLabel("Review title").fill("Scale web staging");
   await expect(submit).toBeEnabled();
   if (scenario === "enabled") await page.screenshot({path:test.info().outputPath("request-review-from-values.png")});
   await submit.click();
   assert.deepEqual(proposals,[{title:"Scale web staging",values:scenario === "arbitrary" ? complex : scenario === "delete-all" ? {} : {replicaCount:3},valuesBefore:{replicaCount:1},component:scenario === "single-app" ? "" : "web"}]);
-  if (["enabled","single-app","arbitrary","delete-all"].includes(scenario)) {
+  if (["unlinked","enabled","single-app","arbitrary","delete-all"].includes(scenario)) {
    await expect(page.getByRole("status")).toContainText("Active values are unchanged");
    await expect(dialog).toHaveCount(0);
    await page.getByRole("button",{name:/^Values/}).first().click();
@@ -180,10 +243,11 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
    await expect(page.getByRole("dialog").locator(".cm-content")).toContainText("replicaCount: 3");
   }
  } else {
-  const messages = {disabled:"Peer reviews are not enabled",html:"unexpected response",unlinked:"Link your GitHub account","wrong-component":"different component"};
+  const messages = {disabled:"Peer reviews are not enabled",html:"unexpected response","wrong-component":"different component"};
   await expect(dialog).toContainText(messages[scenario]);
   await expect(submit).toBeDisabled();
-  await expect(dialog.getByRole("button",{name:"Save all component changes"})).toBeEnabled();
+  await dialog.getByLabel("Request peer review").uncheck();
+  await expect(dialog.getByRole("button",{name:"Apply changes"})).toBeEnabled();
   assert.equal(proposals.length,0);
  }
  if (scenario === "disabled" || scenario === "html") {
@@ -196,8 +260,9 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
    await expect(page.getByRole("button",{name:"Retry loading reviews"})).toBeVisible();
   }
   await page.getByRole("button",{name:"Overview",exact:true}).click();
-  await page.getByRole("button",{name:"Review & save (1)"}).click();
-  await dialog.getByRole("button",{name:"Save all component changes"}).click();
+  await optIn.check();
+ await pending.getByRole("button",{name:"Review changes (1)"}).click();
+  await dialog.getByRole("button",{name:"Apply changes"}).click();
   await expect(dialog).toHaveCount(0);
   assert.deepEqual(writes,[{envComponentValues:{staging:{web:{replicaCount:3}}}}]);
  } else assert.equal(writes.length,0,"requesting review must not directly save app values");

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/suparcloud/suparship/internal/changerequest"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -565,5 +566,15 @@ func TestExportMultipleRegistries(t *testing.T) {
 	}
 	if len(decoded.Registries) != 2 || !decoded.Registries[0].Insecure || decoded.Registries[1].RoleARN != entries[1].RoleARN {
 		t.Fatal("YAML export lost registry settings")
+	}
+}
+
+func TestExportReviewAPIReference(t *testing.T) {
+	vals := helmValues{ChangeReviews: &helmChangeReviews{ArgoAPI: &changerequest.ArgoAPIReference{Server: "argo.example.org", ExistingSecret: "review-api", TokenKey: "access"}}}
+	if !strings.Contains(toYAML(vals), "changeReviews:\n  argoAPI:\n    server: \"argo.example.org\"\n    existingSecret: \"review-api\"\n    tokenKey: \"access\"\n") {
+		t.Fatal("missing Helm reference")
+	}
+	if strings.Contains(toYAML(helmValues{}), "changeReviews:") {
+		t.Fatal("unexpected default review override")
 	}
 }

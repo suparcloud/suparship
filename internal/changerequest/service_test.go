@@ -58,6 +58,7 @@ func versionedClient() *fake.Clientset {
 }
 
 type ghFixture struct {
+	previewRef        string
 	missingProtection bool
 	pat               bool
 	statuses          []map[string]any
@@ -198,7 +199,7 @@ func (f *ghFixture) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(p, "/git/ref/heads/"):
 		if strings.HasSuffix(p, "/main") {
 			reply(map[string]any{"object": map[string]string{"sha": f.base}})
-		} else if f.pr {
+		} else if f.pr || f.previewRef != "" {
 			reply(map[string]any{"object": map[string]string{"sha": f.head}})
 		} else {
 			w.WriteHeader(404)
@@ -212,6 +213,12 @@ func (f *ghFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.deployed = Clone(f.files)
 		reply(map[string]any{})
 	case strings.Contains(p, "/git/refs"):
+		if r.Method == "POST" {
+			f.previewRef, _ = body["ref"].(string)
+		}
+		if r.Method == "DELETE" && strings.HasSuffix(p, "/git/"+f.previewRef) {
+			f.previewRef = ""
+		}
 		reply(map[string]any{})
 	default:
 		panic(r.Method + " " + p)

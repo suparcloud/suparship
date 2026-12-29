@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -366,5 +367,66 @@ func TestMissingMergeGateKeepsDiffVisibleButBlocksMerge(t *testing.T) {
 	}
 	if err := s.Merge(ctx, r, r.Head); err == nil {
 		t.Fatal("merged without repository gate")
+	}
+}
+
+func TestReviewArgoSecretReference(t *testing.T) {
+	ctx := context.Background()
+	m, _ := managerFixture(t)
+	m.Connections = func(context.Context) (Config, error) {
+		return Config{Repository: "org/gitops", Branch: "main", GitHubToken: "pat", StatusPublisher: 99}, nil
+	}
+	secrets := m.Store.Client.CoreV1().Secrets(namespace)
+	ref := ArgoAPIReference{Server: "argo.example.org", ExistingSecret: "review-api", TokenKey: "access"}
+	secret, err := secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ref.ExistingSecret, Annotations: map[string]string{"suparship.io/argocd-server": ref.Server}}, Data: map[string][]byte{"access": []byte("sensitive-token")}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []ArgoAPIReference{{"wrong.example.org", ref.ExistingSecret, "access"}, {ref.Server, ref.ExistingSecret, "absent"}, {ref.Server, "../invalid", "access"}} {
+		if m.VerifyWithArgo(ctx, "", "", &bad) == nil {
+			t.Fatal("invalid reference accepted")
+		}
+	}
+	if err = m.VerifyWithArgo(ctx, "", "", &ref); err != nil {
+		t.Fatal(err)
+	}
+	org, err := m.Organization(ctx)
+	if err != nil || org.ArgoAPI == nil || *org.ArgoAPI != ref {
+		t.Fatal("missing reference", err)
+	}
+	stored, err := secrets.Get(ctx, settingsSecret, metav1.GetOptions{})
+	if err != nil || len(stored.Data) != 1 || strings.Contains(string(stored.Data["config.json"]), "sensitive-token") {
+		t.Fatal("unexpected credentials in settings", err)
+	}
+	export, err := m.ExportArgoAPI(ctx)
+	if err != nil || export == nil || *export != ref {
+		t.Fatal("export lost reference", err)
+	}
+	first, err := m.Service(ctx)
+	if err != nil || first.Config.ArgoToken != "sensitive-token" {
+		t.Fatal("missing credential", err)
+	}
+	secret.Data["access"] = []byte("rotated")
+	if _, err = secrets.Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := m.Service(ctx)
+	if err != nil || next.Config.ArgoToken != "rotated" {
+		t.Fatal("rotation ignored", err)
+	}
+	if err = secrets.Delete(ctx, ref.ExistingSecret, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Service(ctx); err == nil {
+		t.Fatal("cached token reused after deletion")
+	}
+	if _, err = m.service(ctx, false); err != nil {
+		t.Fatal("direct publication blocked by missing diff credential", err)
+	}
+	if err = m.VerifyWithArgo(ctx, org.Version, "", &ArgoAPIReference{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.ExportArgoAPI(ctx); got != nil || err != nil {
+		t.Fatal("override not cleared", err)
 	}
 }
