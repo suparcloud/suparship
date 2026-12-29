@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom";
 import { type FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -58,6 +59,7 @@ export function NewService() {
   const navigate = useNavigate();
   // When launched from a stack ("/apps/new?stack=voiceai"), the new app joins
   // that stack and its name defaults to the "{stack}-" prefix.
+  const draft = useLocation().state?.assistantDraft as import("../lib/assistant").AppDraft | undefined;
   const [searchParams] = useSearchParams();
   const stack = searchParams.get("stack") ?? undefined;
 
@@ -76,7 +78,14 @@ export function NewService() {
         const data = await fetchTemplates();
         // Disabled (retired) templates are listed for admins but must not be
         // offered for new apps — the server enforces this too (422 on create).
-        if (!cancelled) setTemplates(data.templates.filter((t) => !t.disabled));
+        if (cancelled) return;
+        const enabled = data.templates.filter(t => !t.disabled);
+        setTemplates(enabled);
+        if (draft && draft.project === project && !draft.app) {
+          if (enabled.some(t => t.name === draft.template && t.version === draft.version)) {
+            await handleSelectTemplate(draft.template);
+          } else setError("The suggested template changed. Choose a current template.");
+        }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load templates");
       } finally {

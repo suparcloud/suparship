@@ -139,6 +139,7 @@ func (h *assistantHandler) chat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, errorResponse{Error: "context is unavailable or you do not have access; select another resource"})
 		return
 	}
+	catalog := h.appCatalog(r, req.Context, req.Messages, resource)
 	result, err := cfg.Generate(ctx, req.Provider, req.Messages, resource)
 	if err != nil {
 		recordAudit(ctx, h.auditor, "assistant.chat", req.Context.Project, req.Context.Page, audit.ResultError, nil)
@@ -146,6 +147,13 @@ func (h *assistantHandler) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := map[string]any{"message": result.Message}
+	if result.DraftJSON != "" {
+		if d, ok := catalog.validate(result.DraftJSON, req.Context); ok {
+			response["draft"] = d
+		} else {
+			response["proposalError"] = "Could not verify the requested app, environment or template. Check the target and try again."
+		}
+	}
 	if result.FieldsJSON != "" {
 		if proposal == nil {
 			response["proposalError"] = "Select a template before requesting form changes."
@@ -217,7 +225,7 @@ func validAssistantContext(c assistantContext) bool {
 	}
 	return (c.App == "" || c.Project != "") && (c.Environment == "" || c.App != "") && !(c.Template != "" && c.App != "")
 }
-func (h *assistantHandler) loadContext(r *http.Request, c assistantContext) (any, *assistantProposal, map[string]string, error) {
+func (h *assistantHandler) loadContext(r *http.Request, c assistantContext) (map[string]any, *assistantProposal, map[string]string, error) {
 	if !validAssistantContext(c) {
 		return nil, nil, nil, errors.New("invalid context")
 	}

@@ -13,15 +13,25 @@ export interface FormProposal {
   before: ValueField[];
   fields: ValueField[];
 }
+export interface AppDraft {
+  project: string;
+  app: string;
+  environment: string;
+  component: string;
+  template: string;
+  version: string;
+}
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  draft?: AppDraft;
   proposal?: FormProposal;
   proposalError?: string;
   saved?: boolean;
 }
 export interface AssistantReply {
   message: string;
+  draft?: AppDraft;
   proposal?: FormProposal;
   proposalError?: string;
 }
