@@ -135,7 +135,11 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 func (a *Argo) positionsForApplication(ctx context.Context, s Scope, app map[string]any) ([]int, error) {
 	var e error
 	spec := obj(app["spec"])
-	if spec["project"] != s.Project {
+	project := s.Project
+	if s.PreviewProject != "" {
+		project = s.PreviewProject
+	}
+	if spec["project"] != project {
 		return nil, fmt.Errorf("Argo Application project does not match scope")
 	}
 	defaultBranch := ""

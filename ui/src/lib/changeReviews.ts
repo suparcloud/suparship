@@ -4,6 +4,7 @@ export const reviewBase = (project: string, app: string, environment: string) =>
   `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}/environments/${encodeURIComponent(environment)}/change-requests`;
 
 export type ReviewAvailability = {
+  previewOnly?: boolean;
   scope: { component?: string };
   identity: { login?: string };
   canEdit: boolean;

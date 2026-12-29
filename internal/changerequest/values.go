@@ -113,7 +113,7 @@ func SetValues(a *domain.App, s Scope, values map[string]any) {
 		a.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
 	}
 	ov := a.Spec.EnvironmentDefaults[s.Environment]
-	if s.Component == "" {
+	if !UsesComponentValues(a, s) {
 		ov.RawValues = ValuesObject(values)
 	} else {
 		if ov.ComponentValues == nil {

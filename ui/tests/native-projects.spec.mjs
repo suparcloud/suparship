@@ -1036,3 +1036,69 @@ test("service secrets remain editable when only the environment vault is availab
   await expect(drawer.getByLabel("Apply to")).toHaveValue("env/staging");
   await expect(drawer.locator("option[value=global]")).toBeDisabled();
 });
+
+test("single service can preview its named ArgoCD scope from the drawer", async ({page})=>{
+  const {writes}=await mock(page);
+  const single={...app,components:app.components.slice(0,1),envRawValues:{staging:{replicaCount:1}}};
+  await page.route(/shipnotes(\?.*)?$/,route=>route.fulfill({json:{app:single}}));
+  await page.route("**/effective-values*",route=>route.fulfill({json:{values:{replicaCount:1},layers:[]}}));
+  const previews=[];
+  await page.route("**/demo/apps/shipnotes/environments/staging/change-requests",route=>{
+    if(route.request().method()==="GET")return route.fulfill({json:{scope:{component:"api"},canEdit:true,identity:{},requests:[]}});
+    previews.push(route.request().postDataJSON());
+    return route.fulfill({json:{argoApplication:"shipnotes-staging-api",head:"abc123de",ready:false,checkedAt:"2026-01-01T00:00:00Z",desiredDiff:'Modified Deployment/api\nBefore:\n{"replicas":1}\nProposed:\n{"replicas":3}\n\n',diff:"No live differences."}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+  await page.getByRole("button",{name:"Configure api",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible").first();
+  await drawer.getByText("Values",{exact:true}).click();
+  const editor=drawer.locator(".cm-content").first();
+  await expect(editor).toContainText("replicaCount");
+  await editor.fill("replicaCount: 3");
+  await drawer.getByText(/Review changes/).click();
+  const review=page.getByRole("dialog",{name:"Review service changes"});
+  const preview=review.getByRole("button",{name:"Preview ArgoCD diff"});
+  await expect(preview).toBeEnabled({timeout:3000});
+  if(process.env.DIFF_SHOTS)await review.screenshot({path:process.env.DIFF_SHOTS+"/review.png"});
+  await review.getByText("Keep editing").click();
+  const shortcut=drawer.getByRole("button",{name:"Preview ArgoCD diff"});
+  await expect(shortcut).toBeInViewport();
+  if(process.env.DIFF_SHOTS)await drawer.screenshot({path:process.env.DIFF_SHOTS+"/shortcut.png"});
+  await shortcut.click();
+  await expect(review).toContainText("Modified Deployment/api");
+  await expect(review).toContainText("shipnotes-staging-api");
+  await expect(review).toContainText("saves these drafts directly");
+  expect(previews).toEqual([expect.objectContaining({preview:true,component:"api",valuesBefore:{replicaCount:1},values:{replicaCount:3}})]);
+  expect(writes).toEqual([]);
+  if(process.env.DIFF_SHOTS)await review.screenshot({path:process.env.DIFF_SHOTS+"/diff.png"});
+});
+
+test("service preview works without an environment peer review scope",async ({page})=>{
+  const {writes}=await mock(page);
+  await page.route("**/effective-values*",route=>route.fulfill({json:{values:{replicaCount:1},layers:[]}}));
+  await page.route("**/change-requests",route=>route.fulfill({status:404,json:{error:"optional reviews are not enabled"}}));
+  const drafts=[];
+  await page.route("**/staging/change-requests/services/api/preview",route=>{
+    if(route.request().method()==="GET")return route.fulfill({json:{previewOnly:true,scope:{component:"api"},canEdit:true,requests:[]}});
+    drafts.push(route.request().postDataJSON());
+    return route.fulfill({json:{argoApplication:"shipnotes-staging-api",head:"abc123de",desiredDiff:'Modified Deployment/api\nBefore:\n{"replicas":1}\nProposed:\n{"replicas":3}\n\n',diff:"No live differences."}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+  await page.getByRole("button",{name:"Configure api",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible").first();
+  await drawer.getByText("Values",{exact:true}).click();
+  const editor=drawer.locator(".cm-content").first();
+  await expect(editor).toContainText("replicaCount");
+  await editor.fill("replicaCount: 3");
+  await drawer.getByText(/Review changes/).click();
+  const review=page.getByRole("dialog",{name:"Review service changes"});
+  const button=review.getByRole("button",{name:"Preview ArgoCD diff"});
+  await expect(button).toBeEnabled();
+  await expect(review.getByLabel("Request peer review")).toHaveCount(0);
+  if(process.env.DIFF_SHOTS)await review.screenshot({path:process.env.DIFF_SHOTS+"/available.png"});
+  await button.click();
+  await expect(review).toContainText("Modified Deployment/api");
+  expect(drafts).toEqual([{component:"api",valuesBefore:{},values:{replicaCount:3}}]);
+  expect(writes).toEqual([]);
+  if(process.env.DIFF_SHOTS)await review.screenshot({path:process.env.DIFF_SHOTS+"/preview-only.png"});
+});

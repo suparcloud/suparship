@@ -36,6 +36,7 @@ func (s *Service) componentPlan(app *domain.App, scope Scope, drafts []Component
 	}
 
 	proposed := Clone(app)
+	proposed.TargetProject = app.TargetProject
 	scopes := make([]Scope, len(drafts))
 	seen := map[string]bool{}
 	for i, d := range drafts {

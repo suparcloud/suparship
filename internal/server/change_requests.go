@@ -27,6 +27,9 @@ func (h *changeRequestHandler) register(mux *http.ServeMux) {
 	base := "/api/v1/projects/{project}/apps/{app}/environments/{environment}/change-requests"
 	view := h.rbac.requireRole(rbac.RoleViewer, ProjectFromPathValue("project"))
 	edit := h.rbac.requireRole(rbac.RoleProjectAdmin, ProjectFromPathValue("project"))
+	for _, method := range []string{"GET", "POST"} {
+		mux.HandleFunc(method+" "+base+"/services/{service}/preview", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.servicePreview })))
+	}
 	mux.HandleFunc("GET "+base, view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.list })))
 	mux.HandleFunc("POST "+base, edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.create })))
 	mux.HandleFunc("GET "+base+"/{id}", view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.get })))
@@ -123,6 +126,15 @@ func (h *changeRequestHandler) get(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cr)
 	}
 }
+func (h *changeRequestHandler) compareServices(ctx context.Context, w http.ResponseWriter, target changerequest.Scope, drafts []changerequest.ComponentDraft) {
+	result, err := h.service.PreviewComponents(ctx, target, drafts)
+	if err != nil {
+		writeJSON(w, 409, errorResponse{Error: err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"argoApplication": target.ArgoApplication, "head": result.Head, "checkedAt": result.CheckedAt, "desiredDiff": result.DesiredDiff, "diff": result.Diff})
+}
+
 func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 	if !h.human(w, r) {
 		return
@@ -143,6 +155,7 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 	if !reviewDecode(w, r, &body) {
 		return
 	}
+
 	if body.Components != nil {
 		if body.Values != nil || body.ValuesBefore != nil || body.Patch != nil || body.Component != nil {
 			writeJSON(w, 400, errorResponse{Error: "cannot mix component edits with individual values"})
@@ -161,12 +174,16 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		result, err := h.service.PreviewComponents(ctx, scope, body.Components)
+		if len(body.Components) == 0 {
+			writeJSON(w, 400, errorResponse{Error: "provide service edits"})
+			return
+		}
+		target, err := h.previewTarget(ctx, scope, body.Components[0].Component)
 		if err != nil {
 			writeJSON(w, 409, errorResponse{Error: err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"head": result.Head, "checkedAt": result.CheckedAt, "desiredDiff": result.DesiredDiff, "diff": result.Diff})
+		h.compareServices(ctx, w, target, body.Components)
 		return
 	}
 	if body.Preview {
@@ -176,6 +193,17 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
+		target, err := h.previewTarget(ctx, scope, scope.Component)
+		if err != nil {
+			writeJSON(w, 409, errorResponse{Error: err.Error()})
+			return
+		}
+		// A migrated target is valid for comparison only. Use the disposable
+		// sibling preview flow instead of recording a new review destination.
+		if target != scope {
+			h.compareServices(ctx, w, target, []changerequest.ComponentDraft{{Component: scope.Component, Before: *body.ValuesBefore, Values: *body.Values}})
+			return
+		}
 		cr, err := h.service.Preview(ctx, scope, sessionFromContext(ctx).Username, body.Title, *body.Values, *body.ValuesBefore)
 		if err != nil {
 			writeJSON(w, 409, errorResponse{Error: err.Error()})
@@ -307,7 +335,7 @@ func (h *changeRequestHandler) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	changerequest.Apply(a, scope, body.Patch)
 	var req map[string]any
-	if scope.Component != "" {
+	if changerequest.UsesComponentValues(a, scope) {
 		req = map[string]any{"envComponentValues": map[string]any{scope.Environment: a.Spec.EnvironmentDefaults[scope.Environment].ComponentValues}}
 	} else {
 		req = map[string]any{"envRawValues": map[string]any{scope.Environment: a.Spec.EnvironmentDefaults[scope.Environment].RawValues}}
