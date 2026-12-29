@@ -11,6 +11,7 @@ import (
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/gitops"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -97,5 +98,37 @@ func TestArgoUIRequiresAdmin(t *testing.T) {
 	h.handleUpdateConfig(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatal(rec.Code)
+	}
+}
+
+func TestLiveServiceLinks(t *testing.T) {
+	app := &domain.App{ProjectName: "voiceai", Name: "phone", TargetProject: "telephony"}
+	app.Spec.Components = []domain.ComponentSpec{{Name: "web"}, {Name: "cache", Stateful: true}}
+	var items []unstructured.Unstructured
+	for _, cluster := range []string{"west", "east"} {
+		for _, svc := range []string{"web", "cache", "platform"} {
+			obj := unstructured.Unstructured{Object: map[string]any{}}
+			obj.SetNamespace("argo-system")
+			obj.SetName("telephony-" + cluster + "-" + svc)
+			labels := map[string]string{"suparship.io/cluster": cluster}
+			if svc == "web" {
+				labels["suparship.io/service"] = svc
+			}
+			obj.SetLabels(labels)
+			if svc != "platform" {
+				obj.Object["spec"] = map[string]any{"sources": []any{map[string]any{"ref": "appvalues"}, map[string]any{"helm": map[string]any{"releaseName": "phone-" + svc}}}}
+			}
+			items = append(items, obj)
+		}
+	}
+	got := liveArgoLinks("https://argo.example/ui/", app, items)
+	if len(got) != 4 {
+		t.Fatalf("targets %+v", got)
+	}
+	for i, link := range got {
+		want := []string{"east-cache", "east-web", "west-cache", "west-web"}[i]
+		if !link.Dedicated || link.URL != "https://argo.example/ui/applications/argo-system/telephony-"+want || len(link.Components) != 1 || link.Cluster+"-"+link.Components[0] != want {
+			t.Fatalf("link %+v", link)
+		}
 	}
 }

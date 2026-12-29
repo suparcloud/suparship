@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, readV2, writeV2 } from "./api";
 import type {
   AppPreviewSummary,
   CreateAppPreviewRequest,
@@ -62,4 +62,20 @@ export function deleteAppPreview(
 // Deprecated: prefer deleteAppPreview for app-scoped previews.
 export function deletePreview(name: string): Promise<void> {
   return api.del(`/previews/${encodeURIComponent(name)}`);
+}
+
+export function projectPreviewPath(id: string) {
+  return `/projects/${encodeURIComponent(id)}/previews`;
+}
+
+export function listProjectPreviews(id: string) {
+  return readV2<{previews: AppPreviewSummary[]}>(projectPreviewPath(id));
+}
+
+export function createProjectPreview(id: string, req: CreateAppPreviewRequest) {
+  return writeV2<AppPreviewSummary>(projectPreviewPath(id), "POST", req);
+}
+
+export function deleteProjectPreview(id: string, name: string) {
+  return writeV2<void>(projectPreviewPath(id) + "/" + encodeURIComponent(name), "DELETE");
 }

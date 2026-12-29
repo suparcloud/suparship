@@ -35,10 +35,9 @@ func (p *updatePublisher) PublishAppEnv(_ context.Context, _ *domain.App, _ *dom
 func (p *updatePublisher) PublishAppPreview(_ context.Context, _ *domain.App, _ *domain.EnvironmentInstance, _, _ string) error {
 	return nil
 }
-func (p *updatePublisher) UnpublishApp(_ context.Context, _, _ string) error       { return nil }
-func (p *updatePublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error    { return nil }
-func (p *updatePublisher) UnpublishProjectApps(_ context.Context, _ string) error  { return nil }
-func (p *updatePublisher) UnpublishProjectInfra(_ context.Context, _ string) error { return nil }
+func (p *updatePublisher) UnpublishApp(_ context.Context, _, _ string) error    { return nil }
+func (p *updatePublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error { return nil }
+func (p *updatePublisher) ProjectExists(context.Context, string) (bool, error)  { return false, nil }
 
 func patchAppJSON(mux *http.ServeMux, cookie *http.Cookie, project, app string, body any) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(body)
@@ -364,5 +363,28 @@ func TestUpdateApp_PreviewValuesDoNotRequireValidationController(t *testing.T) {
 	}
 	if saved.Spec.EnvironmentDefaults["preview"].ComponentValues["web"]["replicaCount"] == nil {
 		t.Fatal("preview values were not saved")
+	}
+}
+
+func TestWorkspaceDeleteServicePreservesSibling(t *testing.T) {
+	pub := &updatePublisher{}
+	mux, auth, store := newTestAppUpdateMuxWithTemplates(testProject, pub, nil)
+	app := pinnedComponentApp(testProject)
+	worker := app.Spec.Components[0]
+	worker.Name = "worker"
+	app.Spec.Components = append(app.Spec.Components, worker)
+	store.addApp(app)
+	cookie := sessionCookieFor(auth, "alice", "org_admin")
+	rec := patchAppJSON(mux, cookie, testProject, "my-app", updateAppRequest{RemoveComponent: "worker"})
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	got, _ := store.GetApp(t.Context(), testProject, "my-app")
+	if len(got.Spec.Components) != 1 || got.Spec.Components[0].Name != "web" || got.Spec.Components[0].Template.Version != "1.0.0" {
+		t.Fatalf("unexpected components %+v", got.Spec.Components)
+	}
+	rec = patchAppJSON(mux, cookie, testProject, "my-app", updateAppRequest{RemoveComponent: "web"})
+	if rec.Code != 409 {
+		t.Fatalf("last service: %d %s", rec.Code, rec.Body)
 	}
 }

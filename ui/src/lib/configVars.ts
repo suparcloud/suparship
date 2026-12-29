@@ -40,3 +40,15 @@ export async function listPlatformConfigVariables(): Promise<ConfigVariables> {
   const res = await api.get<ConfigVariables>(`/platform/config-variables`);
   return { platform: res.platform ?? [], vars: res.vars ?? [] };
 }
+
+// The workspace name can differ from the owner used in API paths.
+export function serviceVariableContext(project: string, service: string, app: string, env: string, component = service) {
+  return {
+    "((platform.projectName))": project,
+    "((platform.project))": project,
+    "((platform.service))": service,
+    "((platform.component))": component,
+    "((platform.app))": app,
+    "((platform.env))": env,
+  };
+}

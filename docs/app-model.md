@@ -255,6 +255,42 @@ Promotion requires `project_admin` role or above.
 
 ---
 
+## Connecting and removing projects
+
+An org administrator can use **New project** to register a name. Suparship
+checks its own store, the configured GitOps output tree and the configured
+Argo CD namespace. An existing name returns HTTP 409. To reuse an external
+name, choose **Connect an existing GitOps or Argo CD project** or send
+`"connect": true` to `POST /api/v1/projects`. This creates a local project
+and leaves the AppProject under external control. It does not reconstruct
+app records, environment settings or secrets from Git.
+
+In **Project settings → Danger zone**, review the files before confirming.
+**Remove from Suparship only** keeps deployments and GitOps files intact.
+Both options remove local project and app records. Back up any configuration
+you will need before removing the project.
+
+For API clients, `GET /api/v1/projects/{project}/deletion-plan` returns the
+Git revision and the file lists. Pass that revision to
+`DELETE /api/v1/projects/{project}?revision={revision}` to reject a stale
+plan. Use `?detach=true` to skip GitOps cleanup.
+
+The publisher records newly generated app files and AppProjects in
+`.suparship-ownership.json` under the configured output root. Keep this file
+in Git. Cleanup compares the current Git blob with the recorded version.
+Older files without entries and files changed outside Suparship remain in
+place. This can leave workloads running after deletion. Shared resources
+such as namespaces and ApplicationSets are preserved. Argo CD may prune
+workloads when managed sources are removed. Cleanup of an owned AppProject
+waits up to ten minutes for Applications to disappear and stops if the
+repository revision changes, the project is reconnected or ownership is
+uncertain.
+
+Project administrators can delete a single app with
+`DELETE /api/v1/projects/{project}/apps/{app}`. Legacy services stored in
+the project use `DELETE /api/v1/projects/{project}/services/{service}`.
+Deleting a legacy service removes its record and leaves deployments in place.
+
 ## API hierarchy
 
 The canonical API routes follow the object hierarchy:

@@ -17,12 +17,16 @@ type ComponentDraft struct {
 }
 
 func componentScope(scope Scope, name string) (Scope, error) {
-	prefix, ok := strings.CutSuffix(scope.ValuesPath, "/components/"+scope.Component+"/values.yaml")
+	folder := "/components/"
+	if strings.HasSuffix(scope.ValuesPath, "/services/"+scope.Component+"/values.yaml") {
+		folder = "/services/"
+	}
+	prefix, ok := strings.CutSuffix(scope.ValuesPath, folder+scope.Component+"/values.yaml")
 	if !ok || scope.Component == "" || !nameRE.MatchString(name) {
 		return Scope{}, fmt.Errorf("invalid component path")
 	}
 	scope.Component = name
-	scope.ValuesPath = prefix + "/components/" + name + "/values.yaml"
+	scope.ValuesPath = prefix + folder + name + "/values.yaml"
 	return scope, nil
 }
 
@@ -32,6 +36,7 @@ func (s *Service) componentPlan(app *domain.App, scope Scope, drafts []Component
 	}
 
 	proposed := Clone(app)
+	proposed.TargetProject = app.TargetProject
 	scopes := make([]Scope, len(drafts))
 	seen := map[string]bool{}
 	for i, d := range drafts {

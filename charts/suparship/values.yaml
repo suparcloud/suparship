@@ -8,6 +8,8 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+# Optional Prometheus query endpoint for service resource history.
+prometheusURL: ""
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""

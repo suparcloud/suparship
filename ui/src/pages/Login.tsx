@@ -1,5 +1,6 @@
+import { loginDestination, rememberSSO } from "../lib/loginDestination";
 import { type FormEvent, useEffect, useState } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useLocation, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../lib/AuthContext";
 import { api, ApiError } from "../lib/api";
@@ -24,7 +25,7 @@ const ssoErrors: Record<string, string> = {
 
 export function Login() {
   const { user, login } = useAuth();
-  const navigate = useNavigate();
+  const destination = loginDestination(useLocation().state?.from);
   const [searchParams] = useSearchParams();
 
   const [username, setUsername] = useState(
@@ -54,7 +55,7 @@ export function Login() {
   }, []);
 
   if (user) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={destination} replace />;
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -64,7 +65,6 @@ export function Login() {
 
     try {
       await login(username, password);
-      navigate("/");
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
@@ -177,6 +177,7 @@ export function Login() {
             </div>
             <a
               href={oidc.loginURL}
+              onClick={() => rememberSSO(destination)}
               className="block w-full rounded-md border border-gray-300 px-4 py-2 text-center text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
             >
               Sign in with SSO

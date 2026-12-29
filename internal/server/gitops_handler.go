@@ -26,6 +26,9 @@ type gitopsHandler struct {
 }
 
 func (h *gitopsHandler) registerRoutes(mux *http.ServeMux) {
+	if h.admin != nil {
+		mux.HandleFunc("GET /api/v1/gitops/commits", h.auth.requireAuth(h.admin(h.handleCommits)))
+	}
 	mux.HandleFunc("GET /api/v1/gitops/config", h.auth.requireAuth(h.handleGetConfig))
 	mux.HandleFunc("PUT /api/v1/gitops/config", h.auth.requireAuth(h.handleUpdateConfig))
 	mux.HandleFunc("POST /api/v1/gitops/test-connection", h.auth.requireAuth(h.handleTestConnection))
@@ -294,4 +297,25 @@ func sanitizeGitError(msg string) string {
 		clean = append(clean, line)
 	}
 	return strings.Join(clean, "\n")
+}
+
+func (h *gitopsHandler) handleCommits(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	cfg, err := h.store.Get(ctx)
+	if err != nil {
+		writeJSON(w, 404, errorResponse{Error: "Repository configuration unavailable"})
+		return
+	}
+	pc := cfg.ToPublisherConfig()
+	pc.RepoUser, pc.RepoPassword, err = h.store.GetCredentials(ctx, cfg)
+	if err == nil {
+		if pub, e := gitops.NewPublisher(pc); e == nil {
+			if commits, e := pub.RecentCommits(ctx); e == nil {
+				writeJSON(w, 200, map[string]any{"branch": pc.Branch, "commits": commits})
+				return
+			}
+		}
+	}
+	writeJSON(w, 502, errorResponse{Error: "Unable to read GitOps history. Check repository access and branch."})
 }

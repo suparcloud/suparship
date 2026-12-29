@@ -41,6 +41,7 @@ type Config struct {
 }
 
 type Scope struct {
+	PreviewProject  string `json:"-"` // Server-resolved AppProject for temporary comparisons only.
 	Project         string `json:"project"`
 	App             string `json:"app"`
 	Environment     string `json:"environment"`
@@ -110,7 +111,12 @@ func (c Config) Validate() error {
 			suffix += "components/" + s.Component + "/"
 		}
 		suffix += "values.yaml"
-		if !strings.HasSuffix(s.ValuesPath, suffix) || !(strings.Contains("/"+s.ValuesPath, "/envs/") || strings.Contains("/"+s.ValuesPath, "/envs-external/")) {
+		service := s.Component
+		if service == "" {
+			service = s.App
+		}
+		nativeSuffix := "/" + s.Environment + "/" + s.App + "/services/" + service + "/values.yaml"
+		if (!strings.HasSuffix(s.ValuesPath, suffix) && !strings.HasSuffix(s.ValuesPath, nativeSuffix)) || !(strings.Contains("/"+s.ValuesPath, "/envs/") || strings.Contains("/"+s.ValuesPath, "/envs-external/")) {
 			return fmt.Errorf("values path must belong to the configured app/environment; fan-out scopes are not supported")
 		}
 		if seen[s.Key()] || paths[s.ValuesPath] {
@@ -174,9 +180,16 @@ func Selected(values map[string]any, p Patch) Patch {
 	}
 	return out
 }
+
+// UsesComponentValues distinguishes composed overrides from standalone RawValues.
+// Composed services, including a remaining single member, use ComponentValues.
+func UsesComponentValues(a *domain.App, s Scope) bool {
+	return s.Component != "" && (a.Spec.IsComposed() || len(a.Spec.Components) != 1 || a.Spec.Components[0].Name != s.Component)
+}
+
 func Values(a *domain.App, s Scope) map[string]any {
 	ov := a.Spec.EnvironmentDefaults[s.Environment]
-	if s.Component != "" {
+	if UsesComponentValues(a, s) {
 		return ov.ComponentValues[s.Component]
 	}
 	return ov.RawValues
@@ -186,7 +199,7 @@ func Apply(a *domain.App, s Scope, p Patch) {
 		a.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
 	}
 	ov := a.Spec.EnvironmentDefaults[s.Environment]
-	if s.Component != "" {
+	if UsesComponentValues(a, s) {
 		if ov.ComponentValues == nil {
 			ov.ComponentValues = map[string]map[string]any{}
 		}

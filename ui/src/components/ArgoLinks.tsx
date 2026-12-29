@@ -28,13 +28,13 @@ export function ArgoLinks({ project, app, env, children }: {
   return <Targets.Provider value={result && result.path === path ? result.links : []}>{children}</Targets.Provider>;
 }
 
-export function ArgoLink({ component }: { component?: string }) {
+export function ArgoLink({ component, allServices = false }: { component?: string; allServices?: boolean }) {
   const targets = useContext(Targets);
   const id = useId();
   const shared = targets.filter(t => !t.dedicated);
-  const links = component ? targets.filter(t => t.components.includes(component)) : shared.length ? shared : targets;
+  const links = component ? targets.filter(t => t.components.includes(component)) : !allServices && shared.length ? shared : targets;
   if (!links.length) return null;
-  const label = component ? `ArgoCD for ${component}` : "ArgoCD for app";
+  const label = component ? `ArgoCD for ${component}` : allServices ? "ArgoCD for project" : "ArgoCD for app";
   const style = component
     ? "inline-flex items-center gap-1 text-xs font-medium text-cyan-700 hover:underline"
     : "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50";
@@ -56,7 +56,7 @@ export function ArgoLink({ component }: { component?: string }) {
       {links.map(t => <a key={t.cluster + "/" + t.name} href={t.url} target="_blank" rel="noopener noreferrer"
         onClick={e => e.currentTarget.parentElement?.hidePopover()}
         className="block rounded p-2 text-sm text-gray-800 hover:bg-cyan-50 focus:bg-cyan-50">
-        {t.cluster} ↗
+        {!component && t.components.length > 0 && t.components.join(", ") + " · "}{t.cluster} ↗
         <span className="block break-all text-xs text-gray-500">{t.name}</span>
       </a>)}
     </div>

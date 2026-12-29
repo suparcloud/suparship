@@ -22,9 +22,11 @@ interface Group {
 }
 export function CompareEnvironments({
   data,
+  readOnly = false,
   onSaved,
 }: {
   data: AppDetail;
+  readOnly?: boolean;
   onSaved: () => Promise<void>;
 }) {
   const envs = data.environments.filter((e) => e.envType !== "preview");
@@ -63,7 +65,7 @@ export function CompareEnvironments({
       const scopes =
         app.components.length > 1
           ? app.components.map((c) => ({ name: c.name, component: c.name }))
-          : [{ name: "Component values", component: undefined }];
+          : [{ name: "Service values", component: undefined }];
       setGroups([
         ...scopes.map((g) => ({
           ...g,
@@ -74,7 +76,7 @@ export function CompareEnvironments({
           ),
         })),
         {
-          name: "App variables",
+          name: "Project variables",
           variables: true,
           target: to.vars ?? {},
           changes: compareConfig(from.vars ?? {}, to.vars ?? {}),
@@ -143,8 +145,8 @@ export function CompareEnvironments({
         } catch {
           throw new Error(
             Object.keys(req).length
-              ? "Component values were saved; app variables failed. Compare again to retry the remaining changes."
-              : "App variables could not be saved.",
+              ? "Service values were saved. Compare again to retry project variables."
+              : "Project variables could not be saved.",
           );
         }
       }
@@ -167,7 +169,7 @@ export function CompareEnvironments({
         Compare environments
       </h2>
       <p className="text-sm text-gray-500">
-        Select saved component values and app variables to carry forward. Review changes before applying them to the target environment.
+        {"Select saved service values and project variables to carry forward."} Review changes before applying them to the target environment.
       </p>
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid gap-1 text-xs text-gray-600">
@@ -300,7 +302,7 @@ export function CompareEnvironments({
             )}
             <button
               className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-              disabled={!selected.size || busy}
+              disabled={readOnly || !selected.size || busy}
               onClick={() => (review ? void save() : setReview(true))}
             >
               {review

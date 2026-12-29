@@ -62,3 +62,23 @@ func TestConfigRejectsCrossScopePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedStandaloneReviewUsesPublishedValues(t *testing.T) {
+	s := Scope{Environment: "staging", Component: "api"}
+	a := &domain.App{Spec: domain.AppSpec{Components: []domain.ComponentSpec{{Name: "api", Enabled: true}}}}
+	SetValues(a, Scope{Environment: "staging"}, map[string]any{"tag": "original"})
+	if Values(a, s)["tag"] != "original" {
+		t.Fatal("preview missed standalone baseline")
+	}
+	SetValues(a, s, map[string]any{"tag": "replacement"})
+	Apply(a, s, Patch{"extra": "merged"})
+	ov := a.Spec.EnvironmentDefaults["staging"]
+	if ov.RawValues["tag"] != "replacement" || ov.RawValues["extra"] != "merged" || ov.ComponentValues != nil {
+		t.Fatal("review changed the wrong values")
+	}
+	a.Spec.Composed = true
+	SetValues(a, s, map[string]any{"tag": "composed"})
+	if Values(a, s)["tag"] != "composed" || a.Spec.EnvironmentDefaults["staging"].RawValues["tag"] != "replacement" {
+		t.Fatal("composed values must stay separate")
+	}
+}

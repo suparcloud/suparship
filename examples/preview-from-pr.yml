@@ -1,20 +1,17 @@
 # Example GitHub Actions workflow — launch a suparship preview per pull request.
 #
 # Creates an ephemeral preview environment when a PR is opened/updated and tears
-# it down when the PR closes. The preview clones the app's default base env
+# it down when the PR closes. The preview clones the project's default base env
 # (staging) — pass "baseEnv" in the create body to base it on another env.
 #
 # See docs/previews.md for the full model. Set these repo secrets/vars:
 #   secrets.SUPARSHIP_TOKEN  — a project API token with developer (or higher)
 #                              role; mint one per docs/api-tokens.md
-#   vars.SUPARSHIP_API       — e.g. https://suparship.acme.com/api/v1
-#   vars.SUPARSHIP_PROJECT   — the project name (e.g. "voiceai")
-#   vars.SUPARSHIP_APP       — the app name (e.g. "livekit-express-caller-v2")
+#   vars.SUPARSHIP_URL        — server origin, e.g. https://suparship.acme.com
+#   vars.SUPARSHIP_PROJECT_ID — stable project ID (project-...) from the Previews tab
 #
-# Single-app shown here; for a monorepo, loop the create/delete over each app
-# (e.g. read an app list from a matrix) — the API call is per app. If those apps
-# form a suparship stack, prefer stack-preview-from-pr.yml: one call previews the
-# whole collection and membership changes need no workflow edit.
+# Find both in Projects → your project → Previews → Trigger a project preview from CI.
+# One request includes every preview-enabled service. Use only for trusted PRs.
 
 name: suparship-preview
 
@@ -29,12 +26,12 @@ concurrency:
 
 jobs:
   preview:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
-      API: ${{ vars.SUPARSHIP_API }}
-      PROJECT: ${{ vars.SUPARSHIP_PROJECT }}
-      APP: ${{ vars.SUPARSHIP_APP }}
+      PREVIEWS: ${{ vars.SUPARSHIP_URL }}/api/v2/projects/${{ vars.SUPARSHIP_PROJECT_ID }}/previews
       TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
       NAME: pr-${{ github.event.pull_request.number }}
       # Tag the image with the PR head commit so each push is a distinct,
       # immutable tag the preview redeploys to. Build & push this tag in a step
@@ -42,7 +39,7 @@ jobs:
       IMAGE_TAG: ${{ github.event.pull_request.head.sha }}
     steps:
       # - name: Build & push image    # your registry/Dockerfile
-      #   run: docker build -t $REGISTRY/$APP:$IMAGE_TAG . && docker push $REGISTRY/$APP:$IMAGE_TAG
+      #   run: docker build -t $REGISTRY/$IMAGE_REPOSITORY:$IMAGE_TAG . && docker push $REGISTRY/$IMAGE_REPOSITORY:$IMAGE_TAG
 
       - name: Create or update preview
         if: github.event.action != 'closed'
@@ -51,10 +48,10 @@ jobs:
           # Passing imageTag re-points the preview at this PR's freshly-built image
           # (omit it to inherit the base env's image).
           code=$(curl -sS -o /tmp/resp -w '%{http_code}' \
-            -X POST "$API/projects/$PROJECT/apps/$APP/previews" \
+            -X POST "$PREVIEWS" \
             -H "Authorization: Bearer $TOKEN" \
             -H 'Content-Type: application/json' \
-            -d "{\"name\":\"$NAME\",\"imageTag\":\"$IMAGE_TAG\"}")
+            -d "{\"pullRequest\":$PR_NUMBER,\"name\":\"$NAME\",\"imageTag\":\"$IMAGE_TAG\"}")
           echo "HTTP $code"; cat /tmp/resp
           if [ "$code" != "201" ] && [ "$code" != "200" ]; then exit 1; fi
 
@@ -63,7 +60,7 @@ jobs:
         run: |
           # 200/204 = deleted, 404 = already gone — both OK.
           code=$(curl -sS -o /tmp/resp -w '%{http_code}' \
-            -X DELETE "$API/projects/$PROJECT/apps/$APP/previews/$NAME" \
+            -X DELETE "$PREVIEWS/$NAME" \
             -H "Authorization: Bearer $TOKEN")
           echo "HTTP $code"; cat /tmp/resp
           case "$code" in 200|204|404) ;; *) exit 1 ;; esac

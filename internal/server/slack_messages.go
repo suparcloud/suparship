@@ -11,9 +11,6 @@ import (
 	"github.com/suparcloud/suparship/internal/domain"
 )
 
-// Public, immutable copy of the same mark shipped in ui/public/logo-icon.png.
-const slackLogoURL = "https://raw.githubusercontent.com/suparcloud/suparship/846c3b1a06f881eafc10ed7536c5b9543f1da052/ui/public/logo-icon.png"
-
 type slackResponse struct {
 	OK      bool   `json:"ok"`
 	TS      string `json:"ts"`
@@ -55,29 +52,75 @@ func slackStatus(event cdNotification) string {
 	}
 }
 
-func slackPayload(app *domain.App, event cdNotification, channel string, summary bool) map[string]any {
-	title := slackStatus(event)
-	actor := event.Actor
-	if actor == "" {
-		actor = "System"
+func notificationAppLabel(app *domain.App) string {
+	if app.TargetProject != "" {
+		return app.TargetProject
 	}
-	text := fmt.Sprintf("%s\nSuparship: %s/%s · %s\n%s", title, app.ProjectName, app.Name, event.Environment, event.Message)
-	text += "\nInitiated by: " + actor
-	blocks := []any{map[string]any{"type": "header", "text": slackText(title, 150)}}
-	if summary {
-		fields := []any{slackText("Initiated by\n"+actor, 2000), slackText("App\n"+app.ProjectName+"/"+app.Name, 2000), slackText("Environment\n"+event.Environment, 2000)}
-		if event.Tag != "" {
-			fields = append(fields, slackText("Image tag\n"+event.Tag, 2000))
-			text += "\nImage tag: " + event.Tag
-		}
-		if event.PullRequest > 0 {
-			fields = append(fields, slackText(fmt.Sprintf("Pull request\n#%d", event.PullRequest), 2000))
-		}
-		blocks = append(blocks, map[string]any{"type": "section", "fields": fields, "accessory": map[string]any{"type": "image", "image_url": slackLogoURL, "alt_text": "Suparship logo"}})
+	return app.ProjectName + "/" + app.Name
+}
+
+// Native rich text keeps provider diagnostics and user names literal, even
+// when they contain Slack mention syntax. Build the accessible preview alongside it.
+type slackLine struct {
+	preview  strings.Builder
+	elements []any
+}
+
+func (line *slackLine) add(value, style string) {
+	if value == "" {
+		return
 	}
-	// All runtime/provider content is plain text, so error messages cannot inject
-	// Slack mentions, links, or formatting. Keep each section within Slack's limit.
-	blocks = append(blocks, map[string]any{"type": "section", "text": slackText(event.Message, 2800)})
+	line.preview.WriteString(value)
+	element := map[string]any{"type": "text", "text": value}
+	if style != "" {
+		element["style"] = map[string]bool{style: true}
+	}
+	line.elements = append(line.elements, element)
+}
+
+func slackPayload(app *domain.App, event cdNotification, channel string) map[string]any {
+	var line slackLine
+	line.add(slackStatus(event), "bold")
+	line.add(" · ", "")
+	line.add(notificationAppLabel(app), "bold")
+	if event.Environment != "" {
+		line.add(" · ", "")
+		line.add(event.Environment, "code")
+	}
+	if event.Tag != "" {
+		line.add(" · ", "")
+		line.add(event.Tag, "code")
+	}
+	if event.PullRequest > 0 {
+		line.add(fmt.Sprintf(" · PR #%d", event.PullRequest), "")
+	}
+	if event.Actor != "" && event.Actor != "System" {
+		line.add(" · Initiated by: ", "")
+		line.add(event.Actor, "italic")
+	}
+	detail := event.SlackDetail
+	if detail == "" && event.Kind != "configuration-requested" {
+		detail = event.Message
+	}
+	if detail = strings.Join(strings.Fields(detail), " "); detail != "" {
+		line.add("\n", "")
+		detail = slackText(detail, 180)["text"].(string)
+		for i, part := range strings.Split(detail, " · ") {
+			if i > 0 {
+				line.add(" · ", "")
+			}
+			if id, ok := strings.CutPrefix(part, "Freight "); ok {
+				line.add("Freight ", "")
+				line.add(id, "code")
+			} else if strings.HasPrefix(part, "Waiting ") || strings.HasPrefix(part, "Unconfirmed after ") {
+				line.add(part, "bold")
+			} else {
+				line.add(part, "")
+			}
+		}
+	}
+	text := line.preview.String()
+	blocks := []any{map[string]any{"type": "rich_text", "elements": []any{map[string]any{"type": "rich_text_section", "elements": line.elements}}}}
 	var actions []any
 	for _, raw := range event.URLs {
 		u, err := url.Parse(raw)
@@ -97,7 +140,6 @@ func slackPayload(app *domain.App, event cdNotification, channel string, summary
 	if len(actions) > 0 {
 		blocks = append(blocks, map[string]any{"type": "actions", "elements": actions})
 	}
-	blocks = append(blocks, map[string]any{"type": "context", "elements": []any{slackText("Suparship · Initiated by "+actor+" · Updates stay in this thread", 2000)}})
 	return map[string]any{"channel": channel, "text": slackText(text, 12000)["text"], "blocks": blocks, "mrkdwn": false, "parse": "none", "unfurl_links": false, "unfurl_media": false}
 }
 
@@ -114,23 +156,10 @@ func sendSlackMessage(ctx context.Context, client *http.Client, token, method st
 		if reply.OK {
 			return reply, nil
 		}
-		// Channels may disallow images, and Slack must be able to fetch the logo.
-		// A rejected image must not prevent delivery of the operational information.
-		if attempt == 0 && (reply.Error == "posting_to_channel_denied" || reply.Error == "invalid_blocks") {
-			removed := false
-			if blocks, ok := payload["blocks"].([]any); ok {
-				for _, item := range blocks {
-					if block, ok := item.(map[string]any); ok {
-						if _, exists := block["accessory"]; exists {
-							delete(block, "accessory")
-							removed = true
-						}
-					}
-				}
-			}
-			if removed {
-				continue
-			}
+		// Slack can reject a block or action even when the fallback text is valid.
+		if attempt == 0 && reply.Error == "invalid_blocks" && payload["blocks"] != nil {
+			delete(payload, "blocks")
+			continue
 		}
 		return reply, &slackAPIError{code: reply.Error}
 	}

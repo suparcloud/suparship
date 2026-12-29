@@ -160,7 +160,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		kargoStatusReader       server.KargoStatusReader
 		kargoPipelineReader     server.KargoPipelineReader
 		deploymentHistoryReader server.DeploymentHistoryReader
-		projectAppCounter       server.ProjectAppCounter
+		argoProjects            server.ProjectNameChecker
 		appDiagnosticsReader    server.AppDiagnosticsReader
 		argoAppGate             server.ArgoAppGate
 		stuckAppManager         server.StuckAppManager
@@ -258,12 +258,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			kargoPromoter = kargoAdapter
 			kargoStatusReader = kargoAdapter
 			kargoPipelineReader = kargoAdapter
-			// Wire ArgoCD deployment history reader. The same reader also
-			// counts a project's live Applications to sequence two-phase
-			// project deletion.
+			// Read live AppProjects before accepting new project names.
 			argoCDReader := kube.NewArgoCDStatusReaderFromDynamic(dynClient, "")
 			deploymentHistoryReader = &argoCDHistoryAdapter{reader: argoCDReader}
-			projectAppCounter = argoCDReader
+			argoProjects = argoCDReader
 			appDiagnosticsReader = argoCDReader
 			argoAppGate = argoCDReader
 			stuckAppManager = &stuckAppAdapter{reader: argoCDReader}
@@ -419,7 +417,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			ticker := time.NewTicker(5 * time.Minute)
 			defer ticker.Stop()
 			for {
-				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, logger)
+				reconcileKargoRegistryCreds(cmd.Context(), registryStore, gitopsConfigStore, projectStore, kube.NewKargoStore(dynClient), logger)
 				select {
 				case <-cmd.Context().Done():
 					return
@@ -505,6 +503,31 @@ func runServer(cmd *cobra.Command, _ []string) error {
 			username, password, _ := gitopsConfigStore.GetCredentials(cmd.Context(), repoCfg)
 			pubCfg := repoCfg.ToPublisherConfig()
 			pubCfg.ReviewGuard = reviewGuard
+			if dynClient != nil {
+				repo := pubCfg.ArgoCDRepoURL
+				if repo == "" {
+					repo = pubCfg.RepoURL
+				}
+				pubCfg.DeliveryCheck = func(ctx context.Context, d *gitops.DeliveryTransfer) error {
+					return checkDelivery(ctx, dynClient, d, func(ns string) error {
+						if registryStore != nil {
+							if err := registryStore.EnsureKargoCred(ctx, ns); err != nil {
+								return err
+							}
+						}
+						if gitopsConfigStore != nil {
+							return gitopsConfigStore.EnsureKargoGitCred(ctx, ns)
+						}
+						return nil
+					})
+				}
+				pubCfg.Handoff = func(ctx context.Context, h *gitops.Handoff, after bool) error {
+					return reconcileHandoff(ctx, dynClient, h, after)
+				}
+				pubCfg.RecheckRelease = func(ctx context.Context, rev gitops.ReleaseConfigRevision) error {
+					return recheckRelease(ctx, dynClient, repo, rev)
+				}
+			}
 			if reviews != nil {
 				if err := reviews.ValidateRepository(repoCfg.RepoURL, pubCfg.Branch); err != nil {
 					return err
@@ -548,6 +571,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 				pubCfg.RegistryInsecure = registryInsecureResolver(cmd.Context(), registryStore)
 			}
 
+			pubCfg.ConnectedProject = connectedProjectLookup(projectStore)
 			pub, err := gitops.NewPublisher(pubCfg)
 			if err != nil {
 				logger.Warn("gitops publisher disabled", "reason", err.Error())
@@ -717,6 +741,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 			// 3. Rebuild the publisher from the new config.
 			pub, err := gitops.NewPublisher(gitops.PublisherConfig{
+				ConnectedProject:  connectedProjectLookup(projectStore),
 				ReviewGuard:       reviewGuard,
 				RegistryInsecure:  registryInsecureResolver(cmd.Context(), registryStore),
 				RepoURL:           repoCfg.RepoURL,
@@ -770,6 +795,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		authorizationProvider = orgProvider
 	}
 	srv := server.New(server.Config{
+		ReleaseRunner:         newReleaseBridge(dynClient),
 		ArgoServer:            os.Getenv("ARGOCD_SERVER"),
 		ChangeReviewManager:   reviews,
 		Assistant:             assistant.FromEnv(),
@@ -812,7 +838,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		KargoStatusReader:       kargoStatusReader,
 		KargoPipelineReader:     kargoPipelineReader,
 		DeploymentHistoryReader: deploymentHistoryReader,
-		ProjectAppCounter:       projectAppCounter,
+		ArgoProjects:            argoProjects,
 		AppDiagnosticsReader:    appDiagnosticsReader,
 		ArgoAppGate:             argoAppGate,
 		ArgoChainNudger:         argoChainNudger,
@@ -1070,7 +1096,7 @@ func (a *gitOpsPublisherAdapter) setComponentPlatformOverlays(ctx context.Contex
 		discovered := server.DiscoverComponentImages(ctx, a.kubeClient, tmpl, ov, envName, c.Values, envOverlay)
 		var resolved []gitops.KargoImage
 		if len(c.Images) == 0 {
-			// No explicit selection. Auto-bind the template-DECLARED images ONLY while
+			// No explicit selection. Auto-bind template slots and service build images only while
 			// the user hasn't configured CD — once they have, an empty selection is an
 			// explicit "watch nothing" (they disabled CD for this component's images),
 			// so leave resolved nil instead of re-binding the template defaults.
@@ -1079,7 +1105,7 @@ func (a *gitOpsPublisherAdapter) setComponentPlatformOverlays(ctx context.Contex
 			// docker.io/postgres poisons the Warehouse (a subscription that
 			// discovers nothing blocks freight assembly for the whole app). An
 			// explicit selection on a stateful component still works.
-			if !app.Spec.CD.ImagesConfigured && !c.Stateful {
+			if !app.Spec.CD.ImagesConfigured && !c.Stateful && c.Enabled {
 				resolved = gitops.SelectDeclaredKargoImages(discovered)
 			}
 		} else {
@@ -1296,24 +1322,18 @@ func (a *gitOpsPublisherAdapter) resolveEnvs(ctx context.Context) map[string]env
 	return result
 }
 
-// appClusterTargets resolves an app's deploy-target clusters for one env: its
-// per-env TargetClusters selection against the env's DeployMode default
-// (res.clusters) and full set (res.allClusters). Empty selection inherits the
-// env default; ["*"] = all; else a subset. Falls back to the env default when
-// the env has no resolvable full set (unbound/edge).
-func (a *gitOpsPublisherAdapter) appClusterTargets(app *domain.App, envName string, res envResolved) []gitops.ClusterTarget {
-	if len(res.allClusters) == 0 {
-		return res.clusters
+// An explicit target must never fall back to the active cluster, even
+// temporarily while a cluster registration is unavailable.
+func (a *gitOpsPublisherAdapter) appClusterTargets(app *domain.App, envName string, res envResolved) ([]gitops.ClusterTarget, error) {
+	sel := app.Spec.EnvironmentDefaults[envName].TargetClusters
+	if len(sel) == 0 {
+		return res.clusters, nil
 	}
-	names := domain.ResolveAppClusterTargets(
-		app.Spec.EnvironmentDefaults[envName].TargetClusters,
-		clusterTargetNames(res.clusters),
-		clusterTargetNames(res.allClusters),
-	)
-	if sel := selectClusterTargets(res.allClusters, names); len(sel) > 0 {
-		return sel
+	names := domain.ResolveAppClusterTargets(sel, nil, clusterTargetNames(res.allClusters))
+	if !res.bound || len(names) == 0 || (sel[0] != domain.AllClustersSentinel && len(names) != len(sel)) {
+		return nil, fmt.Errorf("cannot resolve selected deployment clusters %v in %s", sel, envName)
 	}
-	return res.clusters
+	return selectClusterTargets(res.allClusters, names), nil
 }
 
 // clusterTargetNames extracts the cluster names from a ClusterTarget slice,
@@ -1480,8 +1500,10 @@ func (a *gitOpsPublisherAdapter) PublishApp(ctx context.Context, app *domain.App
 	}
 	// Write appset.yaml + appproject.yaml for each bound environment so ArgoCD
 	// can discover apps through its Git File generator. This is idempotent.
-	if err := a.inner.PublishEnvInfra(ctx, app.ProjectName, appSetEnvs); err != nil {
-		return fmt.Errorf("publish env infra: %w", err)
+	if len(gitops.EnvironmentFocus(ctx)) == 0 {
+		if err := a.inner.PublishEnvInfra(ctx, app.ProjectName, appSetEnvs); err != nil {
+			return fmt.Errorf("publish env infra: %w", err)
+		}
 	}
 	// Write app.yaml + values.yaml for each bound environment.
 	if err := a.inner.PublishApp(ctx, app, pubEnvs); err != nil {
@@ -1549,7 +1571,10 @@ func (a *gitOpsPublisherAdapter) buildAppBundle(ctx context.Context, app *domain
 
 		// Resolve this app's target clusters for the env (per-env selection vs.
 		// the env's DeployMode default / full set).
-		appTargets := a.appClusterTargets(app, env.EnvName, res)
+		appTargets, err := a.appClusterTargets(app, env.EnvName, res)
+		if err != nil {
+			return nil, nil, err
+		}
 
 		// Only include bound environments in the ApplicationSet so ArgoCD
 		// doesn't try to connect to a cluster that hasn't been registered. The
@@ -1562,10 +1587,11 @@ func (a *gitOpsPublisherAdapter) buildAppBundle(ctx context.Context, app *domain
 				infraClusters = res.clusters
 			}
 			appSetEnvs = append(appSetEnvs, gitops.AppSetEnv{
-				EnvName:       env.EnvName,
-				ClusterServer: res.clusterServer,
-				Clusters:      infraClusters,
-				BaseDomain:    res.baseDomain,
+				EnvName:         env.EnvName,
+				ClusterServer:   res.clusterServer,
+				Clusters:        infraClusters,
+				DefaultClusters: res.clusters,
+				BaseDomain:      res.baseDomain,
 			})
 		}
 
@@ -1584,6 +1610,9 @@ func (a *gitOpsPublisherAdapter) buildAppBundle(ctx context.Context, app *domain
 		// Populate secret-store info from org backend config.
 		if org != nil {
 			a.enrichPubEnvWithSecrets(ctx, org, app, env.EnvName, &pub)
+			if err := a.serviceSecretKeys(ctx, org, app, env, &pub); err != nil {
+				return nil, nil, err
+			}
 		}
 
 		// Resolve and merge env vars from all six scopes into a single map.
@@ -2075,6 +2104,10 @@ func (a *gitOpsPublisherAdapter) buildAppEnvPub(ctx context.Context, app *domain
 			bound:         false,
 		}
 	}
+	targets, err := a.appClusterTargets(app, env.EnvName, res)
+	if err != nil {
+		return gitops.AppPublishEnv{}, err
+	}
 	pub := gitops.AppPublishEnv{
 		EnvName:    env.EnvName,
 		EnvType:    env.EnvType,
@@ -2082,7 +2115,7 @@ func (a *gitOpsPublisherAdapter) buildAppEnvPub(ctx context.Context, app *domain
 		Bound:      res.bound,
 		BaseDomain: res.baseDomain,
 		Namespace:  env.Namespace,
-		Clusters:   a.appClusterTargets(app, env.EnvName, res),
+		Clusters:   targets,
 	}
 
 	var org *rbac.Org
@@ -2092,6 +2125,9 @@ func (a *gitOpsPublisherAdapter) buildAppEnvPub(ctx context.Context, app *domain
 	pub.RoutingProfiles = lookupOrgEnvRoutingProfiles(org, env.EnvName)
 	if org != nil {
 		a.enrichPubEnvWithSecrets(ctx, org, app, env.EnvName, &pub)
+		if err := a.serviceSecretKeys(ctx, org, app, env, &pub); err != nil {
+			return pub, err
+		}
 	}
 	pub.EnvVars = a.mergeAllEnvVars(ctx, app, env.EnvName, pub.ClusterRef, org)
 	setPlatformOverlays(&pub, tmpl, ov, env.EnvName)
@@ -2358,18 +2394,6 @@ func (a *gitOpsPublisherAdapter) RemoveAppEnv(ctx context.Context, projectName, 
 	return a.inner.RemoveAppEnv(ctx, projectName, appName, envName)
 }
 
-// UnpublishProjectApps implements server.GitOpsPublisher (phase 1 of project
-// deletion: app dirs, previews, Kargo CRs — the AppProject stays).
-func (a *gitOpsPublisherAdapter) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	return a.inner.UnpublishProjectApps(ctx, projectName)
-}
-
-// UnpublishProjectInfra implements server.GitOpsPublisher (phase 2 of project
-// deletion: the ArgoCD AppProject).
-func (a *gitOpsPublisherAdapter) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	return a.inner.UnpublishProjectInfra(ctx, projectName)
-}
-
 // argoCDHistoryAdapter bridges kube.ArgoCDStatusReader.GetAppDeploymentHistory
 // to the server.DeploymentHistoryReader interface.
 type argoCDHistoryAdapter struct {
@@ -2538,10 +2562,11 @@ func publishInitialEnvInfra(
 			})
 		}
 		appSetEnvs = append(appSetEnvs, gitops.AppSetEnv{
-			EnvName:       orgEnv.Name,
-			ClusterServer: cluster.APIServer,
-			Clusters:      clusters,
-			BaseDomain:    baseDomain,
+			EnvName:         orgEnv.Name,
+			DefaultClusters: selectClusterTargets(clusters, orgEnv.ResolveDeployTargets()),
+			ClusterServer:   cluster.APIServer,
+			Clusters:        clusters,
+			BaseDomain:      baseDomain,
 		})
 	}
 
@@ -2550,8 +2575,8 @@ func publishInitialEnvInfra(
 		return
 	}
 
-	// Collect project names; fall back to "default" if none exist yet.
-	projectNames := []string{"default"}
+	// Bootstrap shared ApplicationSets without claiming Argo CD’s default project.
+	projectNames := []string{""}
 	if projectStore != nil {
 		if projects, err := projectStore.List(ctx); err == nil && len(projects) > 0 {
 			projectNames = make([]string, 0, len(projects))
@@ -2583,7 +2608,7 @@ func publishInitialEnvInfra(
 // namespace as a Kargo Project namespace. Run at startup so Kargo can authenticate
 // without waiting for a config save or an app publish. Best-effort: per-project
 // failures are logged, not fatal. No-op for a store that is nil/unconfigured.
-func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, gitStore *gitops.ConfigStore, projectStore project.Store, logger *slog.Logger) {
+func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, gitStore *gitops.ConfigStore, projectStore project.Store, kargo *kube.KargoStore, logger *slog.Logger) {
 	if projectStore == nil || (store == nil && gitStore == nil) {
 		return
 	}
@@ -2594,25 +2619,35 @@ func reconcileKargoRegistryCreds(ctx context.Context, store *registry.Store, git
 	}
 	var ok, failed int
 	for _, p := range projects {
-		ns := gitops.KargoNamespaceForProject(p.Metadata.Name)
-		ferr := false
-		if store != nil {
-			if err := store.EnsureKargoCred(ctx, ns); err != nil {
-				logger.Warn("kargo image cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
-				ferr = true
+		routes, err := kargo.DeliveryRoutes(ctx, p.Metadata.Name)
+		if err != nil {
+			logger.Warn("kargo routes unavailable", "error", err)
+		}
+		targets := []string{p.Metadata.Name}
+		for _, name := range routes {
+			targets = append(targets, name)
+		}
+		for _, target := range targets {
+			ns := gitops.KargoNamespaceForProject(target)
+			ferr := false
+			if store != nil {
+				if err := store.EnsureKargoCred(ctx, ns); err != nil {
+					logger.Warn("kargo image cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
+					ferr = true
+				}
 			}
-		}
-		if gitStore != nil {
-			if err := gitStore.EnsureKargoGitCred(ctx, ns); err != nil {
-				logger.Warn("kargo git cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
-				ferr = true
+			if gitStore != nil {
+				if err := gitStore.EnsureKargoGitCred(ctx, ns); err != nil {
+					logger.Warn("kargo git cred reconcile", "project", p.Metadata.Name, "namespace", ns, "error", err)
+					ferr = true
+				}
 			}
+			if ferr {
+				failed++
+				continue
+			}
+			ok++
 		}
-		if ferr {
-			failed++
-			continue
-		}
-		ok++
 	}
 	if ok > 0 || failed > 0 {
 		logger.Info("kargo cred reconcile complete", "provisioned", ok, "failed", failed)
@@ -3273,8 +3308,8 @@ func (a *kargoPromoterAdapter) ObserveValidation(ctx context.Context, project, a
 func (a *kargoPromoterAdapter) PromoteValidationFreight(ctx context.Context, project, app, env, freight string) error {
 	return a.store.PromoteValidationFreight(ctx, project, app, env, freight)
 }
-func (a *kargoPromoterAdapter) ValidationApplicationsReady(ctx context.Context, names []string, present bool) (bool, error) {
-	return a.store.ValidationApplicationsReady(ctx, names, present)
+func (a *kargoPromoterAdapter) ValidationApplicationsReady(ctx context.Context, project, app, env string, present bool) (bool, error) {
+	return a.store.ValidationApplicationsReady(ctx, project, app, env, present)
 }
 func (a *gitOpsPublisherAdapter) SetValidationWorkloads(ctx context.Context, app *domain.App, env *domain.AppEnvironment, active bool) error {
 	if active && !app.Spec.IsComposed() {
@@ -3378,4 +3413,59 @@ func (a *gitOpsPublisherAdapter) RenderReviewValues(ctx context.Context, app *do
 		return nil, err
 	}
 	return a.inner.RenderReviewValues(ctx, app, pub, path, current)
+}
+
+func (a *gitOpsPublisherAdapter) ProjectLayout(ctx context.Context, scope, name, target, review string) (gitops.LayoutPlan, error) {
+	return a.inner.ProjectLayout(ctx, scope, name, target, review)
+}
+
+func (a *gitOpsPublisherAdapter) ProjectExists(ctx context.Context, name string) (bool, error) {
+	return a.inner.ProjectExists(ctx, name)
+}
+
+func connectedProjectLookup(store project.Store) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, name string) (bool, error) {
+		p, err := store.Get(ctx, name)
+		if err != nil {
+			return false, err
+		}
+		return p.Metadata.Connected, nil
+	}
+}
+func (a *gitOpsPublisherAdapter) ProjectCleanup(ctx context.Context, name, action, revision string) (gitops.DeletionPlan, error) {
+	return a.inner.ProjectCleanup(ctx, name, action, revision)
+}
+
+func (a *gitOpsPublisherAdapter) serviceSecretKeys(ctx context.Context, org *rbac.Org, app *domain.App, env *domain.AppEnvironment, pub *gitops.AppPublishEnv) error {
+	if a.vault == nil || env.EnvType == domain.AppEnvPreview || env.EnvName == domain.ManagedValidationEnv {
+		return nil
+	}
+	for _, c := range app.Spec.Components {
+		var keys gitops.ServiceSecretKeys
+		for _, scope := range []secrets.Scope{secrets.GlobalScope(), secrets.EnvScope(env.EnvName)} {
+			if org.SecretBackend.Effective() == secrets.Backend1Password && org.SecretBackend.FindVault(scope) == nil {
+				continue
+			}
+			scope.Project = app.ProjectName
+			scope.Service = c.Name
+			entries, err := a.vault.ListKeys(ctx, scope, secrets.TierApp, app.Name)
+			if err != nil {
+				return fmt.Errorf("listing secret references for service %s", c.Name)
+			}
+			for _, entry := range entries {
+				if scope.Kind == secrets.ScopeEnv {
+					keys.Environment = append(keys.Environment, entry.Key)
+				} else {
+					keys.Global = append(keys.Global, entry.Key)
+				}
+			}
+		}
+		if len(keys.Global)+len(keys.Environment) > 0 {
+			if pub.ServiceSecrets == nil {
+				pub.ServiceSecrets = map[string]gitops.ServiceSecretKeys{}
+			}
+			pub.ServiceSecrets[c.Name] = keys
+		}
+	}
+	return nil
 }

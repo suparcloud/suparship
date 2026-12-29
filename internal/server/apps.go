@@ -98,11 +98,12 @@ type AppReleaseRefDTO struct {
 // instance, derived from cluster observations. Phase matches the domain
 // Status* constants (e.g. "running", "degraded", "not-deployed").
 type AppStatusSummaryDTO struct {
-	Phase        string          `json:"phase"`
-	Replicas     int32           `json:"replicas"`
-	Available    int32           `json:"available"`
-	LastDeployed string          `json:"lastDeployed,omitempty"`
-	Diagnostics  []DiagnosticDTO `json:"diagnostics,omitempty"`
+	Clusters     []domain.ClusterRuntimeStatus `json:"clusters,omitempty"`
+	Phase        string                        `json:"phase"`
+	Replicas     int32                         `json:"replicas"`
+	Available    int32                         `json:"available"`
+	LastDeployed string                        `json:"lastDeployed,omitempty"`
+	Diagnostics  []DiagnosticDTO               `json:"diagnostics,omitempty"`
 	// Components is the per-component live health of a composed app (keyed by
 	// component name). Empty for single-component apps. Lets the UI show which
 	// component of a composed app is degraded.
@@ -215,6 +216,7 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
+	LegacyService               bool              `json:"legacyService,omitempty"`
 	DeploymentAlertDelayMinutes int               `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                string            `json:"slackChannel,omitempty"`
 	GitHubRepository            string            `json:"githubRepository,omitempty"`
@@ -238,6 +240,7 @@ type AppDetailDTO struct {
 	// clusters (tracks the env); an explicit list means that subset; an omitted
 	// env inherits the env default. Only populated for envs that set one.
 	TargetClusters map[string][]string `json:"targetClusters,omitempty"`
+	NextTargets    map[string][]string `json:"nextTargets,omitempty"`
 	// RawValues surfaces the app-level freeform Helm values overlay so the UI can
 	// edit it. Omitted when unset.
 	RawValues map[string]any `json:"rawValues,omitempty"`
@@ -436,6 +439,9 @@ type ComponentTemplateDTO struct {
 // Template is required; all other fields are optional unless the referenced
 // template marks specific inputs as required.
 type createAppRequest struct {
+	// ServiceApplications gives new workspace services separate Argo CD identities.
+	ServiceApplications bool `json:"serviceApplications,omitempty" yaml:"serviceApplications,omitempty"`
+
 	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                string `json:"slackChannel,omitempty"`
 	GitHubRepository            string `json:"githubRepository,omitempty"`
@@ -524,6 +530,7 @@ type createAppResponse struct {
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
 type updateAppRequest struct {
+	RemoveComponent             string            `json:"removeComponent,omitempty"`
 	DeploymentAlertDelayMinutes *int              `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                *string           `json:"slackChannel,omitempty"`
 	GitHubRepository            *string           `json:"githubRepository,omitempty"`
@@ -539,10 +546,10 @@ type updateAppRequest struct {
 	// environments; each entry is deep-merged over the env values for that
 	// cluster at publish. Omit to leave existing overrides untouched.
 	ClusterOverrides map[string]map[string]domain.ClusterValueOverride `json:"clusterOverrides,omitempty"`
-	// TargetClusters, when non-nil, replaces the per-env cluster-targeting
+	// TargetClusters, when non-nil, updates the supplied environments’ cluster-targeting
 	// selection keyed by environment name → cluster names. A value of ["*"]
 	// means all of the env's clusters (tracks the env); an explicit list means
-	// that subset; an empty/omitted env inherits the env default. Cluster names
+	// that subset; an empty list inherits the default and omitted environments stay unchanged. Cluster names
 	// must be members of that env's registered ClusterRefs.
 	TargetClusters map[string][]string `json:"targetClusters,omitempty"`
 	// RawValues, when non-nil, replaces the app-level freeform Helm values
@@ -664,11 +671,21 @@ type CreateAppPreviewRequest struct {
 
 // --- App-scoped promotion DTOs ---
 
+// PromotionTargets is an optional destination override. An explicit empty
+// list restores environment defaults. Previous guards against stale reviews.
+type PromotionTargets struct {
+	Clusters       []string `json:"clusters"`
+	Previous       []string `json:"previous"`
+	Remember       bool     `json:"remember"`
+	ConfirmRemoval bool     `json:"confirmRemoval"`
+}
+
 // AppPromoteRequest is the JSON body for
 // POST /api/v1/projects/{project}/apps/{app}/promote.
 // TargetEnvironment must be the logical name of an environment that exists in
 // the project and is higher in the promotion order than the current one.
 type AppPromoteRequest struct {
+	Targets *PromotionTargets `json:"targets,omitempty"`
 	// Freight selects an immutable release already verified upstream.
 	Freight           string `json:"freight,omitempty"`
 	TargetEnvironment string `json:"targetEnvironment"`

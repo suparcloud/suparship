@@ -531,6 +531,9 @@ type EnvironmentOverride struct {
 	// Otherwise an explicit subset of the env's ClusterRefs (one or many).
 	// Resolved via ResolveAppClusterTargets.
 	TargetClusters []string `json:"targetClusters,omitempty" yaml:"targetClusters,omitempty"`
+	// After a one-off rollout, restore the saved selection at the next promotion.
+	// A non-nil empty slice means inherit the environment default.
+	NextTargets *[]string `json:"nextTargets,omitempty" yaml:"nextTargets,omitempty"`
 	// Deploy opts this environment in or out for the app. nil = default: for a
 	// direct app the base env (lowest Order) deploys and higher envs are opt-in;
 	// for a pipeline app every env is in the promotion chain.
@@ -569,7 +572,9 @@ type EnvironmentOverride struct {
 // on top of the environment's overlay when publishing that cluster (fan-out
 // deployMode "all"). String leaves may use ((platform.*))/((vars.*)) tokens.
 type ClusterValueOverride struct {
-	Values map[string]any `json:"values,omitempty" yaml:"values,omitempty"`
+	// Composed charts have independent values schemas. Scope each overlay to its component.
+	ComponentValues map[string]map[string]any `json:"componentValues,omitempty" yaml:"componentValues,omitempty"`
+	Values          map[string]any            `json:"values,omitempty" yaml:"values,omitempty"`
 }
 
 // AllClustersSentinel is the EnvironmentOverride.TargetClusters value meaning
@@ -634,6 +639,12 @@ func dedupe(in []string) []string {
 //
 // Secret values MUST NOT appear here; use SecretRefs or EnvConfig.SecretRefs instead.
 type AppSpec struct {
+	// ServiceLayout is persisted on new projects so a failed initial Git
+	// publish can retry without falling back to legacy values paths.
+	ServiceLayout bool `json:"serviceLayout,omitempty" yaml:"serviceLayout,omitempty"`
+	// ServiceApplications gives new workspace services separate Argo CD identities.
+	ServiceApplications bool `json:"serviceApplications,omitempty" yaml:"serviceApplications,omitempty"`
+
 	// Empty integration destinations inherit organization defaults.
 	// DeploymentAlertDelayMinutes overrides the organization delay; zero inherits.
 	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty" yaml:"deploymentAlertDelayMinutes,omitempty"`
@@ -642,6 +653,7 @@ type AppSpec struct {
 	// renderComposed preserves the source app rendering mode in filtered copies.
 	// It is never persisted or exposed by the API.
 	renderComposed bool
+	Composed       bool `json:"composed,omitempty" yaml:"composed,omitempty"`
 
 	// DisplayName is a human-friendly label shown in the UI.
 	DisplayName string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
@@ -729,7 +741,7 @@ func (s AppSpec) IsDirect() bool { return s.DeliveryMode == DeliveryDirect }
 // source per component. Two components using the same template (api + frontend
 // both web-service) are still two sources.
 func (s AppSpec) IsComposed() bool {
-	return s.renderComposed || len(s.Components) > 1
+	return s.renderComposed || s.Composed || len(s.Components) > 1
 }
 
 // BackfillComponentTemplates stamps any component whose Template is nil (a legacy
@@ -938,6 +950,8 @@ type CDConfig struct {
 //
 // Runtime state for each environment is tracked separately in AppEnvironment.
 type App struct {
+	TargetProject string `json:"-" yaml:"-"` // Public project identity from migration metadata. ProjectName remains the storage owner.
+	LegacyService bool   `json:"-" yaml:"-"`
 	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
 	StoreVersion   string            `json:"-" yaml:"-"`
 	AppliedReviews map[string]string `json:"appliedReviews,omitempty" yaml:"-"`
@@ -968,6 +982,8 @@ type AppReleaseRef struct {
 // environment instance. It is derived from cluster observations and MUST NOT
 // be stored as desired config.
 type AppRuntimeStatus struct {
+	// Clusters contains independent workload observations before aggregation.
+	Clusters []ClusterRuntimeStatus `json:"clusters,omitempty"`
 	// Phase is a coarse health indicator. One of the domain Status* constants.
 	Phase string `json:"phase"`
 	// Replicas is the total number of desired pod replicas.
@@ -986,6 +1002,18 @@ type AppRuntimeStatus struct {
 	// component apps, where the env-level fields above already describe the sole
 	// workload. Lets the UI show which component of a composed app is degraded.
 	Components []ComponentRuntimeStatus `json:"components,omitempty"`
+}
+
+// ClusterRuntimeStatus describes a single target. Unknown means no observation.
+type ClusterRuntimeStatus struct {
+	ClusterRef   string                   `json:"clusterRef"`
+	Phase        string                   `json:"phase"`
+	Replicas     int32                    `json:"replicas"`
+	Available    int32                    `json:"available"`
+	LastDeployed string                   `json:"lastDeployed,omitempty"`
+	Image        string                   `json:"image,omitempty"`
+	Tag          string                   `json:"tag,omitempty"`
+	Components   []ComponentRuntimeStatus `json:"components,omitempty"`
 }
 
 // ComponentRuntimeStatus is one composed component's live health — the same
@@ -1178,4 +1206,13 @@ func AppForReleaseValidation(app *App, env string) *App {
 		}
 	}
 	return &out
+}
+
+// ServiceApplicationSuffix keeps standalone Application names consistent
+// with the split renderer when the project gains a second service.
+func (s AppSpec) ServiceApplicationSuffix() string {
+	if s.ServiceApplications && !s.IsComposed() && len(s.Components) == 1 {
+		return "-" + s.Components[0].Name
+	}
+	return ""
 }

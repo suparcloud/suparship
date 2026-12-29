@@ -6,6 +6,9 @@ metadata:
   labels:
     {{- include "suparship.labels" . | nindent 4 }}
 rules:
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["configmaps", "secrets", "namespaces", "services", "pods", "pods/log"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

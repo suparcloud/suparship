@@ -288,3 +288,20 @@ func TestPublishAppFiles_EnvScopedTemplateVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneWorkspaceServiceTarget(t *testing.T) {
+	dir := t.TempDir()
+	app := &domain.App{Name: "crm-v2", ProjectName: "crm-v2", Spec: domain.AppSpec{
+		ServiceApplications: true, Template: domain.AppTemplateRef{Name: "web-service"},
+		Components:          []domain.ComponentSpec{{Name: "web", Enabled: true, Type: domain.ComponentWeb}},
+		EnvironmentDefaults: map[string]domain.EnvironmentOverride{"staging": {TargetClusters: []string{"eks"}}},
+	}}
+	envs := []gitops.AppPublishEnv{{EnvName: "staging", EnvType: domain.AppEnvStaging, Bound: true, Clusters: []gitops.ClusterTarget{{Name: "eks", Server: "https://eks"}}}}
+	if err := newTestPublisher(t).PublishAppFilesForTest(dir, app, envs); err != nil {
+		t.Fatal(err)
+	}
+	meta := readAppMeta(t, filepath.Join(dir, "envs", "staging", "crm-v2", "crm-v2", "_targets", "eks", "app.yaml"))
+	if meta.AppName != gitops.RenderArgoAppName("", app.ProjectName, app.Name, "staging", "eks")+"-web" || meta.ClusterServer != "https://eks" {
+		t.Fatalf("wrong application %s on %s", meta.AppName, meta.ClusterServer)
+	}
+}

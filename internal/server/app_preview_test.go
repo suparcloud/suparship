@@ -615,3 +615,12 @@ func TestDeleteAppPreviewGitopsFailureKeepsRecord(t *testing.T) {
 }
 
 var errTestGitops = errors.New("gitops boom")
+
+func TestPreviewCannotReplaceStableEnvironment(t *testing.T) {
+	mux, ah, store := newTestAppPreviewMux(testProject)
+	store.addApp(previewTestAppForProject(testProject))
+	rec := postAppPreviewJSON(mux, sessionCookieFor(ah, "bob", "developer"), testProject, "my-app", CreateAppPreviewRequest{Name: "STAGING"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stable name: %d %s", rec.Code, rec.Body.String())
+	}
+}

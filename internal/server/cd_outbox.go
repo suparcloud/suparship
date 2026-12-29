@@ -27,15 +27,16 @@ const cdOutboxLimit = 128
 const cdDeploymentGracePeriod = 10 * time.Minute
 
 type cdObservation struct {
-	Promotion       string
-	ContextID       string
-	Actor           string
-	State           string
-	Failed          bool
-	UnhealthySince  time.Time
-	Release         string
-	FailureNotified bool
-	FailureQueued   bool
+	LastHealthyFreight string `json:",omitempty"`
+	Promotion          string
+	ContextID          string
+	Actor              string
+	State              string
+	Failed             bool
+	UnhealthySince     time.Time
+	Release            string
+	FailureNotified    bool
+	FailureQueued      bool
 }
 
 type cdOutboxEntry struct {
@@ -196,14 +197,15 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 }
 
 type cdLiveObservation struct {
-	app                       *domain.App
-	key, state, release       string
-	promotion                 string
-	event                     cdNotification
-	failed, healthy, terminal bool
-	successEnabled            bool
-	configurationRollout      bool
-	alertDelay                time.Duration
+	kargoStage                      bool
+	app                             *domain.App
+	key, state, release             string
+	promotion                       string
+	event                           cdNotification
+	failed, healthy, terminal, idle bool
+	successEnabled                  bool
+	configurationRollout            bool
+	alertDelay                      time.Duration
 }
 
 func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
@@ -235,7 +237,11 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		next.FailureQueued = false
 		next.UnhealthySince = time.Time{}
 	}
-	if observation.healthy {
+	if observation.idle {
+		// An idle stage has no deployment to recover. Start the next run independently.
+		next.FailureNotified = false
+	}
+	if observation.healthy || observation.idle {
 		next.FailureQueued = false
 		next.UnhealthySince = time.Time{}
 	} else if observation.failed && next.UnhealthySince.IsZero() {
@@ -250,6 +256,19 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	}
 	if actor, ok := state.Actors[observation.key+"/"+identity]; ok && now.Sub(actor.At) < 30*24*time.Hour {
 		next.Actor = actor.Name
+	}
+	// A stage can briefly lose readiness during reconciliation. Only a new
+	// healthy Freight merits a success. Delivered failures recover independently.
+	successChanged := previous.State != observation.state
+	if observation.kargoStage {
+		// Seed pre-upgrade records even if the first poll catches a transient dip.
+		if next.LastHealthyFreight == "" && previous.Release != "" && previous.State == "Steady/Healthy/"+previous.Release+"/false" {
+			next.LastHealthyFreight = previous.Release
+		}
+		successChanged = observation.release != "" && observation.release != next.LastHealthyFreight
+		if observation.healthy && observation.release != "" {
+			next.LastHealthyFreight = observation.release
+		}
 	}
 	changed := !exists || previous != next
 	// A retry for an older release must not break the new rollout's grace
@@ -275,6 +294,9 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 			if observation.terminal {
 				event.Message = "Deployment failed. " + event.Message
 			} else {
+				if event.SlackDetail != "" {
+					event.SlackDetail = fmt.Sprintf("Waiting %dm · %s", int(now.Sub(next.UnhealthySince)/time.Minute), event.SlackDetail)
+				}
 				event.Message = fmt.Sprintf("Deployment has not become healthy for %d minutes. %s", int(now.Sub(next.UnhealthySince)/time.Minute), event.Message)
 			}
 			shouldQueue = true
@@ -288,15 +310,15 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true
 		next.FailureNotified = false
-	} else if exists && previous.State != observation.state && observation.healthy && observation.successEnabled && !suppressSlack {
+	} else if exists && successChanged && observation.healthy && observation.successEnabled && !suppressSlack {
 		event.Kind = "success"
 		shouldQueue = true
 	} else if (!exists || previous.State != observation.state) && event.PullRequest > 0 && !pendingFailure(state.Pending[observation.key]) {
 		event.Kind = "preview-status"
 		shouldQueue = true
 	}
-	if observation.healthy {
-		if pending, ok := state.Pending[observation.key]; ok && pending.Event.Kind == "failure" && pending.LeaseUntil.Before(time.Now()) {
+	if observation.healthy || observation.idle {
+		if pending, ok := state.Pending[observation.key]; ok && pending.Event.Kind == "failure" && pending.LeaseUntil.Before(now) {
 			delete(state.Pending, observation.key)
 			changed = true
 		}

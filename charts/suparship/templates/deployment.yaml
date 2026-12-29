@@ -61,6 +61,10 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
+            {{- with .Values.prometheusURL }}
+            - name: SUPARSHIP_PROMETHEUS_URL
+              value: {{ . | quote }}
+            {{- end }}
             {{- with $reviews.argoAPI }}
             {{- if or .server .existingSecret }}
             - name: ARGOCD_SERVER

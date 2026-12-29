@@ -74,3 +74,28 @@ func TestCreateApp_EnvComponentValues_RejectsUnknownComponent(t *testing.T) {
 		t.Error("app must not be persisted when an unknown component is referenced")
 	}
 }
+
+func TestCreateStandaloneServiceValues(t *testing.T) {
+	mux, ah, store, _ := newTestAppCreateMux()
+	req := composedCreateReq("demo", map[string]map[string]map[string]any{
+		"staging": {"api": {"replicaCount": 3, "enabled": false}},
+	})
+	req.Components = req.Components[:1]
+	req.ServiceApplications = true
+	req.TargetClusters = map[string][]string{"staging": {"in-cluster"}, "prod": {"in-cluster"}}
+	rec := postCreateAppJSON(mux, sessionCookieFor(ah, "alice", "org_admin"), "demo", req)
+	if rec.Code != http.StatusCreated {
+		t.Fatal(rec.Body.String())
+	}
+	app, err := store.GetApp(context.Background(), "demo", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.Spec.ServiceLayout || !app.Spec.ServiceApplications || len(app.Spec.EnvironmentDefaults["prod"].TargetClusters) != 1 || len(app.Spec.EnvironmentDefaults["staging"].TargetClusters) != 1 {
+		t.Fatal("deployment settings lost when saving service values")
+	}
+	ov := app.Spec.EnvironmentDefaults["staging"]
+	if ov.RawValues["replicaCount"] != float64(3) || ov.RawValues["enabled"] != false || len(ov.ComponentValues) != 0 {
+		t.Fatalf("wrong single-source overlay: %+v", ov)
+	}
+}

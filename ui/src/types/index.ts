@@ -100,6 +100,7 @@ export interface PreviewGroupsResponse {
 }
 
 export interface OrgInfo {
+  baseDomain?: string;
   name: string;
   displayName: string;
   createdAt?: string;
@@ -678,6 +679,7 @@ export interface Diagnostic {
 }
 
 export interface AppStatusSummary {
+  clusters?: (Omit<AppStatusSummary, "clusters"> & {clusterRef:string; image?:string; tag?:string})[];
   phase: string;
   replicas: number;
   available: number;
@@ -744,6 +746,7 @@ export interface AppSummary {
 }
 
 export interface AppDetail {
+  legacyService?: boolean;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
@@ -762,6 +765,7 @@ export interface AppDetail {
   // of that env's clusters (dynamic); explicit list = that subset; an omitted
   // env (or empty array) = inherit the env default (active cluster).
   targetClusters?: Record<string, string[]>;
+  nextTargets?: Record<string, string[]>;
   // App-level freeform Helm values overlay.
   rawValues?: Record<string, unknown>;
   // Per-environment freeform overlays keyed by env name.
@@ -839,6 +843,7 @@ export interface ComponentScaling {
 
 // ClusterValueOverrideDTO mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverrideDTO {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;
@@ -867,6 +872,7 @@ export interface AppEnvironmentResponse {
 // --- Promotion types ---
 
 export interface PromoteRequest {
+  targets?: { clusters: string[]; previous: string[]; remember: boolean; confirmRemoval: boolean };
   freight?: string;
   targetEnvironment: string;
   /** Re-run the promotion of the release targetEnvironment already holds. */
@@ -1047,6 +1053,7 @@ export interface ComponentImage {
 }
 
 export interface CreateAppRequest {
+  serviceApplications?: boolean;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;

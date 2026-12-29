@@ -55,7 +55,8 @@ func TestManagedValidationPlatformDeletionKeepsSibling(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removed, err := p.unpublishAppFiles(root, "demo", "web")
+	p.InventoryForTest(t, root)
+	removed, err := p.unpublishAppFiles(t.Context(), root, "demo", "web")
 	if err != nil || !removed {
 		t.Fatalf("cleanup: %v %v", removed, err)
 	}

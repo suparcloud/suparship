@@ -26,9 +26,13 @@ type VerifiedReleaseCandidate struct {
 // status or the source Stage. Kargo remains responsible for execution-time checks,
 // including soak time, and for the destination Git write and Argo CD rollout.
 func (s *KargoStore) PromoteVerifiedRelease(ctx context.Context, project, app, source, target, freight string) (*KargoPromotionInfo, error) {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
 	if freight == "" {
 		var err error
-		freight, err = s.getCurrentFreight(ctx, kargoNamespaceForProject(project), kargoStageName(app, source))
+		freight, err = s.getCurrentFreight(ctx, deliveryNS, kargoStageName(app, source))
 		if err != nil {
 			return nil, err
 		}
@@ -39,7 +43,7 @@ func (s *KargoStore) PromoteVerifiedRelease(ctx context.Context, project, app, s
 	if err := s.validateVerifiedRelease(ctx, project, app, source, target, freight); err != nil {
 		return nil, err
 	}
-	ns := kargoNamespaceForProject(project)
+	ns := deliveryNS
 	targetName := kargoStageName(app, target)
 
 	name, active, err := s.verifiedPromotionAttempt(ctx, ns, targetName, freight)
@@ -59,7 +63,11 @@ func (s *KargoStore) PromoteVerifiedRelease(ctx context.Context, project, app, s
 // (for example after a layout change). This always submits a fresh Promotion,
 // unless one for the same freight is already running.
 func (s *KargoStore) RedeployCurrentRelease(ctx context.Context, project, app, target string) (*KargoPromotionInfo, error) {
-	ns := kargoNamespaceForProject(project)
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	ns := deliveryNS
 	targetName := kargoStageName(app, target)
 	freight, err := s.getCurrentFreight(ctx, ns, targetName)
 	if err != nil {
@@ -101,9 +109,13 @@ func (s *KargoStore) RedeployCurrentRelease(ctx context.Context, project, app, t
 
 // ResolveVerifiedRelease validates before any target preparation is written.
 func (s *KargoStore) ResolveVerifiedRelease(ctx context.Context, project, app, source, target, freight string) (string, error) {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return "", routeErr
+	}
 	if freight == "" {
 		var err error
-		freight, err = s.getCurrentFreight(ctx, kargoNamespaceForProject(project), kargoStageName(app, source))
+		freight, err = s.getCurrentFreight(ctx, deliveryNS, kargoStageName(app, source))
 		if err != nil {
 			return "", err
 		}
@@ -115,7 +127,11 @@ func (s *KargoStore) ResolveVerifiedRelease(ctx context.Context, project, app, s
 }
 
 func (s *KargoStore) validateVerifiedRelease(ctx context.Context, project, app, source, target, freight string) error {
-	ns := kargoNamespaceForProject(project)
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return routeErr
+	}
+	ns := deliveryNS
 	sourceName, targetName := kargoStageName(app, source), kargoStageName(app, target)
 	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, targetName, metav1.GetOptions{})
 	if err != nil {
@@ -194,7 +210,11 @@ func (s *KargoStore) VerifiedReleaseCandidates(ctx context.Context, project, app
 }
 
 func (s *KargoStore) VerifiedReleaseDetails(ctx context.Context, project, app, source, target string) ([]VerifiedReleaseCandidate, error) {
-	ns := kargoNamespaceForProject(project)
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	ns := deliveryNS
 	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, kargoStageName(app, target), metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("read target policy: %w", err)
@@ -242,6 +262,10 @@ func (s *KargoStore) VerifiedReleaseDetails(ctx context.Context, project, app, s
 // NextVerifiedRelease never chooses an older discovered release automatically.
 // Manual promotion and rollback remain explicit operations.
 func (s *KargoStore) NextVerifiedRelease(ctx context.Context, project, app, source, target string) (string, error) {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return "", routeErr
+	}
 	candidates, err := s.VerifiedReleaseDetails(ctx, project, app, source, target)
 	if err != nil {
 		return "", err
@@ -249,7 +273,7 @@ func (s *KargoStore) NextVerifiedRelease(ctx context.Context, project, app, sour
 	if len(candidates) == 0 {
 		return "", nil
 	}
-	current, err := s.getCurrentFreight(ctx, kargoNamespaceForProject(project), kargoStageName(app, target))
+	current, err := s.getCurrentFreight(ctx, deliveryNS, kargoStageName(app, target))
 	if err != nil {
 		return "", err
 	}
@@ -257,7 +281,7 @@ func (s *KargoStore) NextVerifiedRelease(ctx context.Context, project, app, sour
 		return candidates[0].Name, nil
 	}
 	if current == candidates[0].Name {
-		stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(kargoNamespaceForProject(project)).Get(ctx, kargoStageName(app, target), metav1.GetOptions{})
+		stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(deliveryNS).Get(ctx, kargoStageName(app, target), metav1.GetOptions{})
 		if err != nil {
 			return "", err
 		}
@@ -267,7 +291,7 @@ func (s *KargoStore) NextVerifiedRelease(ctx context.Context, project, app, sour
 		}
 		return "", nil
 	}
-	fr, err := s.dynamic.Resource(kargoFreightGVR).Namespace(kargoNamespaceForProject(project)).Get(ctx, current, metav1.GetOptions{})
+	fr, err := s.dynamic.Resource(kargoFreightGVR).Namespace(deliveryNS).Get(ctx, current, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("read current release before advancing: %w", err)
 	}

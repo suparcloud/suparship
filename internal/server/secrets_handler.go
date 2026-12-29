@@ -89,6 +89,7 @@ type sealClientPool interface {
 }
 
 type secretsHandler struct {
+	republish           func(context.Context, *domain.App) error
 	onAppSecretsChanged func(*http.Request, secrets.Scope)
 	orgStore            rbac.OrgStore
 	appStore            domain.AppStore

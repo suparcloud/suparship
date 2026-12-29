@@ -72,9 +72,8 @@ func (a *k8sServiceAdapter) SaveService(_ context.Context, _ string, _ *domain.S
 	return fmt.Errorf("k8sServiceAdapter: SaveService not implemented")
 }
 
-// DeleteService is not implemented for K8s-backed services in MVP.
-func (a *k8sServiceAdapter) DeleteService(_ context.Context, _, _ string) error {
-	return fmt.Errorf("k8sServiceAdapter: DeleteService not implemented")
+func (a *k8sServiceAdapter) DeleteService(ctx context.Context, projectName, serviceName string) error {
+	return a.projects.DeleteService(ctx, projectName, serviceName)
 }
 
 func projectServiceToDomain(projectName string, s project.Service) *domain.Service {

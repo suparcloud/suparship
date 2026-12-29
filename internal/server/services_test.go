@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/session"
 	"github.com/suparcloud/suparship/internal/tpl"
@@ -42,7 +42,7 @@ func (m *memProjectStore) Get(_ context.Context, name string) (*project.Project,
 	defer m.mu.Unlock()
 	p, ok := m.projects[name]
 	if !ok {
-		return nil, fmt.Errorf("project %q not found", name)
+		return nil, domain.NotFoundf("project %q not found", name)
 	}
 	return p, nil
 }
@@ -366,4 +366,38 @@ func containsStr(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func (store *memProjectStore) Create(_ context.Context, p *project.Project) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, ok := store.projects[p.Metadata.Name]; ok {
+		return project.ErrAlreadyExists
+	}
+	store.projects[p.Metadata.Name] = p
+	return nil
+}
+
+func TestDeleteService(t *testing.T) {
+	mux, ah, store := newTestServiceMux()
+	p := svcTestProject()
+	p.Spec.Services = []project.Service{{Name: "api"}, {Name: "keep"}}
+	_ = store.Save(context.Background(), p)
+	for _, want := range []int{401, 403, 204, 404} {
+		req := httptest.NewRequest("DELETE", "/api/v1/projects/myapi/services/api", nil)
+		if want == 403 {
+			req.AddCookie(sessionCookieFor(ah, "carol", "viewer"))
+		} else if want != 401 {
+			req.AddCookie(sessionCookieFor(ah, "alice", "org_admin"))
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("got %d want %d: %s", w.Code, want, w.Body)
+		}
+	}
+	got, _ := store.Get(context.Background(), "myapi")
+	if len(got.Spec.Services) != 1 || got.Spec.Services[0].Name != "keep" {
+		t.Fatal("wrong service removed")
+	}
 }
