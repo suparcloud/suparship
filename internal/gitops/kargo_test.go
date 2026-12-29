@@ -446,3 +446,14 @@ func TestBuildKargoStageAcceptanceVerification(t *testing.T) {
 		t.Fatal("staging checks leaked into prod")
 	}
 }
+
+func TestBuildKargoWarehouseTLSIsScopedToRegistry(t *testing.T) {
+	wh := gitops.BuildKargoWarehouse(&domain.App{Name: "mixed", ProjectName: "demo"}, gitops.KargoBuildOptions{
+		Images:                []gitops.KargoImage{{Repository: "local:5000/app"}, {Repository: "secure.azurecr.io/app"}},
+		InsecureSkipTLSVerify: true,
+		RegistryInsecure:      func(repository string) bool { return repository == "local:5000/app" },
+	})
+	if !wh.Spec.Subscriptions[0].Image.InsecureSkipTLSVerify || wh.Spec.Subscriptions[1].Image.InsecureSkipTLSVerify {
+		t.Fatal("TLS policy leaked between registries")
+	}
+}

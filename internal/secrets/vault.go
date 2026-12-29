@@ -117,6 +117,8 @@ type Tier string
 const (
 	TierShared Tier = "shared"
 	TierApp    Tier = "app"
+	// TierPlatform holds control-plane credentials, never folded into app secrets.
+	TierPlatform Tier = "platform"
 )
 
 // VaultStore abstracts read/write/delete of secret data against the configured
@@ -168,15 +170,17 @@ type LegacyItemMigrator interface {
 }
 
 // ItemExporter reads an item's full contents — the ONLY value-returning read
-// in this package, and deliberately a separate interface: VaultStore stays
+// for general items, and deliberately a separate interface: VaultStore stays
 // value-blind (ListKeys returns names only), and nothing behind an HTTP
-// handler ever holds this type. It exists solely so `suparship secrets
-// migrate` can copy items between backends; values stay inside the process and
-// are never logged.
+// handler ever holds this type directly. The migration CLI uses it to copy
+// items between backends; the platform credential adapter uses it to authenticate
+// control-plane integrations. Values stay inside the process and are never logged.
 //
 // Like LegacyItemMigrator, it is implemented by the concrete stores and
 // consumed via a type assertion on the raw backing store — a backend that
 // cannot export (or a wrapper that must not) simply doesn't implement it.
+// The platform credential adapter also uses this internally for control-plane
+// authentication; it exposes only PlatformCredentialStore to integrations.
 type ItemExporter interface {
 	// ExportItem returns every key/value in the (scope, tier, app) item.
 	// An absent item is (nil, nil) — not an error.

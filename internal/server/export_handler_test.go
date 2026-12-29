@@ -531,3 +531,39 @@ func TestSecretBackendTypes_MatchHelmValues(t *testing.T) {
 		}
 	}
 }
+
+func TestExportMultipleRegistries(t *testing.T) {
+	ctx := context.Background()
+	client := kubefake.NewSimpleClientset()
+	store := registry.NewStore(client)
+	entries := []registry.Config{
+		{ID: "default", Enabled: true, URL: "ghcr.io", AuthSecretRef: "first-secret", Insecure: true},
+		{ID: "aws", Enabled: true, URL: "123456789012.dkr.ecr.us-east-1.amazonaws.com", Provider: "ecr", AuthMode: "iamRole", AWSRegion: "us-east-1", RoleARN: "arn:aws:iam::123456789012:role/reader", AuthSecretRef: "second-secret"},
+	}
+	if err := store.SaveAll(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
+	h := &exportHandler{registryStore: store, logger: slog.Default()}
+	vals := helmValues{}
+	h.collectRegistry(ctx, &vals)
+	if len(vals.Registries) != 2 || vals.Registries[0].URL != "ghcr.io" || vals.Registries[1].RoleARN != entries[1].RoleARN {
+		t.Fatalf("export lost registry settings: %+v", vals.Registries)
+	}
+	names := h.credentialSecretNames(ctx)
+	seen := map[string]bool{}
+	for _, name := range names {
+		seen[name] = true
+	}
+	if !seen["first-secret"] || !seen["second-secret"] {
+		t.Fatal("sealed export omitted registry credential references")
+	}
+	var decoded struct {
+		Registries []registry.Config `json:"registries"`
+	}
+	if err := sigyaml.Unmarshal([]byte(toYAML(vals)), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Registries) != 2 || !decoded.Registries[0].Insecure || decoded.Registries[1].RoleARN != entries[1].RoleARN {
+		t.Fatal("YAML export lost registry settings")
+	}
+}

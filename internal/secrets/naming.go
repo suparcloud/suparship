@@ -101,6 +101,11 @@ func AppItemName(scope Scope, app string) string {
 // ItemName returns the item name for the given (scope, tier, app). For the
 // shared tier app is ignored.
 func ItemName(scope Scope, tier Tier, app string) string {
+	// Dots distinguish this namespace from application/shared item names, whose
+	// identifiers use DNS labels. These items are never selected by app rendering.
+	if tier == TierPlatform {
+		return "platform." + app
+	}
 	if tier == TierApp {
 		return AppItemName(scope, app)
 	}

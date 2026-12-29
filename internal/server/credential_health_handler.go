@@ -55,8 +55,8 @@ type CredentialStatus struct {
 
 // CredentialHealthResponse is the response for GET /api/v1/credentials/health.
 type CredentialHealthResponse struct {
-	Credentials []CredentialStatus `json:"credentials"`
-	OverallStatus string           `json:"overallStatus"`
+	Credentials   []CredentialStatus `json:"credentials"`
+	OverallStatus string             `json:"overallStatus"`
 }
 
 const (
@@ -73,7 +73,7 @@ func (h *credentialHealthHandler) handleHealth(w http.ResponseWriter, r *http.Re
 	var creds []CredentialStatus
 
 	creds = append(creds, h.checkGitOps(ctx))
-	creds = append(creds, h.checkRegistry(ctx))
+	creds = append(creds, h.checkRegistries(ctx)...)
 	creds = append(creds, h.checkOnePassword(ctx))
 	creds = append(creds, h.checkVault(ctx))
 	creds = append(creds, h.checkTemplates(ctx)...)
@@ -155,12 +155,51 @@ func (h *credentialHealthHandler) checkRegistry(ctx context.Context) CredentialS
 		return cs
 	}
 
+	return h.checkRegistryConfig(ctx, *cfg, cs.Name)
+}
+
+func (h *credentialHealthHandler) checkRegistries(ctx context.Context) []CredentialStatus {
+	if h.registryStore == nil {
+		return []CredentialStatus{h.checkRegistry(ctx)}
+	}
+	entries, err := h.registryStore.List(ctx)
+	if err != nil || len(entries) == 0 {
+		return []CredentialStatus{h.checkRegistry(ctx)}
+	}
+	result := make([]CredentialStatus, 0, len(entries))
+	for i, c := range entries {
+		name := "registry"
+		if i > 0 {
+			name += ":" + c.ID
+		}
+		result = append(result, h.checkRegistryConfig(ctx, c, name))
+	}
+	return result
+}
+
+func (h *credentialHealthHandler) checkRegistryConfig(ctx context.Context, cfg registry.Config, name string) CredentialStatus {
+	cs := CredentialStatus{Name: name}
+	if cfg.Enabled && (cfg.Mode() == "workloadIdentity" || cfg.Mode() == "suparshipWorkloadIdentity" || cfg.Mode() == "managedIdentity" || (cfg.Mode() == "iamRole" && cfg.AuthSecretRef == "" && cfg.CredentialRef == "")) {
+		cs.Status = credStatusHealthy
+		cs.Message = "Cloud identity configured; access is verified when authenticating to the registry"
+		return cs
+	}
 	if !cfg.Enabled {
 		cs.Status = credStatusNotConfigured
 		cs.Message = "Container registry disabled"
 		return cs
 	}
 
+	if cfg.CredentialRef != "" {
+		cs.SecretRef = cfg.CredentialRef
+		cs.ExpiresAt = cfg.CredentialExpiresAt
+		if err := h.registryStore.CheckCredentials(ctx, &cfg); err != nil {
+			cs.Status = credStatusMissing
+			cs.Message = "Registry credentials unavailable in the configured platform secret backend"
+			return cs
+		}
+		return h.applyExpiry(cs, cfg.CredentialExpiresAt)
+	}
 	if cfg.AuthSecretRef == "" {
 		cs.Status = credStatusNotConfigured
 		cs.Message = "No auth secret reference configured"
@@ -422,4 +461,3 @@ func (h *credentialHealthHandler) applyExpiry(cs CredentialStatus, expiresAt str
 	cs.Message = "Credential valid"
 	return cs
 }
-

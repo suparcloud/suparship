@@ -82,6 +82,7 @@ type helmValues struct {
 	Clusters     []helmCluster     `json:"clusters,omitempty"`
 	GitOps       *helmGitOps       `json:"gitops,omitempty"`
 	Secrets      helmSecrets       `json:"secrets"`
+	Registries   []registry.Config `json:"registries,omitempty"`
 	Registry     *helmRegistry     `json:"registry,omitempty"`
 	Templates    *helmTemplates    `json:"templates,omitempty"`
 	Auth         *helmAuth         `json:"auth,omitempty"`
@@ -414,8 +415,12 @@ func (h *exportHandler) credentialSecretNames(ctx context.Context) []string {
 		}
 	}
 	if h.registryStore != nil {
-		if cfg, err := h.registryStore.Get(ctx); err == nil && cfg.AuthSecretRef != "" {
-			set[cfg.AuthSecretRef] = true
+		if entries, err := h.registryStore.List(ctx); err == nil {
+			for _, cfg := range entries {
+				if cfg.AuthSecretRef != "" {
+					set[cfg.AuthSecretRef] = true
+				}
+			}
 		}
 	}
 	if h.templateRegistryStore != nil {
@@ -497,6 +502,7 @@ func (h *exportHandler) collectRegistry(ctx context.Context, vals *helmValues) {
 		}
 		return
 	}
+	vals.Registries, _ = h.registryStore.List(ctx)
 	vals.Registry = &helmRegistry{
 		Enabled:             cfg.Enabled,
 		URL:                 cfg.URL,
@@ -672,6 +678,12 @@ func toYAML(v helmValues) string {
 		}
 	}
 
+	if len(v.Registries) > 0 {
+		data, err := sigyaml.Marshal(map[string]any{"registries": v.Registries})
+		if err == nil {
+			b.WriteString("\n" + string(data))
+		}
+	}
 	if v.Templates != nil {
 		b.WriteString("\ntemplates:\n")
 		if len(v.Templates.BuiltIn) > 0 {

@@ -62,6 +62,8 @@ type PublisherConfig struct {
 	// subscriptions. Required when using an HTTP-only registry (e.g. local
 	// kind-registry in dev mode).
 	InsecureRegistry bool
+	// RegistryInsecure resolves TLS policy for each image repository at publish time.
+	RegistryInsecure func(string) bool
 	// ResourceNaming holds configurable naming patterns for K8s resources and
 	// vault items. When zero-value, ResourceNaming defaults apply.
 	// Used when writing per-app ExternalSecret and ConfigMap YAMLs.
@@ -2657,6 +2659,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		whOpts := KargoBuildOptions{
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
+			RegistryInsecure:      p.cfg.RegistryInsecure,
 			Branding:              p.cfg.Branding,
 			SubPath:               p.cfg.SubPath,
 		}
@@ -2689,6 +2692,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		stageOpts := KargoBuildOptions{
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
+			RegistryInsecure:      p.cfg.RegistryInsecure,
 			GitOpsRepoURL:         p.kargoGitRepoURL(),
 			GitOpsRepoInsecure:    p.cfg.InsecureRegistry,
 			Branding:              p.cfg.Branding,
