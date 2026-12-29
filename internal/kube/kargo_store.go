@@ -64,6 +64,8 @@ var (
 
 // KargoStageStatus holds the current observed status of a Kargo Stage.
 type KargoStageStatus struct {
+	// PromotionName identifies the active promotion, or the most recent completed one.
+	PromotionName string
 	// Phase is the overall stage phase, e.g. "Steady", "Promoting", "NotReady".
 	Phase string
 	// CurrentFreight is the name of the Freight currently running in the Stage.
@@ -786,6 +788,10 @@ func parseKargoStageStatus(obj *unstructured.Unstructured) *KargoStageStatus {
 	statusRaw, ok := obj.Object["status"].(map[string]any)
 	if !ok {
 		return s
+	}
+	s.PromotionName, _, _ = unstructuredString(statusRaw, "currentPromotion", "name")
+	if s.PromotionName == "" {
+		s.PromotionName, _, _ = unstructuredString(statusRaw, "lastPromotion", "name")
 	}
 	s.Phase, _, _ = unstructuredString(statusRaw, "phase")
 	s.Health, _, _ = unstructuredString(statusRaw, "health", "status")

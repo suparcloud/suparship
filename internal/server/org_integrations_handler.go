@@ -20,11 +20,12 @@ import (
 // DTOs deliberately do not embed stored configuration: clients must never
 // choose backend credential references or alter migration state.
 type SlackIntegrationDTO struct {
-	Enabled         bool    `json:"enabled"`
-	DefaultChannel  string  `json:"defaultChannel"`
-	NotifyOnSuccess bool    `json:"notifyOnSuccess"`
-	BotToken        *string `json:"botToken,omitempty"`
-	TokenConfigured bool    `json:"tokenConfigured"`
+	DeploymentAlertDelayMinutes *int    `json:"deploymentAlertDelayMinutes,omitempty"`
+	Enabled                     bool    `json:"enabled"`
+	DefaultChannel              string  `json:"defaultChannel"`
+	NotifyOnSuccess             bool    `json:"notifyOnSuccess"`
+	BotToken                    *string `json:"botToken,omitempty"`
+	TokenConfigured             bool    `json:"tokenConfigured"`
 }
 type GitHubIntegrationDTO struct {
 	Enabled           bool    `json:"enabled"`
@@ -42,8 +43,9 @@ type putOrgIntegrationsRequest struct {
 }
 
 func integrationDTO(cfg rbac.OrgIntegrations, legacy map[string][]byte) OrgIntegrationsDTO {
+	delay := int(deploymentAlertDelay(nil, cfg.Slack).Minutes())
 	return OrgIntegrationsDTO{
-		Slack:  SlackIntegrationDTO{Enabled: cfg.Slack.Enabled, DefaultChannel: cfg.Slack.DefaultChannel, NotifyOnSuccess: cfg.Slack.NotifyOnSuccess, TokenConfigured: cfg.Slack.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["slackBotToken"]) > 0)},
+		Slack:  SlackIntegrationDTO{DeploymentAlertDelayMinutes: &delay, Enabled: cfg.Slack.Enabled, DefaultChannel: cfg.Slack.DefaultChannel, NotifyOnSuccess: cfg.Slack.NotifyOnSuccess, TokenConfigured: cfg.Slack.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["slackBotToken"]) > 0)},
 		GitHub: GitHubIntegrationDTO{Enabled: cfg.GitHub.Enabled, DefaultRepository: cfg.GitHub.DefaultRepository, TokenConfigured: cfg.GitHub.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["githubToken"]) > 0)},
 	}
 }
@@ -98,6 +100,9 @@ func (rh *rbacHandler) handlePutOrgIntegrations(w http.ResponseWriter, r *http.R
 		cfg.Slack.Enabled = req.Slack.Enabled
 		cfg.Slack.DefaultChannel = req.Slack.DefaultChannel
 		cfg.Slack.NotifyOnSuccess = req.Slack.NotifyOnSuccess
+		if req.Slack.DeploymentAlertDelayMinutes != nil {
+			cfg.Slack.DeploymentAlertDelayMinutes = *req.Slack.DeploymentAlertDelayMinutes
+		}
 		slackToken = req.Slack.BotToken
 	}
 	if req.GitHub != nil {
@@ -106,6 +111,10 @@ func (rh *rbacHandler) handlePutOrgIntegrations(w http.ResponseWriter, r *http.R
 		githubToken = req.GitHub.Token
 	}
 	if err := validateIntegrationDestinations(cfg.Slack.DefaultChannel, cfg.GitHub.DefaultRepository); err != nil {
+		writeJSON(w, 422, errorResponse{Error: err.Error()})
+		return
+	}
+	if err := validateDeploymentAlertDelay(cfg.Slack.DeploymentAlertDelayMinutes); err != nil {
 		writeJSON(w, 422, errorResponse{Error: err.Error()})
 		return
 	}
@@ -182,6 +191,9 @@ func (rh *rbacHandler) handlePutOrgIntegrations(w http.ResponseWriter, r *http.R
 			next.Slack.Enabled = req.Slack.Enabled
 			next.Slack.DefaultChannel = req.Slack.DefaultChannel
 			next.Slack.NotifyOnSuccess = req.Slack.NotifyOnSuccess
+			if req.Slack.DeploymentAlertDelayMinutes != nil {
+				next.Slack.DeploymentAlertDelayMinutes = *req.Slack.DeploymentAlertDelayMinutes
+			}
 			if req.Slack.BotToken != nil {
 				next.Slack.CredentialRef = cfg.Slack.CredentialRef
 			}
@@ -253,11 +265,19 @@ func (ah *appHandler) updateAppIntegrations(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, 422, errorResponse{Error: err.Error()})
 		return true
 	}
+	if req.DeploymentAlertDelayMinutes != nil {
+		if err := validateDeploymentAlertDelay(*req.DeploymentAlertDelayMinutes); err != nil {
+			writeJSON(w, 422, errorResponse{Error: err.Error()})
+			return true
+		}
+		app.Spec.DeploymentAlertDelayMinutes = *req.DeploymentAlertDelayMinutes
+	}
 	app.Spec.SlackChannel, app.Spec.GitHubRepository = channel, repo
-	if req.SlackChannel == nil && req.GitHubRepository == nil {
+	if req.SlackChannel == nil && req.GitHubRepository == nil && req.DeploymentAlertDelayMinutes == nil {
 		return false
 	}
 	req.SlackChannel, req.GitHubRepository = nil, nil
+	req.DeploymentAlertDelayMinutes = nil
 	if !reflect.DeepEqual(req, updateAppRequest{}) {
 		return false
 	}
@@ -272,4 +292,12 @@ func (ah *appHandler) updateAppIntegrations(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, 200, updateAppResponse{App: appToDetailDTO(app, envs)})
 	return true
+}
+
+// Zero restores inheritance; configured delays use whole minutes up to one day.
+func validateDeploymentAlertDelay(minutes int) error {
+	if minutes < 0 || minutes > 1440 {
+		return fmt.Errorf("deployment alert delay must be 1–1440 minutes, or 0 to use the default")
+	}
+	return nil
 }

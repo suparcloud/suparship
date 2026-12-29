@@ -153,6 +153,8 @@ type KargoPipelineReader interface {
 
 // KargoStageStatusResult is the DTO returned by KargoPipelineReader.
 type KargoStageStatusResult struct {
+	// PromotionName identifies the active or last completed promotion.
+	PromotionName string
 	// StageName is the full Kargo Stage name, e.g. "color-app-staging".
 	StageName string
 	// EnvName is the suparship environment name derived from the stage name.
@@ -988,6 +990,9 @@ func New(cfg Config) *Server {
 				publisher:        cfg.GitOpsPublisher,
 				logger:           cfg.Logger,
 			}
+			if rh.appHandler != nil {
+				ech.onAppConfigurationChanged = rh.appHandler.appVariablesChanged
+			}
 			rh.envConfigHandler = ech
 			cfg.Logger.Info("env config endpoints enabled")
 		}
@@ -999,6 +1004,9 @@ func New(cfg Config) *Server {
 				auditor:          cfg.SecretsAuditor,
 				logger:           cfg.Logger,
 				onBackendChanged: cfg.OnSecretBackendChanged,
+			}
+			if rh.appHandler != nil {
+				rh.secretsHandler.onAppSecretsChanged = rh.appHandler.appSecretsChanged
 			}
 			if cfg.KubeClient != nil {
 				rh.secretsHandler.kubeClient = cfg.KubeClient

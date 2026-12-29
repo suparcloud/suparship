@@ -85,6 +85,7 @@ export interface ClusterValueOverride {
 }
 
 export interface UpdateAppRequest {
+  deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
   displayName?: string;

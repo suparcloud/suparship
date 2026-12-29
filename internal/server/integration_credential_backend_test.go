@@ -281,7 +281,7 @@ func TestIntegrationRuntimeDeliveryReadsSelectedBackend(t *testing.T) {
 				if req.URL.String() != "https://slack.com/api/chat.postMessage" || req.Header.Get("Authorization") != "Bearer xoxb-runtime-backend" {
 					t.Fatal("delivery did not use selected backend credential")
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: http.Header{}}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"ts":"1700000000.000001","channel":"CDEFAULT"}`)), Header: http.Header{}}, nil
 			})}
 			event := cdNotification{Kind: "failure", Environment: "prod", Message: "Deployment needs attention"}
 			if err := ah.enqueueCD(ctx, app, event); err != nil {

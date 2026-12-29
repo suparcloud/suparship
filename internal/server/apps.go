@@ -215,13 +215,14 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
-	SlackChannel     string            `json:"slackChannel,omitempty"`
-	GitHubRepository string            `json:"githubRepository,omitempty"`
-	Name             string            `json:"name"`
-	Project          string            `json:"project"`
-	DisplayName      string            `json:"displayName,omitempty"`
-	Description      string            `json:"description,omitempty"`
-	Template         AppTemplateRefDTO `json:"template"`
+	DeploymentAlertDelayMinutes int               `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string            `json:"slackChannel,omitempty"`
+	GitHubRepository            string            `json:"githubRepository,omitempty"`
+	Name                        string            `json:"name"`
+	Project                     string            `json:"project"`
+	DisplayName                 string            `json:"displayName,omitempty"`
+	Description                 string            `json:"description,omitempty"`
+	Template                    AppTemplateRefDTO `json:"template"`
 	// Values holds the curated (non-secret) template input values.
 	Values     map[string]any        `json:"values"`
 	SecretRefs []AppSecretRefDTO     `json:"secretRefs"`
@@ -435,8 +436,9 @@ type ComponentTemplateDTO struct {
 // Template is required; all other fields are optional unless the referenced
 // template marks specific inputs as required.
 type createAppRequest struct {
-	SlackChannel     string `json:"slackChannel,omitempty"`
-	GitHubRepository string `json:"githubRepository,omitempty"`
+	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string `json:"slackChannel,omitempty"`
+	GitHubRepository            string `json:"githubRepository,omitempty"`
 	// Name is the unique identifier for the app within the project.
 	// Must be a valid DNS label (lowercase alphanumeric and hyphens, 2–63 chars).
 	Name string `json:"name"`
@@ -522,6 +524,7 @@ type createAppResponse struct {
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
 type updateAppRequest struct {
+	DeploymentAlertDelayMinutes *int              `json:"deploymentAlertDelayMinutes,omitempty"`
 	SlackChannel                *string           `json:"slackChannel,omitempty"`
 	GitHubRepository            *string           `json:"githubRepository,omitempty"`
 	ComponentValidationPolicies map[string]string `json:"componentValidationPolicies,omitempty"`

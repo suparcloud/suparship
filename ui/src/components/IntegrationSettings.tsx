@@ -6,7 +6,7 @@ import { updateApp } from "../lib/apps";
 import type { AppDetail } from "../types";
 
 interface OrgIntegrations {
-  slack: { enabled: boolean; defaultChannel?: string; notifyOnSuccess?: boolean; tokenConfigured: boolean };
+  slack: { enabled: boolean; defaultChannel?: string; notifyOnSuccess?: boolean; deploymentAlertDelayMinutes?: number; tokenConfigured: boolean };
   github: { enabled: boolean; defaultRepository?: string; tokenConfigured: boolean };
 }
 const inputClass = "mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm";
@@ -39,6 +39,7 @@ export function OrgIntegrationSettings() {
       const updated = await api.put<OrgIntegrations>("/org/integrations", {
         slack: { enabled: current.slack.enabled, defaultChannel: current.slack.defaultChannel?.trim() ?? "",
           notifyOnSuccess: current.slack.notifyOnSuccess ?? false,
+          deploymentAlertDelayMinutes: current.slack.deploymentAlertDelayMinutes ?? 10,
           ...(clearSlack ? { botToken: "" } : slackToken ? { botToken: slackToken } : {}) },
         github: { enabled: current.github.enabled, defaultRepository: current.github.defaultRepository?.trim() ?? "",
           ...(clearGithub ? { token: "" } : githubToken ? { token: githubToken } : {}) },
@@ -52,7 +53,7 @@ export function OrgIntegrationSettings() {
   }
   return <form onSubmit={save} className="space-y-6 rounded-lg border border-gray-200 bg-white p-6">
     <div><h2 className="text-sm font-semibold text-gray-900">Deployment notifications</h2>
-      <p className="mt-1 text-sm text-gray-500">Configure organization defaults. Each app can choose its own Slack channel and GitHub repository.</p></div>
+      <p className="mt-1 text-sm text-gray-500">Configure organization defaults. Each app can override the alert delay, Slack channel, and GitHub repository.</p></div>
     <p className="text-xs text-gray-500">Slack and GitHub credentials use the <Link to="/settings/org?tab=secrets" className="text-blue-600 underline">organization secrets backend</Link>, separate from application secrets.</p>
     <IntegrationDeliveryStatus />
     <fieldset disabled={busy} className="space-y-4">
@@ -63,6 +64,8 @@ export function OrgIntegrationSettings() {
       <p className="text-xs text-gray-500">Invite the bot to the channel and grant chat:write. Tokens use the organization’s selected secrets backend and are never returned by this form.</p>
       {current.slack.tokenConfigured && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={clearSlack} onChange={e => setClearSlack(e.target.checked)} />Disconnect saved token (disable Slack first)</label>}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={current.slack.notifyOnSuccess ?? false} onChange={e => setSettings({ ...current, slack: { ...current.slack, notifyOnSuccess: e.target.checked } })} />Also notify on successful deployments</label>
+      <label className="block text-sm">Default deployment alert delay (minutes)<input type="number" min="1" max="1440" step="1" required className={inputClass} value={current.slack.deploymentAlertDelayMinutes ?? ""} onChange={e => setSettings({ ...current, slack: { ...current.slack, deploymentAlertDelayMinutes: e.target.value === "" ? undefined : Number(e.target.value) } })} /></label>
+      <p className="text-xs text-gray-500">Wait this long before alerting about deployments that are still syncing or unhealthy. Apps can override this default. Explicit failed promotions alert immediately.</p>
       <p className="text-xs text-gray-500">Failures and recoveries are enabled by default. Repeated observations of the same state do not create new alerts.</p>
       <IntegrationTest key={savedSettings + String(dirty)} path="/org/integrations/test" provider="slack" disabled={busy || dirty} onBusy={setBusy} />
       {dirty && <p className="text-xs text-gray-500">Save your changes before testing.</p>}
@@ -82,25 +85,29 @@ export function OrgIntegrationSettings() {
 
 export function AppIntegrationSettings({ data, project, onSaved }: { data: AppDetail; project: string; onSaved: () => Promise<void> }) {
   const [channel, setChannel] = useState(data.slackChannel ?? "");
+  const [alertDelay, setAlertDelay] = useState(data.deploymentAlertDelayMinutes ? String(data.deploymentAlertDelayMinutes) : "");
   const [repository, setRepository] = useState(data.githubRepository ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { setChannel(data.slackChannel ?? ""); setRepository(data.githubRepository ?? ""); }, [data.name, data.slackChannel, data.githubRepository]);
+  useEffect(() => { setChannel(data.slackChannel ?? ""); setRepository(data.githubRepository ?? ""); setAlertDelay(data.deploymentAlertDelayMinutes ? String(data.deploymentAlertDelayMinutes) : ""); }, [data.name, data.slackChannel, data.githubRepository, data.deploymentAlertDelayMinutes]);
+  const dirty = channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "") || Number(alertDelay) !== (data.deploymentAlertDelayMinutes ?? 0);
   return <form className="space-y-4 rounded-xl border border-gray-200 bg-white p-5" onSubmit={async event => {
     event.preventDefault(); setBusy(true); setError("");
-    try { await updateApp(project, data.name, { slackChannel: channel.trim(), githubRepository: repository.trim() }); await onSaved(); toast.success("App integrations saved"); }
+    try { await updateApp(project, data.name, { slackChannel: channel.trim(), githubRepository: repository.trim(), deploymentAlertDelayMinutes: Number(alertDelay) }); await onSaved(); toast.success("App integrations saved"); }
     catch (err) { setError(err instanceof Error ? err.message : "Failed to save"); }
     finally { setBusy(false); }
   }}>
     <h3 className="text-sm font-semibold">Deployment notifications</h3>
     <p className="text-xs text-gray-500">Blank fields inherit the organization defaults. Enable integrations in Organization settings.</p>
     <label className="block text-sm">Slack channel override<input className={inputClass} value={channel} onChange={e => setChannel(e.target.value)} placeholder="Inherit organization channel" disabled={busy} /></label>
+    <label className="block text-sm">Deployment alert delay override (minutes)<input type="number" min="1" max="1440" step="1" className={inputClass} value={alertDelay} onChange={e => setAlertDelay(e.target.value)} placeholder="Inherit organization delay" disabled={busy} /></label>
+    <p className="text-xs text-gray-500">Leave blank to inherit the organization delay (10 minutes unless changed). Explicit failed promotions alert immediately.</p>
     <label className="block text-sm">App GitHub repository<input className={inputClass} value={repository} onChange={e => setRepository(e.target.value)} placeholder="owner/repository" disabled={busy} /></label>
     {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
     <button className={buttonClass} disabled={busy}>{busy ? "Working…" : "Save notifications"}</button>
-    <IntegrationTest key={`slack:${project}:${data.name}:${channel}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="slack" disabled={busy || channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "")} onBusy={setBusy} />
-    <IntegrationTest key={`github:${project}:${data.name}:${repository}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="github" disabled={busy || channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "")} onBusy={setBusy} />
-    {(channel !== (data.slackChannel ?? "") || repository !== (data.githubRepository ?? "")) && <p className="text-xs text-gray-500">Save your changes before testing.</p>}
+    <IntegrationTest key={`slack:${project}:${data.name}:${channel}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="slack" disabled={busy || dirty} onBusy={setBusy} />
+    <IntegrationTest key={`github:${project}:${data.name}:${repository}`} path={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(data.name)}/integrations/test`} provider="github" disabled={busy || dirty} onBusy={setBusy} />
+    {dirty && <p className="text-xs text-gray-500">Save your changes before testing.</p>}
   </form>;
 }
 

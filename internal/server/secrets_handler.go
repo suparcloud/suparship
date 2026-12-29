@@ -89,14 +89,15 @@ type sealClientPool interface {
 }
 
 type secretsHandler struct {
-	orgStore        rbac.OrgStore
-	appStore        domain.AppStore
-	canReveal       func(*http.Request) bool
-	vault           secrets.VaultStore
-	auditor         secrets.SecretAuditor
-	logger          *slog.Logger
-	saTokenStore    SATokenStore
-	saClientFactory SAClientFactory
+	onAppSecretsChanged func(*http.Request, secrets.Scope)
+	orgStore            rbac.OrgStore
+	appStore            domain.AppStore
+	canReveal           func(*http.Request) bool
+	vault               secrets.VaultStore
+	auditor             secrets.SecretAuditor
+	logger              *slog.Logger
+	saTokenStore        SATokenStore
+	saClientFactory     SAClientFactory
 	// vaultTokenStore persists suparship's HashiCorp Vault write token; the
 	// prober validates an (org vault config, token) pair by dialing Vault.
 	// Both nil in fake mode — the paste endpoint then stores without probing.
@@ -1005,6 +1006,9 @@ func (h *secretsHandler) handleUpsertSecrets(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	h.audit(r, secrets.AuditActionUpsert, scope, tier, app, keysOf(req.Entries))
+	if tier == secrets.TierApp && h.onAppSecretsChanged != nil {
+		h.onAppSecretsChanged(r, scope)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -1018,6 +1022,9 @@ func (h *secretsHandler) handleDeleteSecret(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.audit(r, secrets.AuditActionDelete, scope, tier, app, []string{key})
+	if tier == secrets.TierApp && h.onAppSecretsChanged != nil {
+		h.onAppSecretsChanged(r, scope)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

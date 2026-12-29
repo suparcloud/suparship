@@ -635,8 +635,10 @@ func dedupe(in []string) []string {
 // Secret values MUST NOT appear here; use SecretRefs or EnvConfig.SecretRefs instead.
 type AppSpec struct {
 	// Empty integration destinations inherit organization defaults.
-	SlackChannel     string `json:"slackChannel,omitempty" yaml:"slackChannel,omitempty"`
-	GitHubRepository string `json:"githubRepository,omitempty" yaml:"githubRepository,omitempty"`
+	// DeploymentAlertDelayMinutes overrides the organization delay; zero inherits.
+	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty" yaml:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string `json:"slackChannel,omitempty" yaml:"slackChannel,omitempty"`
+	GitHubRepository            string `json:"githubRepository,omitempty" yaml:"githubRepository,omitempty"`
 	// renderComposed preserves the source app rendering mode in filtered copies.
 	// It is never persisted or exposed by the API.
 	renderComposed bool

@@ -213,10 +213,36 @@ status and a retry action.
 A separate 30-second reconciler observes Kargo stages and runtime health for
 previews and direct-delivery apps. Disabling automatic promotion does not disable
 notifications. Healthy initial stage observations establish a baseline; an
-existing failure still alerts. Health degradation or a stage issue must appear
-in two observations before alerting; terminal failed/errored phases alert
-immediately. Unknown or progressing states neither resolve a failure nor trigger
-a repeated failure alert. A recovery requires confirmed healthy state and a
+existing failure still alerts after the configured reconciliation grace period (10 minutes by default).
+Health degradation, a stage issue, or an active release waiting for health must
+persist for the configured delay before Slack escalation. Progressing workloads and active
+releases with unknown health are included, so a deployment cannot remain stuck
+silently. Idle stages waiting for their first build or approval do not start a
+rollout timer. Explicit terminal failed/errored promotion phases alert immediately.
+
+Set the organization default in **Organization settings → Deployment notifications →
+Default deployment alert delay (minutes)**. In an app's **Deployment notifications**
+settings, set **Deployment alert delay override (minutes)** for apps that need a
+shorter or longer rollout window. Clear the app field to inherit the organization
+setting. Values are whole minutes from 1 to 1440. These settings do not trigger a
+deployment. Explicit terminal promotion failures still alert immediately.
+
+The API field is `slack.deploymentAlertDelayMinutes` on `/org/integrations` and
+`deploymentAlertDelayMinutes` on app create/update/detail requests and responses.
+Omitting it on update preserves the saved setting. Sending `0` resets the app to
+organization inheritance, or resets the organization to the built-in 10-minute
+default. Existing installations require no migration. Changes to the delay apply
+to subsequent observations using the existing rollout start time.
+
+The timer starts when Suparship first observes the unhealthy rollout, survives
+server restarts, and resets on confirmed health or a newly observed release.
+Changing phase or issue text within the same rollout does not restart it. Slack
+stays quiet during normal reconciliation; GitHub preview comments describe the
+pending deployment. Escalations include elapsed time, stage/workload status,
+available issue details, and troubleshooting steps. Runtime diagnostics include
+suggested fixes when available. Details are bounded; the full diagnostic remains
+in Suparship. An unchanged problem alerts once. Unknown or progressing states do
+not resolve an earlier alert. A recovery requires confirmed healthy state and a
 previously acknowledged Slack failure message. Successful deployment updates are
 opt-in; publishing manifests and accepting a build callback never claim that a
 release is healthy.
@@ -248,3 +274,48 @@ a lifecycle enqueue failure is logged and does not roll back the deployment.
 Provider response bodies, raw diagnostic messages, and credentials are never
 included in delivery errors or messages. Notifications complement monitoring and
 are not guaranteed paging or a complete deployment event archive.
+
+## Threaded Slack messages
+
+Slack notifications use a branded Block Kit card with the Suparship logo,
+status emojis, app/environment fields, plain-text diagnostics, and links. The
+logo is a publicly accessible, pinned copy of the repository's logo asset;
+image rejection falls back to the same card without the image. This does not
+change the installed bot's avatar or require `chat:write.customize`.
+
+Each deployment incident/release context or configuration rollout gets its own
+thread per app, environment, and configured channel. Follow-up transitions reply
+under the original message and refresh its opening summary with the latest
+status. Failures broadcast their reply to the channel; ordinary completion and
+recovery stay in the thread. When success notifications are disabled, a completed
+configuration rollout updates an existing summary silently, without creating a
+new message. Existing notification thresholds and channel overrides still apply.
+
+Parent timestamps and reply checkpoints are persisted with the outbox. If a
+summary update fails after its reply was posted, retry updates only the summary.
+Deleted parents are discarded and a fresh thread is created on retry. A channel
+change starts a new thread in the new destination; a partially delivered event
+finishes updating its original parent. Thread history is bounded to 512 entries
+and retained for up to 30 days of inactivity. Older/evicted contexts start fresh.
+The at-least-once delivery caveat above still applies to a crash between posting
+and persisting Slack's response.
+
+Messages use `chat.postMessage` for parents/replies and `chat.update` for the
+opening summary, both with the existing `chat:write` scope. See Slack's
+[thread and broadcast behavior](https://docs.slack.dev/reference/methods/chat.postMessage/)
+and [message update API](https://docs.slack.dev/reference/methods/chat.update/).
+
+### Initiating user
+
+Slack summaries and replies include **Initiated by**, using the authenticated
+Suparship username (including email-based usernames). Background actions without
+an authenticated session display **System**. Attribution is persisted with the
+rollout and retained on failure, completion, recovery, and summary updates.
+Configuration saves by different users are not coalesced into one rollout.
+Metadata-only app edits do not start configuration rollout notifications.
+
+Manual promotions and redeploys are correlated with the Kargo promotion identity,
+including failures before the target freight becomes current. Store-only
+promotions use the target release. Attribution records are bounded to 512 entries
+and retained for 30 days; older notifications created before attribution was
+available fall back to System.

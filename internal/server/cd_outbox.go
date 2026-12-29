@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/rbac"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,14 +23,24 @@ import (
 const cdOutboxConfigMap = "suparship-cd-notifications"
 const cdOutboxLimit = 128
 
+// Allow ArgoCD to reconcile manifests and workloads before escalating.
+const cdDeploymentGracePeriod = 10 * time.Minute
+
 type cdObservation struct {
+	Promotion       string
+	ContextID       string
+	Actor           string
 	State           string
 	Failed          bool
-	FailureSamples  int
+	UnhealthySince  time.Time
+	Release         string
 	FailureNotified bool
+	FailureQueued   bool
 }
 
 type cdOutboxEntry struct {
+	SlackThreadKey, SlackReplyTS       string
+	SlackThread                        *slackThread
 	SlackAlertSent                     bool
 	Successor                          *cdOutboxEntry
 	ID, Project, App, Key              string
@@ -43,13 +54,16 @@ type cdOutboxEntry struct {
 }
 
 type cdOutbox struct {
-	Observed  map[string]cdObservation
-	Pending   map[string]cdOutboxEntry
-	SlackNext map[string]time.Time
+	Actors        map[string]deploymentActor
+	SlackThreads  map[string]slackThread
+	Configuration map[string]configRollout
+	Observed      map[string]cdObservation
+	Pending       map[string]cdOutboxEntry
+	SlackNext     map[string]time.Time
 }
 
 func newCDOutbox() *cdOutbox {
-	return &cdOutbox{Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
+	return &cdOutbox{Actors: map[string]deploymentActor{}, SlackThreads: map[string]slackThread{}, Configuration: map[string]configRollout{}, Observed: map[string]cdObservation{}, Pending: map[string]cdOutboxEntry{}, SlackNext: map[string]time.Time{}}
 }
 
 func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
@@ -58,6 +72,15 @@ func decodeCDOutbox(cm *corev1.ConfigMap) (*cdOutbox, error) {
 		if err := json.Unmarshal([]byte(cm.Data["state.json"]), state); err != nil {
 			return nil, fmt.Errorf("invalid notification state")
 		}
+	}
+	if state.Actors == nil {
+		state.Actors = map[string]deploymentActor{}
+	}
+	if state.SlackThreads == nil {
+		state.SlackThreads = map[string]slackThread{}
+	}
+	if state.Configuration == nil {
+		state.Configuration = map[string]configRollout{}
 	}
 	if state.Observed == nil {
 		state.Observed = map[string]cdObservation{}
@@ -137,6 +160,12 @@ func queueCD(state *cdOutbox, key string, app *domain.App, event cdNotification)
 	if _, exists := state.Pending[key]; !exists && len(state.Pending) >= cdOutboxLimit {
 		return false
 	}
+	if event.ContextID == "" {
+		event.ContextID = state.Observed[key].ContextID
+		if event.ContextID == "" {
+			event.ContextID = "deployment/" + string(uuid.NewUUID())
+		}
+	}
 	entry := cdOutboxEntry{ID: string(uuid.NewUUID()), Project: app.ProjectName, App: app.Name, Key: key, Event: event, CreatedAt: time.Now()}
 	if current, ok := state.Pending[key]; ok && current.LeaseUntil.After(time.Now()) {
 		current.Successor = &entry
@@ -168,43 +197,98 @@ func (ah *appHandler) enqueueCD(ctx context.Context, app *domain.App, event cdNo
 
 type cdLiveObservation struct {
 	app                       *domain.App
-	key, state                string
+	key, state, release       string
+	promotion                 string
 	event                     cdNotification
 	failed, healthy, terminal bool
 	successEnabled            bool
+	configurationRollout      bool
+	alertDelay                time.Duration
 }
 
 func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
+	return applyCDObservationAt(state, observation, time.Now())
+}
+
+func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now time.Time) bool {
+	alertDelay := observation.alertDelay
+	if alertDelay <= 0 {
+		alertDelay = cdDeploymentGracePeriod
+	}
 	previous, exists := state.Observed[observation.key]
 	next := previous
 	next.State = observation.state
 	next.Failed = observation.failed
-	next.FailureSamples = 0
-	if observation.failed {
-		next.FailureSamples = min(previous.FailureSamples+1, 2)
-		if observation.terminal {
-			next.FailureSamples = 2
-		}
+	// A newly observed release gets its own grace period. Changes to health or
+	// issue text within one rollout must not keep restarting the clock.
+	newRelease := observation.release != "" && previous.Release != "" && observation.release != previous.Release
+	newPromotion := observation.promotion != "" && observation.promotion != previous.Promotion
+	next.Promotion = observation.promotion
+	if next.ContextID == "" || newRelease || newPromotion || (observation.failed && !previous.Failed && !previous.FailureNotified && exists) {
+		next.ContextID = "deployment/" + string(uuid.NewUUID())
+		next.Actor = ""
+	}
+	if observation.release != "" {
+		next.Release = observation.release
+	}
+	if newRelease {
+		next.FailureQueued = false
+		next.UnhealthySince = time.Time{}
+	}
+	if observation.healthy {
+		next.FailureQueued = false
+		next.UnhealthySince = time.Time{}
+	} else if observation.failed && next.UnhealthySince.IsZero() {
+		next.UnhealthySince = now
 	}
 	if !exists && len(state.Observed) >= 2048 {
 		return false
 	}
+	identity := "release/" + observation.release
+	if observation.promotion != "" {
+		identity = "promotion/" + observation.promotion
+	}
+	if actor, ok := state.Actors[observation.key+"/"+identity]; ok && now.Sub(actor.At) < 30*24*time.Hour {
+		next.Actor = actor.Name
+	}
 	changed := !exists || previous != next
+	// A retry for an older release must not break the new rollout's grace
+	// period. In-flight sends retain their lease; already delivered alerts
+	// retain their recovery latch.
+	if newRelease {
+		if pending, ok := state.Pending[observation.key]; ok && pending.Event.Kind == "failure" && !pending.SlackAlertSent && !pending.LeaseUntil.After(now) {
+			delete(state.Pending, observation.key)
+			changed = true
+		}
+	}
 	event := observation.event
+	event.Actor = next.Actor
+	event.ContextID = next.ContextID
 	shouldQueue := false
-	if observation.failed && (observation.terminal || next.FailureSamples >= 2) {
+	// Configuration tracking owns Slack health messages for the same runtime
+	// release, but must not block preview comments or recovery of earlier alerts.
+	suppressSlack := observation.configurationRollout && !newRelease && !observation.terminal && !previous.FailureNotified
+	if !suppressSlack && observation.failed && (observation.terminal || (!next.UnhealthySince.IsZero() && now.Sub(next.UnhealthySince) >= alertDelay)) {
 		// A stable failure alerts once. Retry is owned by its persisted outbox entry.
-		if !previous.FailureNotified && (!previous.Failed || previous.FailureSamples < 2 || (!exists && observation.terminal)) && !pendingFailure(state.Pending[observation.key]) {
+		if !next.FailureQueued && !previous.FailureNotified && !pendingFailure(state.Pending[observation.key]) {
 			event.Kind = "failure"
-			event.Message = "Deployment needs attention. " + event.Message
+			if observation.terminal {
+				event.Message = "Deployment failed. " + event.Message
+			} else {
+				event.Message = fmt.Sprintf("Deployment has not become healthy for %d minutes. %s", int(now.Sub(next.UnhealthySince)/time.Minute), event.Message)
+			}
 			shouldQueue = true
 		}
 	} else if observation.healthy && previous.FailureNotified {
 		event.Kind = "recovery"
+		if previous.ContextID != "" {
+			event.ContextID = previous.ContextID
+			event.Actor = previous.Actor
+		}
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true
 		next.FailureNotified = false
-	} else if exists && previous.State != observation.state && observation.healthy && observation.successEnabled {
+	} else if exists && previous.State != observation.state && observation.healthy && observation.successEnabled && !suppressSlack {
 		event.Kind = "success"
 		shouldQueue = true
 	} else if (!exists || previous.State != observation.state) && event.PullRequest > 0 && !pendingFailure(state.Pending[observation.key]) {
@@ -221,6 +305,9 @@ func applyCDObservation(state *cdOutbox, observation cdLiveObservation) bool {
 		if !queueCD(state, observation.key, observation.app, event) {
 			return false
 		} // don't advance observation: retry next scan
+		if event.Kind == "failure" {
+			next.FailureQueued = true
+		}
 		changed = true
 	}
 	state.Observed[observation.key] = next
@@ -239,6 +326,7 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 	if err != nil || org == nil || (!org.Integrations.Slack.Enabled && !org.Integrations.GitHub.Enabled) {
 		return
 	}
+	configurationActive := ah.observeConfigurationRollouts(ctx, org)
 	projects, err := ah.projectStore.List(ctx)
 	if err != nil {
 		ah.flushCDOutbox(ctx)
@@ -270,13 +358,9 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				if err == nil {
 					complete[appPrefix+"stage/"] = true
 					for _, stage := range stages {
-						terminal := strings.EqualFold(stage.Phase, "Failed") || strings.EqualFold(stage.Phase, "Errored")
-						failed := strings.EqualFold(stage.Health, "Unhealthy") || terminal || stage.Issue != ""
-						healthy := strings.EqualFold(stage.Health, "Healthy") && strings.EqualFold(stage.Phase, "Steady") && stage.Issue == ""
-						event := cdNotification{Environment: stage.EnvName, Message: fmt.Sprintf("CD stage: %s; health: %s; release: %s. Check the app's CD pipeline for details.", stage.Phase, stage.Health, stage.CurrentFreight)}
-						key := notificationKey(app, event)
-						seen[key] = true
-						observations = append(observations, cdLiveObservation{app: app, key: key, state: fmt.Sprintf("%s/%s/%s/%t", stage.Phase, stage.Health, stage.CurrentFreight, stage.Issue != ""), event: event, failed: failed, healthy: healthy, terminal: terminal})
+						observation := stageCDObservation(app, stage)
+						seen[observation.key] = true
+						observations = append(observations, observation)
 					}
 				}
 			}
@@ -297,17 +381,11 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				}
 				env := *stored
 				ah.enrichEnvBounded(ctx, app.Name, &env)
-				tag := ""
-				if env.Release != nil {
-					tag = env.Release.Tag
-				}
-				event := cdNotification{Environment: env.EnvName, Tag: tag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Deployment status: " + env.Status.Phase}
-				if env.EnvType == domain.AppEnvPreview {
-					event.Kind = "preview-status"
-				}
-				key := notificationKey(app, event)
-				seen[key] = true
-				observations = append(observations, cdLiveObservation{app: app, key: key, state: env.Status.Phase + "/" + tag + "/" + env.Status.LastDeployed, event: event, failed: env.Status.Phase == domain.StatusDegraded, healthy: env.Status.Phase == domain.StatusHealthy})
+				observation := runtimeCDObservation(app, &env)
+				rollout, active := configurationActive[configRolloutKey(app.ProjectName, app.Name, env.EnvName)]
+				observation.configurationRollout = active && rollout.Release == observation.release
+				seen[observation.key] = true
+				observations = append(observations, observation)
 			}
 		}
 	}
@@ -331,6 +409,13 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				}
 			}
 		}
+		for key, rollout := range state.Configuration {
+			prefix := rollout.Project + "/" + rollout.App + "/"
+			if !knownProjects[rollout.Project] || (completeProjects[rollout.Project] && !presentApps[prefix]) {
+				clearConfigurationRollout(state, key, time.Now())
+				changed = true
+			}
+		}
 		for channel, next := range state.SlackNext {
 			if next.Before(time.Now()) {
 				delete(state.SlackNext, channel)
@@ -339,6 +424,7 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 		}
 		for _, observation := range observations {
 			observation.successEnabled = org.Integrations.Slack.NotifyOnSuccess
+			observation.alertDelay = deploymentAlertDelay(observation.app, org.Integrations.Slack)
 			if applyCDObservation(state, observation) {
 				changed = true
 			}
@@ -412,40 +498,14 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 	if !entry.SlackDelivered {
 		if shouldNotifySlack(cfg.Slack, entry.Event) {
 			token, credentialErr := loadIntegrationCredential(deliveryCtx, ah.kubeClient, ah.platformCredentials, cfg, "slackBotToken")
-			creds := map[string][]byte{"slackBotToken": token}
 			channel := app.Spec.SlackChannel
 			if channel == "" {
 				channel = cfg.Slack.DefaultChannel
 			}
 			if credentialErr != nil || channel == "" || len(token) == 0 {
 				deliveryErr = fmt.Errorf("Slack credentials or channel missing")
-			} else {
-				// Reserve channel spacing atomically across replicas.
-				var wait time.Duration
-				err = mutateCDOutbox(deliveryCtx, ah.kubeClient, func(state *cdOutbox) bool {
-					now := time.Now()
-					next := state.SlackNext[channel]
-					if next.Before(now) {
-						next = now
-					}
-					wait = time.Until(next)
-					state.SlackNext[channel] = next.Add(time.Second)
-					return true
-				})
-				if err == nil {
-					err = waitNotification(deliveryCtx, wait)
-				}
-				if err == nil {
-					slackCfg := cfg
-					slackCfg.GitHub.Enabled = false
-					err = deliverCDProviders(deliveryCtx, ah.cdNotifications.httpClient(), slackCfg, creds, app, entry.Event)
-				}
-				if err != nil {
-					deliveryErr = err
-				} else {
-					entry.SlackDelivered = true
-					entry.SlackAlertSent = true
-				}
+			} else if err := ah.deliverSlackEntry(deliveryCtx, app, string(token), channel, &entry); err != nil {
+				deliveryErr = err
 			}
 		} else {
 			entry.SlackDelivered = true
@@ -480,22 +540,38 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 }
 
 func (ah *appHandler) checkpointCDEntry(ctx context.Context, entry cdOutboxEntry) {
-	_ = mutateCDOutbox(ctx, ah.kubeClient, func(state *cdOutbox) bool {
+	_ = ah.checkpointCDEntryResult(ctx, entry)
+}
+
+func (ah *appHandler) checkpointCDEntryResult(ctx context.Context, entry cdOutboxEntry) error {
+	matched := false
+	err := mutateCDOutbox(ctx, ah.kubeClient, func(state *cdOutbox) bool {
+		matched = false
 		current, ok := state.Pending[entry.Key]
 		if !ok || current.ID != entry.ID || current.Lease != entry.Lease {
 			return false
 		}
+		matched = true
+		persistSlackProgress(state, &current, entry)
 		current.SlackAlertSent = entry.SlackAlertSent
 		current.SlackDelivered = entry.SlackDelivered
 		current.GitHubDelivered = entry.GitHubDelivered
 		state.Pending[entry.Key] = current
-		if entry.Event.Kind == "failure" && entry.SlackAlertSent {
+		_, configTracked := state.Configuration[entry.Key]
+		if entry.Event.Kind == "failure" && entry.SlackAlertSent && (configTracked || !isConfigurationKey(entry.Key)) {
 			observation := state.Observed[entry.Key]
 			observation.FailureNotified = true
 			state.Observed[entry.Key] = observation
 		}
 		return true
 	})
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return fmt.Errorf("notification delivery lease changed")
+	}
+	return nil
 }
 
 func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, deliveryErr error) {
@@ -504,14 +580,20 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 		if !ok || current.ID != entry.ID || current.Lease != entry.Lease {
 			return false
 		}
+		persistSlackProgress(state, &current, entry)
 		if current.Successor != nil {
 			state.Pending[entry.Key] = *current.Successor
 			return true
 		}
-		if entry.SlackDelivered && entry.GitHubDelivered {
+		// Cancellation cannot unsend a leased request, but it must stop its retries.
+		// Completion/recovery entries deliberately outlive the tracking record.
+		_, tracked := state.Configuration[entry.Key]
+		cancelled := isConfigurationKey(entry.Key) && !tracked && (entry.Event.Kind == "failure" || entry.Event.Kind == "configuration-requested")
+		if cancelled || (entry.SlackDelivered && entry.GitHubDelivered) {
 			delete(state.Pending, entry.Key)
 			return true
 		}
+
 		current.SlackAlertSent = entry.SlackAlertSent
 		current.SlackDelivered = entry.SlackDelivered
 		current.GitHubDelivered = entry.GitHubDelivered
@@ -531,4 +613,16 @@ func (ah *appHandler) finishCDEntry(ctx context.Context, entry cdOutboxEntry, de
 	}); err != nil {
 		slog.Warn("CD notification delivery checkpoint failed")
 	}
+}
+
+// Resolve app override > organization default > built-in fallback.
+func deploymentAlertDelay(app *domain.App, cfg rbac.SlackIntegration) time.Duration {
+	minutes := cfg.DeploymentAlertDelayMinutes
+	if app != nil && app.Spec.DeploymentAlertDelayMinutes > 0 {
+		minutes = app.Spec.DeploymentAlertDelayMinutes
+	}
+	if minutes <= 0 {
+		return cdDeploymentGracePeriod
+	}
+	return time.Duration(minutes) * time.Minute
 }

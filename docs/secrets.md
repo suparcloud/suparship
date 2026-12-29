@@ -728,3 +728,53 @@ generated CRs in Git); the runtime is plain ESO + sealed-secrets + ArgoCD.
 - Vault-side cleanup on registration removal — items remain in 1Password for the
   admin to clean up.
 - Automated Connect token issuance (blocked by 1Password SA token limitations).
+
+### Add multiple app variables or secrets
+
+Choose **+ Add variables or secrets** in the app Variables & secrets tab. Enter editable key/value
+rows, paste a .env block, or paste two spreadsheet columns into a key field.
+Each row has a Secret toggle; **Mark all as secrets** marks the entire batch.
+Secret values are masked in the row editor after marking them.
+
+New keys save directly. Replacements and production scopes require confirmation.
+The save button names the target scope. Unlisted keys remain unchanged, and
+invalid names, duplicates, and conflicts between variable and secret types block
+saving. Existing secret values are never fetched for comparison.
+
+Variables and secrets use separate requests. If variables save but secrets fail,
+only the unsaved secret rows remain for retry. Successful saves leave the editor
+open for more entries. Closing or switching away discards drafts.
+
+The .env parser supports comments, export prefixes, quoted multiline values,
+empty values and literal equals signs. It does not execute commands or expand
+variable references. Paste imports accept up to 500 keys and 1 million characters.
+
+### Slack notifications for app configuration changes
+
+App-level variable/secret writes (including environment and preview overrides,
+and secret deletion) track configuration reconciliation independently of image
+releases. Slack uses the app channel override or the organization's default
+channel. Consecutive variable and secret requests within 30 seconds share one
+rollout notification. Unchanged variable writes do not start tracking.
+
+The initial message says reconciliation is requested, not that pods have already
+restarted. A healthy result requires observed rollout progress followed by health,
+or a healthy workload with a deployment timestamp newer than the configuration
+write. Existing healthy pods alone do not count. Completion respects the Slack
+success-notification setting; a delivered failure always gets a recovery notice.
+
+If reconciliation cannot be confirmed within the app's alert-delay override (or
+org default), the alert includes the app link, workload diagnostics, and checks
+for ArgoCD sync, ExternalSecret refresh, and workload reload/restart configuration.
+Suspended or disabled environments are excluded; suspending a tracked environment
+cancels its queued follow-up alerts. Rollout observations continue during the
+30-second notification coalescing window. GitHub preview status and independent
+code-deployment monitoring remain active. Tracking and delivery retries survive
+server restarts. No configuration keys or
+values are included in the saved tracking records or request notices.
+
+This tracks app-scoped API writes; shared org/project configuration changes and
+out-of-band vault edits are not attributed by this tracker. It does not itself
+restart workloads. A fast rollout missed between observations on a workload
+without an updated deployment timestamp may remain unconfirmed and generate a
+verification alert rather than a false success.

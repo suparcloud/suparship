@@ -744,6 +744,7 @@ export interface AppSummary {
 }
 
 export interface AppDetail {
+  deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
   name: string;
@@ -1046,6 +1047,7 @@ export interface ComponentImage {
 }
 
 export interface CreateAppRequest {
+  deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
   name: string;
