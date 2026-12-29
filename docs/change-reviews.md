@@ -1,33 +1,46 @@
 # Optional change reviews
 
-Change reviews are an opt-in path for configuration changes to one existing app and stable environment. The app's **Change reviews** tab offers **Apply now** and **Request review**. A review creates a GitOps PR, compares Kubernetes manifests with ArgoCD, and accepts a peer's review in either Suparship or GitHub. Merge remains a separate action. Deployment follows the existing ArgoCD sync policy.
+In **Overview → Values → Review & save**, inspect the YAML additions and removals. For one configured component and environment, **Preview ArgoCD diff** creates a temporary Git branch without opening a PR or changing active values. The GitOps comparison isolates the proposed edit. The Live comparison can also show existing cluster drift. Expand a resource to inspect its redacted YAML. Closing the dialog releases the preview branch. The worker expires abandoned previews after an hour.
+
+**Apply reviewed changes** rechecks saved settings, the deployment branch and both comparisons. By default Suparship advances the configured branch to the reviewed commit with a non-forced Git ref update and reconciles the saved overrides using the review marker. GitHub can reject this update under repository rules. Direct save remains available as a separate action.
+
+**Request peer review** creates a GitOps PR for feedback. The Change reviews tab shows the comparison, review activity and resulting commit. Suparship also reconciles PRs merged independently on GitHub. Strict approval mode uses GitHub PR merge after validation.
 
 ## Supported first release
 
 - GitHub repositories and ArgoCD 3.2-compatible CLI/server comparison APIs.
 - One explicitly configured values file and Argo Application per app/environment; one component for a composed app. Cluster fan-out is not supported.
-- Conventional Helm `replicaCount` and `resources.requests/limits.cpu/memory` keys. Configure only charts using these keys. Argo rendering must demonstrate that the resulting changes affect only workload replicas and CPU/memory resources; no-op or broader changes fail validation.
-- Existing Deployment, StatefulSet, ReplicaSet, DaemonSet and Job resources. Adding/removing resources, changing image/source/chart, secrets, shared configuration and release promotions are outside this workflow.
+- Any JSON-compatible Helm values object: nested maps, arrays, booleans, numbers, strings, explicit nulls, empty objects and deletions. Arrays and map/scalar transitions are replaced atomically. Omitting a key removes its override; it is distinct from setting the key to null.
+- ArgoCD comparisons include arbitrary rendered resource changes, additions and removals. These are values edits for the selected Application; changing its source/chart configuration or promoting releases still uses the existing workflows. A values change with no rendered effect is allowed and shown explicitly.
 - One open request per scope. The author can edit it in Suparship; editing regenerates the branch and invalidates its approval. GitHub supports review and merge, but arbitrary manual edits to generated files are rejected.
 - The existing direct configuration and Kargo promotion paths remain available. This feature does not impose required reviews on all deployments.
 
-## Install
+## Configure in the UI
 
-Create a GitHub App and install it on the GitOps repository and the platform apps repository used for reviewer eligibility. They can be the same repository. This version uses one installation ID, so both repositories must be accessible to that installation.
+1. Open **Organization settings → Change reviews** (`/settings/org?tab=change-reviews`). The repository and branch come from **GitOps settings**, and reviewer contributor access is checked against that same repository.
+2. Select **Check existing connections**. Suparship reuses the existing GitOps PAT and its Kubernetes connection to ArgoCD. No second repository, private key, GitHub App, webhook secret, ArgoCD URL, or ArgoCD token is requested. Verification writes a non-required `suparship/connection-test` commit status; it does not change branch protection or deploy anything.
+3. Resolve only the access failures reported. PAT operations use Contents read/write, Pull requests read/write (including PR diff comments), Commit statuses read/write, and (only for strict approval) Administration read to inspect branch protection. Classic PATs need the appropriate repository scope and repository permissions; fine-grained PATs need these permissions on the existing GitOps repository. The authorizing token stays in GitOps settings and rotation takes effect without restarting.
+4. In **App settings → Change reviews**, select the stable environment, component, GitOps values path, and ArgoCD application/source position. Enable reviews after the mapping validates. Values edits can then use either **Request peer review** or **Direct save**.
 
-Repository permissions: Contents read/write, Pull requests read/write, Checks read/write, Metadata read, and Administration read (to inspect branch protection). Subscribe to pull request, pull request review and push events. Set its webhook to `https://<suparship>/api/v1/change-reviews/github-webhook`. Use a strong webhook secret.
+ArgoCD comparisons use `argocd --core` with the same Kubernetes identity/cluster as the platform. A private temporary kubeconfig selects the `argocd` namespace without changing the original kubeconfig. Access checks report only denied read/list/watch permissions on Applications, AppProjects, pods, services, ConfigMaps and Secrets, and `create pods/portforward` for repo-server/Redis. No broader RBAC is granted automatically. The temporary file is removed after each command. Normal app access alone may not include the port-forward permission needed for these comparisons.
 
-Protect the GitOps deployment branch with **Require branches to be up to date** and these required status checks, selecting this GitHub App as their source:
+Review settings store scope mappings and the verified PAT publisher identity, not copied GitOps or ArgoCD credentials. Existing review settings can be migrated by checking the existing connections. Close or reconcile pending requests first if the publisher or repository changes. Scope disablement remains available when a connection is unavailable. Legacy operator-managed configuration below continues working until migrated.
 
-- `suparship/validation`
-- `suparship/deployment-diff`
-- `suparship/approval`
+## PAT reviews and GitHub branch protection
 
-The first pending request can register the check names; configure protection and then refresh it. The workflow will not pass checks without verifying protection. This version verifies classic branch protection; a ruleset-only configuration or merge queue is not supported. Existing direct GitOps/Kargo writers need explicitly scoped bypass or their current write path will fail. Do not give ordinary reviewers bypass access. Native GitHub required approvals are independent: enabling them additionally means a UI approval alone is insufficient.
+PATs publish commit statuses instead of GitHub App Checks. ArgoCD desired/live diffs appear in a maintained PR comment identifying the exact reviewed commit. Peer approval works through Suparship or GitHub; self-approval and stale-head approval are rejected. Unchanged polling does not repeatedly append statuses or comments. Failed validation marks statuses failed and marks the diff comment unvalidated.
 
-Provision an ArgoCD API token with Application read/manifest-comparison access for the configured applications. Do not grant sync or override access. The CLI uses TLS verification and gRPC-web. Private CAs must be installed into the container trust store. No production Application is repointed or synchronized to generate a diff. The runtime image includes the ArgoCD 3.2.0 CLI and verifies its release checksum.
+Peer approval is optional by default. After validation and ArgoCD comparison succeed, an editor can select **Apply reviewed changes** without waiting for a peer. Direct save remains available. Existing GitHub repository rules are still enforced by GitHub; Suparship does not bypass them or require new branch-protection rules for this workflow. PAT verification does not require Administration read access in this mode.
 
-Create a Kubernetes Secret in the Suparship installation namespace containing:
+Operator-managed `requireApproval: true` retains the stricter peer-approval mode and its required status/up-to-date branch checks. In optional mode, `suparship/approval` succeeds with an explicit “approval is optional” explanation; it does not claim a peer approved the proposal.
+
+**Trust boundary:** PAT statuses cannot be restricted to a dedicated GitHub App. Other repository writers with permission to publish statuses remain trusted and can replace them. Suparship verifies its PAT publisher and restores its own status on refresh, but this is not tamper-proof enforcement against those writers. This feature remains optional peer review, with direct saves available.
+
+GitHub updates are polled every 30 seconds and can be refreshed in the UI. No additional webhook setup is required. On HTTPS deployments, the UI supplies its existing origin for links back from GitHub.
+
+## Optional operator-managed configuration
+
+For an existing deployment using the original GitHub App and ArgoCD API integration, retain a Kubernetes Secret in the Suparship installation namespace containing:
 
 - `config.json`: configuration below, with file paths matching the mount.
 - `github.pem`: GitHub App RSA private key.
@@ -73,6 +86,14 @@ changeReviews:
 
 For non-chart deployments, set `SUPARSHIP_CHANGE_REVIEWS_CONFIG` to the mounted JSON file and install the matching `argocd` CLI plus `diff`. Invalid configuration fails startup. Repository and branch must match Suparship's active GitOps configuration, including after a settings-driven publisher reload. Credential files are reread; GitHub installation tokens are cached only until expiry. Restart after changing scope/configuration mappings.
 
+## Requesting review from app values
+
+In **Overview → Values**, edit any app values for one component and stable environment. Open **Review & save**, enter a review title under **Invite a peer**, then select **Request peer review**. The proposal contains the complete override document and its saved baseline; the API rejects stale drafts or a component outside the configured scope. Queuing a proposal does not apply the values. Follow **View change request** to its GitOps PR, comparisons and approval state.
+
+**Save all component changes** retains the existing direct-save workflow. A failed review submission keeps your draft. A request still targets one component/environment at a time. Nested edits, arrays and override removals are supported; submitting an empty object removes all overrides. Disabled integrations and unlinked identities are explained inline. Open account linking in the separate Change reviews tab, then use **Check availability again** without leaving your draft.
+
+Disabled API routes return JSON 404 responses even when the frontend is served by the same process. If an older server or reverse proxy returns HTML, the UI displays an actionable API/version error instead of a JSON parser error or an endless loading message.
+
 ## Identity and permissions
 
 Use **Link your GitHub account** in the review tab to verify a GitHub user token through GitHub's authenticated `/user` endpoint. It is used once and never stored. The stable GitHub account ID is linked to the logged-in Suparship account, and cannot be claimed by another user or silently relinked. A profile-readable user token suffices; it does not need repository write permissions. Users may revoke this verification token afterward.
@@ -87,12 +108,12 @@ Account relinking requires an administrator to remove the relevant entry from `s
 
 ## Review and deployment state
 
-Requests begin as `preparing`, then become `open` when the PR exists. Errors remain attached to the request for retry. Approvals target an exact Git head; new proposal/base revisions require fresh review. A newer base rebuilds the scoped patch without discarding unrelated Git changes or Kargo image updates. A direct app-settings change makes the proposal stale; the author can edit/rebase the proposal or close it.
+Requests begin as `preparing`, then become `open` when the PR exists. Errors remain attached to the request for retry. Approvals target an exact Git head; new proposal/base revisions require fresh review. A newer base rebuilds the scoped values changes without discarding unrelated Git changes or Kargo image updates. Before/proposed values are rendered through the normal publisher in isolated temporary directories, so inheritance, interpolation, image policies and validation match direct save. Deleting an override restores lower-priority defaults where present. No publication, push or active-state mutation occurs during this preview. A direct app-settings change makes the proposal stale; the author can edit/rebase the proposal or close it.
 
 The UI and GitHub check display:
 
-- **Desired → proposed:** resource identities and before/after replica/resource fields, rendered by ArgoCD from immutable base and proposal commits. Any other rendered change fails the check.
-- **Live → proposed:** ArgoCD's own diff, with non-tuning context/values redacted before storage or publication. It may include existing drift. Secrets are excluded by ArgoCD and no raw CLI output is persisted.
+- **Desired → proposed:** added, modified and removed resources with their before/after manifests, rendered by ArgoCD from immutable base and proposal commits.
+- **Live → proposed:** ArgoCD diff determines whether drift exists; for full-values requests, structured live manifests (`argocd app manifests --source live`) are compared to the proposed manifests. Raw CLI diff text is discarded. Secret/ConfigMap payloads, literal environment values and common credential fields are redacted before storage or publication; resource identity and non-sensitive configuration remain visible. This view may include existing drift and server defaults. Keep credentials in secret references: arbitrary plaintext values are still stored in the GitOps values file just as with direct save.
 
 Checks are refreshed by a bounded worker, with signed webhooks coalescing wake-ups and a 30-second polling fallback. The authoritative PR/review state is fetched from GitHub; webhook payloads never directly approve or merge. UI merge refreshes comparisons first and supplies the expected head SHA to GitHub. GitHub merge is enforced by branch protection. Base/active-state movement during comparison blocks readiness.
 
@@ -117,3 +138,21 @@ To disable the feature, close open PRs or set their approval checks to failure f
 GitHub checks cannot atomically track a change in external Suparship permissions or live cluster state. Polling narrows that window; if the worker or GitHub integration is down, suspend merges rather than trusting old green checks. Administrators and explicitly configured bypass actors can bypass GitHub protection. This optional workflow is not a security boundary against repository administrators.
 
 Use a disposable GitOps repository and cluster for a deployment acceptance test before enabling production scopes: create a proposal, verify no pre-merge rollout, approve through each interface, merge, verify active configuration reconciliation and Argo health, then test a restart/missed webhook and a concurrent Kargo promotion. The automated tests use a GitHub HTTP fixture, an Argo CLI adapter fixture, Kubernetes fake clients and real temporary Git repositories; they do not substitute for the installation-specific acceptance test.
+
+Full-values requests carry a versioned replacement mode in their reconciliation marker. Existing patch-based requests remain readable and retain their merge semantics. Full-values merge reconciliation replaces only the selected override document, preserving other components/environments. Publisher checks compare the reviewed paths against the normal current rendering, including deleted paths.
+
+### Existing ArgoCD API credentials
+
+When Kubernetes core mode is unavailable, configure `ARGOCD_SERVER` and either
+`ARGOCD_AUTH_TOKEN` or `SUPARSHIP_ARGOCD_TOKEN_FILE` on the server using the existing
+secret-management integration. The GitOps PAT and repository still come from
+GitOps settings. The ArgoCD token is not copied into review settings. TLS
+verification remains enabled; this mode does not require Kubernetes port forwarding.
+
+GitHub verification accepts classic branch protection or active rulesets when
+classic protection is absent. In strict approval mode, required Suparship statuses and an up-to-date branch
+remain necessary for merging. Missing merge protection is reported separately
+from a successfully rendered ArgoCD diff, so peers can inspect the proposal while
+merging remains blocked. ArgoCD sources using `HEAD` are accepted only after
+GitHub confirms that the configured GitOps branch is the default branch; every
+source sharing that repository/branch is pinned to the compared commit.

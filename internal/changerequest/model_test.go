@@ -14,16 +14,17 @@ func patchJSON(t *testing.T, s string) Patch {
 	}
 	return p
 }
-func TestPatchScope(t *testing.T) {
-	for _, s := range []string{`{"replicaCount":3}`, `{"resources":{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"cpu":"2"}}}`} {
-		if e := ValidatePatch(patchJSON(t, s)); e != nil {
-			t.Fatal(e)
+func TestValuesAcceptArbitraryJSONObjects(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"image":{"tag":"v2"},"args":["a",{"nested":true}],"nullable":null,"empty":{},"literal.key":[]}`} {
+		if err := ValidatePatch(patchJSON(t, raw)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for _, s := range []string{`{}`, `{"image":{"tag":"other"}}`, `{"replicaCount":1.5}`, `{"replicaCount":-1}`, `{"replicaCount":10001}`, `{"resources":{"requests":{"cpu":"secret"}}}`, `{"resources":{"requests":{"memory":"-1Mi"}}}`, `{"resources":{"env":{"cpu":"1"}}}`, `{"resources":{"limits":{"password":"abc"}}}`, `{"replicaCount":null}`} {
-		if ValidatePatch(patchJSON(t, s)) == nil {
-			t.Fatalf("accepted %s", s)
-		}
+	if ValidatePatch(nil) == nil {
+		t.Fatal("null document accepted")
+	}
+	if ValidatePatch(Patch{"unsupported": make(chan int)}) == nil {
+		t.Fatal("non-JSON data accepted")
 	}
 }
 func TestApplyPreservesOtherFieldsAndEnvironments(t *testing.T) {

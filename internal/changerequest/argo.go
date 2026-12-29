@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -18,8 +19,9 @@ import (
 )
 
 type Argo struct {
-	Config Config
-	Run    func(context.Context, []string) ([]byte, int, error)
+	Config        Config
+	DefaultBranch func(context.Context) (string, error)
+	Run           func(context.Context, []string) ([]byte, int, error)
 }
 type limitedBuffer struct {
 	bytes.Buffer
@@ -36,18 +38,38 @@ func (a *Argo) run(ctx context.Context, args ...string) ([]byte, int, error) {
 	if a.Run != nil {
 		return a.Run(ctx, args)
 	}
-	token, e := os.ReadFile(a.Config.ArgoTokenFile)
-	if e != nil {
-		return nil, -1, fmt.Errorf("read Argo credential")
+	var cmd *exec.Cmd
+	if a.Config.UseExistingConnections && a.Config.ArgoServer == "" {
+		dir, err := os.MkdirTemp("", "suparship-review-argo-")
+		if err != nil {
+			return nil, -1, fmt.Errorf("cannot prepare ArgoCD connection")
+		}
+		defer os.RemoveAll(dir)
+		filename, err := coreKubeconfig(a.Config.Kubernetes, dir)
+		if err != nil {
+			return nil, -1, fmt.Errorf("cannot reuse Kubernetes connection for ArgoCD")
+		}
+		cmd = exec.CommandContext(ctx, "argocd", append(args, "--core", "--config", path.Join(dir, "argocd-config"), "--prompts-enabled=false")...)
+		for _, env := range os.Environ() {
+			if !strings.HasPrefix(env, "ARGOCD_") && !strings.HasPrefix(env, "KUBECONFIG=") && !strings.HasPrefix(env, "KUBECTL_EXTERNAL_DIFF=") {
+				cmd.Env = append(cmd.Env, env)
+			}
+		}
+		cmd.Env = append(cmd.Env, "KUBECONFIG="+filename, "KUBECTL_EXTERNAL_DIFF="+argoExternalDiff)
+	} else {
+		token, err := Credential(a.Config.ArgoToken, a.Config.ArgoTokenFile)
+		if err != nil || strings.TrimSpace(string(token)) == "" {
+			return nil, -1, fmt.Errorf("read Argo credential")
+		}
+		cmd = exec.CommandContext(ctx, "argocd", append(args, "--server", a.Config.ArgoServer, "--grpc-web", "--prompts-enabled=false")...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "ARGOCD_AUTH_TOKEN=" + strings.TrimSpace(string(token)), "KUBECONFIG=/dev/null", "KUBECTL_EXTERNAL_DIFF=" + argoExternalDiff}
 	}
-	// Use env for the credential, never a command-line argument or shell command.
-	cmd := exec.CommandContext(ctx, "argocd", append(args, "--server", a.Config.ArgoServer, "--grpc-web", "--prompts-enabled=false")...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "ARGOCD_AUTH_TOKEN=" + strings.TrimSpace(string(token)), "KUBECONFIG=/dev/null", "KUBECTL_EXTERNAL_DIFF=" + argoExternalDiff}
+
 	var out limitedBuffer
 	out.limit = 4 << 20
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
-	e = cmd.Run()
+	e := cmd.Run()
 	if e != nil {
 		if x, ok := e.(*exec.ExitError); ok {
 			return out.Bytes(), x.ExitCode(), nil
@@ -104,6 +126,26 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	if spec["project"] != s.Project {
 		return nil, fmt.Errorf("Argo Application project does not match scope")
 	}
+	defaultBranch := ""
+	sourcesToCheck, _ := spec["sources"].([]any)
+	sourcesToCheck = append(append([]any{}, sourcesToCheck...), spec["source"])
+	for _, entry := range sourcesToCheck {
+		src := obj(entry)
+		repo, _ := src["repoURL"].(string)
+		if githubRepository(repo) == a.Config.Repository && src["targetRevision"] == "HEAD" {
+			if a.DefaultBranch == nil {
+				return nil, fmt.Errorf("cannot verify GitOps default branch for HEAD revision")
+			}
+			defaultBranch, e = a.DefaultBranch(ctx)
+			if e != nil || defaultBranch == "" {
+				return nil, fmt.Errorf("cannot verify GitOps default branch for HEAD revision")
+			}
+			break
+		}
+	}
+	matchesBranch := func(revision any) bool {
+		return revision == a.Config.Branch || (revision == "HEAD" && defaultBranch == a.Config.Branch)
+	}
 	var positions []int
 	source := obj(spec["source"])
 	if s.SourcePosition > 0 {
@@ -120,7 +162,7 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 			if chart != "" {
 				continue
 			}
-			if githubRepository(repo) == a.Config.Repository && rev == a.Config.Branch {
+			if githubRepository(repo) == a.Config.Repository && matchesBranch(rev) {
 				positions = append(positions, i+1)
 			} else if !commitRevision.MatchString(rev) {
 				return nil, fmt.Errorf("independent Git sources must use immutable commit revisions")
@@ -133,7 +175,7 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 	}
 	repo, _ := source["repoURL"].(string)
 	repo = githubRepository(repo)
-	if repo != a.Config.Repository || source["targetRevision"] != a.Config.Branch {
+	if repo != a.Config.Repository || !matchesBranch(source["targetRevision"]) {
 		return nil, fmt.Errorf("Argo GitOps source does not match configured repository/branch")
 	}
 	// Single-source Helm resolves values relative to its path. Multi-source values
@@ -167,6 +209,9 @@ func (a *Argo) revisionPositions(ctx context.Context, s Scope) ([]int, error) {
 }
 func (a *Argo) manifests(ctx context.Context, s Scope, positions []int, sha string) ([]map[string]any, error) {
 	args := append([]string{"app", "manifests", s.ArgoApplication}, revisionArgs(positions, sha)...)
+	return a.readManifests(ctx, args)
+}
+func (a *Argo) readManifests(ctx context.Context, args []string) ([]map[string]any, error) {
 	b, code, e := a.run(ctx, args...)
 	if e != nil || code != 0 {
 		return nil, fmt.Errorf("Argo manifest generation failed")
@@ -193,86 +238,111 @@ func manifestID(m map[string]any) string {
 	return fmt.Sprintf("%v/%v/%v/%v", m["apiVersion"], m["kind"], meta["namespace"], meta["name"])
 }
 
-// tuning removes only supported workload tuning fields. Everything else must
-// remain identical across desired revisions, including Secrets and ConfigMaps.
-func tuning(m map[string]any) map[string]any {
-	result := map[string]any{}
-	spec := obj(m["spec"])
+// Redact structured manifests before formatting them. Raw CLI diff text is
+// never used for full-values proposals: its context can contain credentials.
+func redactManifest(manifest map[string]any) map[string]any {
+	m := Clone(manifest)
 	kind, _ := m["kind"].(string)
-	switch kind {
-	case "Deployment", "StatefulSet", "ReplicaSet":
-		result["replicas"] = spec["replicas"]
-		delete(spec, "replicas")
-	case "DaemonSet", "Job":
-	default:
-		return result
+	if kind == "Secret" {
+		for _, key := range []string{"data", "stringData"} {
+			if _, ok := m[key]; ok {
+				m[key] = "[redacted]"
+			}
+		}
 	}
-	pod := obj(obj(spec["template"])["spec"])
-	containers, _ := pod["containers"].([]any)
-	for _, c := range containers {
-		container := obj(c)
-		name, _ := container["name"].(string)
-		resources := obj(container["resources"])
-		selected := map[string]any{}
-		for _, kind := range []string{"requests", "limits"} {
-			quantities := obj(resources[kind])
-			values := map[string]any{}
-			for _, key := range []string{"cpu", "memory"} {
-				if v, ok := quantities[key]; ok {
-					values[key] = v
-					delete(quantities, key)
+	if kind == "ConfigMap" {
+		for _, key := range []string{"data", "binaryData"} {
+			if _, ok := m[key]; ok {
+				m[key] = "[redacted]"
+			}
+		}
+	}
+	delete(m, "status")
+	meta := obj(m["metadata"])
+	for _, key := range []string{"managedFields", "resourceVersion", "uid", "creationTimestamp", "generation"} {
+		delete(meta, key)
+	}
+	var walk func(any)
+	walk = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			for key, child := range v {
+				lower := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
+				if strings.Contains(lower, "password") || strings.Contains(lower, "token") || strings.Contains(lower, "credential") || strings.Contains(lower, "privatekey") || strings.Contains(lower, "authorization") || strings.Contains(lower, "secret") || strings.Contains(lower, "lastappliedconfiguration") {
+					v[key] = "[redacted]"
+					continue
 				}
+				// Literal env entries can contain credentials even under innocent names.
+				if key == "env" {
+					if entries, ok := child.([]any); ok {
+						for _, entry := range entries {
+							item := obj(entry)
+							if _, ok := item["value"]; ok {
+								item["value"] = "[redacted]"
+							}
+						}
+					}
+				}
+				walk(child)
 			}
-			if len(values) > 0 {
-				selected[kind] = values
+		case []any:
+			for _, child := range v {
+				walk(child)
 			}
-			if len(quantities) == 0 {
-				delete(resources, kind)
-			}
-		}
-		if len(selected) > 0 {
-			result[name] = selected
-		}
-		if len(resources) == 0 {
-			delete(container, "resources")
 		}
 	}
-	return result
+	walk(m)
+	return m
 }
 func desiredDiff(base, proposed []map[string]any) (string, error) {
-	old := map[string]map[string]any{}
-	for _, m := range base {
-		id := manifestID(m)
-		if old[id] != nil {
-			return "", fmt.Errorf("duplicate rendered resource")
+	old, next := map[string]map[string]any{}, map[string]map[string]any{}
+	ids := map[string]bool{}
+	for i, items := range [][]map[string]any{base, proposed} {
+		target := old
+		if i == 1 {
+			target = next
 		}
-		old[id] = m
+		for _, m := range items {
+			id := manifestID(m)
+			if target[id] != nil {
+				return "", fmt.Errorf("duplicate rendered resource")
+			}
+			target[id] = m
+			ids[id] = true
+		}
 	}
-	if len(old) != len(proposed) {
-		return "", fmt.Errorf("review changes resource membership; unsupported")
+	names := make([]string, 0, len(ids))
+	for id := range ids {
+		names = append(names, id)
 	}
+	sort.Strings(names)
 	var out strings.Builder
-	seen := map[string]bool{}
-	for _, m := range proposed {
-		id := manifestID(m)
-		before, ok := old[id]
-		if !ok || seen[id] {
-			return "", fmt.Errorf("review changes resource identity")
+	for _, id := range names {
+		b, bok := old[id]
+		p, pok := next[id]
+		if bok && pok && Digest(b) == Digest(p) {
+			continue
 		}
-		seen[id] = true
-		b, p := Clone(before), Clone(m)
-		bt, pt := tuning(b), tuning(p)
-		if Digest(b) != Digest(p) {
-			return "", fmt.Errorf("rendered change exceeds replicas/resources scope")
+		action := "Modified"
+		if !bok {
+			action = "Added"
 		}
-		if Digest(bt) != Digest(pt) {
-			bb, _ := json.MarshalIndent(bt, "", "  ")
-			pp, _ := json.MarshalIndent(pt, "", "  ")
-			fmt.Fprintf(&out, "%s\nBefore:\n%s\nProposed:\n%s\n\n", id, bb, pp)
+		if !pok {
+			action = "Removed"
 		}
+		var before, after any
+		if bok {
+			before = redactManifest(b)
+		}
+		if pok {
+			after = redactManifest(p)
+		}
+		bb, _ := json.MarshalIndent(before, "", "  ")
+		pp, _ := json.MarshalIndent(after, "", "  ")
+		fmt.Fprintf(&out, "%s %s\nBefore:\n%s\nProposed:\n%s\n\n", action, id, bb, pp)
 	}
 	if out.Len() == 0 {
-		return "", fmt.Errorf("proposal has no rendered deployment effect; verify chart tuning keys")
+		return "No rendered differences.", nil
 	}
 	return out.String(), nil
 }
@@ -355,6 +425,16 @@ func (a *Argo) Diff(ctx context.Context, r *Request) (string, string, error) {
 		return "", "", fmt.Errorf("Argo live diff failed")
 	}
 	live := redactDiff(b)
+	if r.ValuesMode && code == 1 {
+		current, err := a.readManifests(ctx, []string{"app", "manifests", r.Scope.ArgoApplication, "--source", "live"})
+		if err != nil {
+			return "", "", err
+		}
+		live, err = desiredDiff(current, proposed)
+		if err != nil {
+			return "", "", err
+		}
+	}
 	if code == 0 {
 		live = "No live differences."
 	}
@@ -387,4 +467,16 @@ func (a *Argo) Deployment(ctx context.Context, r *Request) string {
 		return "healthy"
 	}
 	return "syncing"
+}
+
+// Authenticate rejects anonymous sessions even when the server permits them.
+func (a *Argo) Authenticate(ctx context.Context) error {
+	b, code, err := a.run(ctx, "account", "get-user-info", "-o", "json")
+	var result struct {
+		LoggedIn bool `json:"loggedIn"`
+	}
+	if err != nil || code != 0 || json.Unmarshal(b, &result) != nil || !result.LoggedIn {
+		return fmt.Errorf("cannot authenticate with ArgoCD")
+	}
+	return nil
 }

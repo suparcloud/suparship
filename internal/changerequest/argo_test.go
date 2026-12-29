@@ -10,7 +10,7 @@ import (
 func workload(replicas float64) map[string]any {
 	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "api", "namespace": "demo"}, "spec": map[string]any{"replicas": replicas, "template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "api", "image": "example:v1", "resources": map[string]any{"requests": map[string]any{"cpu": "100m"}}}}}}}}
 }
-func TestDesiredDiffRejectsUnexpectedChanges(t *testing.T) {
+func TestDesiredDiffAcceptsArbitraryChanges(t *testing.T) {
 	old := workload(1)
 	next := workload(3)
 	out, e := desiredDiff([]map[string]any{old}, []map[string]any{next})
@@ -18,11 +18,14 @@ func TestDesiredDiffRejectsUnexpectedChanges(t *testing.T) {
 		t.Fatalf("%s %v", out, e)
 	}
 	obj(obj(obj(next["spec"])["template"])["spec"])["containers"].([]any)[0].(map[string]any)["image"] = "malicious:v2"
-	if _, e = desiredDiff([]map[string]any{old}, []map[string]any{next}); e == nil {
-		t.Fatal("accepted image modification")
+	if out, e = desiredDiff([]map[string]any{old}, []map[string]any{next}); e != nil || !strings.Contains(out, "malicious:v2") {
+		t.Fatalf("image change hidden: %s %v", out, e)
 	}
-	if _, e = desiredDiff([]map[string]any{old}, nil); e == nil {
-		t.Fatal("accepted deletion")
+	if out, e = desiredDiff([]map[string]any{old}, nil); e != nil || !strings.Contains(out, "Removed") {
+		t.Fatalf("deletion hidden: %s %v", out, e)
+	}
+	if out, e = desiredDiff(nil, []map[string]any{next}); e != nil || !strings.Contains(out, "Added") {
+		t.Fatalf("addition hidden: %s %v", out, e)
 	}
 }
 func TestRedactLiveDiff(t *testing.T) {

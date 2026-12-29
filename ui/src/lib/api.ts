@@ -21,7 +21,7 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, options?: RequestInit, attempt = 0): Promise<T> {
   const method = options?.method ?? "GET";
-  const sensitive = path.includes("/secrets/") || path.startsWith("/org/integrations") || path.startsWith("/change-reviews/identity");
+  const sensitive = path.includes("/secrets/") || path.startsWith("/org/integrations") || path.startsWith("/org/change-reviews") || path.startsWith("/change-reviews/identity");
   const url = `${BASE_URL}${path}`;
 
   // Multipart bodies must NOT carry an explicit Content-Type — the browser
@@ -89,6 +89,9 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
     return undefined as T;
   }
 
+  if (!(res.headers.get("Content-Type") ?? "").toLowerCase().includes("application/json")) {
+    throw new ApiError(502, "The server returned an unexpected response. Check that this feature is enabled and the UI and API versions match.");
+  }
   const data = await res.json();
   if (DEBUG && !sensitive) console.debug(`[api] response`, data);
   return data as T;

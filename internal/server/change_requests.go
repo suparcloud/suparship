@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 
 type changeRequestHandler struct {
 	service *changerequest.Service
+	manager *changerequest.Manager
 	rbac    *rbacHandler
 }
 
@@ -27,16 +27,16 @@ func (h *changeRequestHandler) register(mux *http.ServeMux) {
 	base := "/api/v1/projects/{project}/apps/{app}/environments/{environment}/change-requests"
 	view := h.rbac.requireRole(rbac.RoleViewer, ProjectFromPathValue("project"))
 	edit := h.rbac.requireRole(rbac.RoleProjectAdmin, ProjectFromPathValue("project"))
-	mux.HandleFunc("GET "+base, view(h.list))
-	mux.HandleFunc("POST "+base, edit(h.create))
-	mux.HandleFunc("GET "+base+"/{id}", view(h.get))
-	mux.HandleFunc("PATCH "+base+"/{id}", edit(h.edit))
-	mux.HandleFunc("POST "+base+"/apply", edit(h.apply))
-	for _, action := range []string{"reviews", "refresh", "merge", "close"} {
-		mux.HandleFunc("POST "+base+"/{id}/"+action, edit(h.action(action)))
+	mux.HandleFunc("GET "+base, view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.list })))
+	mux.HandleFunc("POST "+base, edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.create })))
+	mux.HandleFunc("GET "+base+"/{id}", view(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.get })))
+	mux.HandleFunc("PATCH "+base+"/{id}", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.edit })))
+	mux.HandleFunc("POST "+base+"/apply", edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.apply })))
+	for _, action := range []string{"reviews", "refresh", "merge", "close", "apply-reviewed"} {
+		mux.HandleFunc("POST "+base+"/{id}/"+action, edit(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.action(action) })))
 	}
-	mux.HandleFunc("POST /api/v1/change-reviews/identity", h.rbac.auth.requireAuth(h.link))
-	mux.HandleFunc("POST /api/v1/change-reviews/github-webhook", h.webhook)
+	mux.HandleFunc("POST /api/v1/change-reviews/identity", h.rbac.auth.requireAuth(h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.link })))
+	mux.HandleFunc("POST /api/v1/change-reviews/github-webhook", h.dynamic(func(h *changeRequestHandler) http.HandlerFunc { return h.webhook }))
 }
 func (h *changeRequestHandler) scope(w http.ResponseWriter, r *http.Request) (changerequest.Scope, bool) {
 	s, ok := h.service.Config.Scope(r.PathValue("project"), r.PathValue("app"), r.PathValue("environment"))
@@ -46,7 +46,7 @@ func (h *changeRequestHandler) scope(w http.ResponseWriter, r *http.Request) (ch
 	return s, ok
 }
 func reviewDecode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if dec.Decode(v) != nil {
@@ -75,6 +75,12 @@ func (h *changeRequestHandler) locked(w http.ResponseWriter, r *http.Request, fn
 		return
 	}
 	defer unlock()
+	if h.service.CheckCurrent != nil {
+		if e = h.service.CheckCurrent(ctx); e != nil {
+			writeJSON(w, 409, errorResponse{Error: e.Error()})
+			return
+		}
+	}
 	if e = fn(ctx); e != nil {
 		writeJSON(w, 409, errorResponse{Error: e.Error()})
 	}
@@ -91,7 +97,7 @@ func (h *changeRequestHandler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []*changerequest.Request{}
 	for _, cr := range all {
-		if cr.Scope.Key() == scope.Key() {
+		if cr.Scope.Key() == scope.Key() && !(cr.PreviewOnly && (cr.State == "preview" || cr.State == "closed")) {
 			out = append(out, cr)
 		}
 	}
@@ -106,7 +112,7 @@ func (h *changeRequestHandler) request(w http.ResponseWriter, r *http.Request) (
 		return nil, false
 	}
 	cr, e := h.service.Store.Get(r.Context(), r.PathValue("id"))
-	if e != nil || cr.Scope.Key() != scope.Key() {
+	if e != nil || cr.Scope.Key() != scope.Key() || (cr.PreviewOnly && cr.State != "merged" && cr.Author.User != sessionFromContext(r.Context()).Username) {
 		writeJSON(w, 404, errorResponse{Error: "change request not found"})
 		return nil, false
 	}
@@ -126,14 +132,49 @@ func (h *changeRequestHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title string              `json:"title"`
-		Patch changerequest.Patch `json:"patch"`
+		Preview      bool                 `json:"preview"`
+		Title        string               `json:"title"`
+		Patch        changerequest.Patch  `json:"patch"`
+		Values       *changerequest.Patch `json:"values"`
+		ValuesBefore *map[string]any      `json:"valuesBefore"`
+		Component    *string              `json:"component"`
 	}
 	if !reviewDecode(w, r, &body) {
 		return
 	}
+	if body.Preview {
+		if body.Values == nil || body.ValuesBefore == nil || body.Patch != nil || body.Component == nil || *body.Component != scope.Component {
+			writeJSON(w, 400, errorResponse{Error: "preview requires matching component and saved values"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		cr, err := h.service.Preview(ctx, scope, sessionFromContext(ctx).Username, body.Title, *body.Values, *body.ValuesBefore)
+		if err != nil {
+			writeJSON(w, 409, errorResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, 200, cr)
+		return
+	}
 	h.locked(w, r, func(ctx context.Context) error {
-		cr, e := h.service.Create(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch)
+		var cr *changerequest.Request
+		var e error
+		if body.ValuesBefore != nil || body.Component != nil || body.Values != nil {
+			if body.ValuesBefore == nil || body.Component == nil || *body.Component != scope.Component {
+				return fmt.Errorf("draft component does not match the configured review scope")
+			}
+			if body.Values != nil {
+				if body.Patch != nil {
+					return fmt.Errorf("supply values or patch, not both")
+				}
+				cr, e = h.service.CreateValues(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, *body.Values, *body.ValuesBefore)
+			} else {
+				cr, e = h.service.CreateFromValues(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch, *body.ValuesBefore)
+			}
+		} else {
+			cr, e = h.service.Create(ctx, scope, sessionFromContext(r.Context()).Username, body.Title, body.Patch)
+		}
 		if e != nil {
 			return e
 		}
@@ -147,8 +188,9 @@ func (h *changeRequestHandler) action(action string) http.HandlerFunc {
 			return
 		}
 		var body struct {
-			Head    string `json:"head"`
-			Verdict string `json:"verdict"`
+			Head     string `json:"head"`
+			Compared string `json:"compared"`
+			Verdict  string `json:"verdict"`
 		}
 		if !reviewDecode(w, r, &body) {
 			return
@@ -159,13 +201,23 @@ func (h *changeRequestHandler) action(action string) http.HandlerFunc {
 				return nil
 			}
 			var e error
+			actor := sessionFromContext(ctx).Username
+			if cr.PreviewOnly && (cr.State != "preview" || cr.Author.User != actor || (action != "apply-reviewed" && action != "close")) {
+				return fmt.Errorf("preview is private to its author")
+			}
 			switch action {
+			case "apply-reviewed":
+				e = h.service.ApplyReviewed(ctx, cr, body.Head, actor, body.Compared)
 			case "reviews":
 				e = h.service.Review(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Verdict)
 			case "merge":
 				e = h.service.Merge(ctx, cr, body.Head)
 			case "close":
 				e = h.service.Close(ctx, cr)
+				if e == nil {
+					cr.ClosedBy = actor
+					e = h.service.Store.Save(ctx, cr)
+				}
 			case "refresh":
 				e = h.service.Refresh(ctx, cr)
 			}
@@ -238,7 +290,7 @@ func (h *changeRequestHandler) apply(w http.ResponseWriter, r *http.Request) {
 	h.rbac.appHandler.handleUpdateApp(w, r)
 }
 func (h *changeRequestHandler) webhook(w http.ResponseWriter, r *http.Request) {
-	secret, e := os.ReadFile(h.service.Config.WebhookSecretFile)
+	secret, e := changerequest.Credential(h.service.Config.WebhookSecret, h.service.Config.WebhookSecretFile)
 	if e != nil {
 		writeJSON(w, 503, errorResponse{Error: "webhook unavailable"})
 		return
@@ -276,14 +328,18 @@ func (h *changeRequestHandler) webhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(202)
 }
 func (s *Server) StartChangeReviewLoop(ctx context.Context) {
-	if s.reviews == nil {
+	if s.reviews == nil && s.reviewManager == nil {
 		return
 	}
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
-			s.reviews.RunOnce(ctx)
+			if s.reviewManager != nil {
+				s.reviewManager.RunOnce(ctx)
+			} else {
+				s.reviews.RunOnce(ctx)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -299,9 +355,10 @@ func (h *changeRequestHandler) edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Head  string              `json:"head"`
-		Title string              `json:"title"`
-		Patch changerequest.Patch `json:"patch"`
+		Head   string               `json:"head"`
+		Title  string               `json:"title"`
+		Patch  changerequest.Patch  `json:"patch"`
+		Values *changerequest.Patch `json:"values"`
 	}
 	if !reviewDecode(w, r, &body) {
 		return
@@ -311,7 +368,16 @@ func (h *changeRequestHandler) edit(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return nil
 		}
-		if err := h.service.Edit(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Title, body.Patch); err != nil {
+		var err error
+		if body.Values != nil {
+			if body.Patch != nil {
+				return fmt.Errorf("supply values or patch, not both")
+			}
+			err = h.service.EditValues(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Title, *body.Values)
+		} else {
+			err = h.service.Edit(ctx, cr, sessionFromContext(r.Context()).Username, body.Head, body.Title, body.Patch)
+		}
+		if err != nil {
 			return err
 		}
 		writeJSON(w, 202, cr)

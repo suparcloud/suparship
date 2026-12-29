@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/spf13/cobra"
 
 	"k8s.io/client-go/dynamic"
@@ -448,29 +450,48 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if reviewErr != nil {
 		return fmt.Errorf("change reviews: %w", reviewErr)
 	}
-	var reviews *changerequest.Service
+	var reviews *changerequest.Manager
 	var reviewGuard func(context.Context, string, bool) error
-	if reviewConfig != nil {
-		if kubeClient == nil || appStore == nil || orgProvider == nil {
-			return fmt.Errorf("change reviews require Kubernetes app storage and authorization")
-		}
-		if gitopsConfigStore == nil {
-			return fmt.Errorf("change reviews require configured GitOps repository")
-		}
-		activeRepo, err := gitopsConfigStore.Get(cmd.Context())
-		if err != nil {
-			return fmt.Errorf("change reviews require configured GitOps repository: %w", err)
-		}
-		if activeRepo.Provider != "github" {
-			return fmt.Errorf("change reviews require GitHub provider")
-		}
+	if reviewConfig != nil && (kubeClient == nil || appStore == nil || orgProvider == nil || gitopsConfigStore == nil) {
+		return fmt.Errorf("change reviews require Kubernetes, authorization and GitOps storage")
+	}
+	if kubeClient != nil && appStore != nil && orgProvider != nil && gitopsConfigStore != nil {
 		authProvider := authorizationProvider
 		if authProvider == nil {
 			authProvider = orgProvider
 		}
-		reviews = changerequest.New(*reviewConfig, &changerequest.Store{Client: kubeClient}, appStore, rbac.NewOrgAuthorizer(authProvider))
-		if err := reviews.ValidateRepository(activeRepo.RepoURL, activeRepo.ToPublisherConfig().Branch); err != nil {
+		reviews = &changerequest.Manager{Store: &changerequest.Store{Client: kubeClient}, Apps: appStore, Authz: rbac.NewOrgAuthorizer(authProvider), Fallback: reviewConfig}
+		reviewKubeConfig, err := k8s.NewRestConfig(kubeconfig, kubecontext)
+		if err != nil {
+			return fmt.Errorf("load existing ArgoCD Kubernetes connection: %w", err)
+		}
+		reviews.Connections = func(ctx context.Context) (changerequest.Config, error) {
+			repo, e := gitopsConfigStore.Get(ctx)
+			if e != nil || repo.Provider != "github" {
+				return changerequest.Config{}, fmt.Errorf("configure the GitHub repository in GitOps settings first")
+			}
+			_, token, e := gitopsConfigStore.GetCredentials(ctx, repo)
+			if e != nil || token == "" {
+				return changerequest.Config{}, fmt.Errorf("the existing GitOps connection needs a GitHub API token; update its credential in GitOps settings")
+			}
+			name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo.RepoURL, "https://github.com/"), "git@github.com:"), ".git")
+			return changerequest.Config{UseExistingConnections: true, Repository: name, EligibilityRepository: name, Branch: repo.ToPublisherConfig().Branch, GitHubToken: token, Kubernetes: reviewKubeConfig, ArgoServer: os.Getenv("ARGOCD_SERVER"), ArgoToken: os.Getenv("ARGOCD_AUTH_TOKEN"), ArgoTokenFile: os.Getenv("SUPARSHIP_ARGOCD_TOKEN_FILE")}, nil
+		}
+		reviews.ValidateTarget = func(ctx context.Context, c changerequest.Config) error {
+			repo, e := gitopsConfigStore.Get(ctx)
+			if e != nil || repo.Provider != "github" {
+				return fmt.Errorf("configure a GitHub GitOps repository first")
+			}
+			return (&changerequest.Service{Config: c}).ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
+		}
+		effective, err := reviews.Service(cmd.Context())
+		if err != nil {
 			return err
+		}
+		if effective != nil && len(effective.Config.Scopes) > 0 {
+			if e := reviews.ValidateTarget(cmd.Context(), effective.Config); e != nil {
+				return e
+			}
 		}
 		reviewGuard = reviews.Guard
 	}
@@ -631,6 +652,23 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// Wrap the initial publisher in a holder so it can be swapped at runtime
 	// when the user saves new GitOps config through the settings UI.
 	publisherHolder := server.NewPublisherHolder(gitOpsPublisher)
+	if reviews != nil {
+		reviews.RenderValues = func(ctx context.Context, app *domain.App, scope changerequest.Scope, current []byte) (map[string]any, error) {
+			env, err := appStore.GetAppEnvironment(ctx, scope.Project, scope.App, scope.Environment)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := publisherHolder.RenderReviewValues(ctx, app, env, scope.ValuesPath, current)
+			if err != nil {
+				return nil, err
+			}
+			var values map[string]any
+			if err = yaml.Unmarshal(raw, &values); err != nil {
+				return nil, fmt.Errorf("invalid rendered review values")
+			}
+			return changerequest.ValuesObject(values), nil
+		}
+	}
 
 	// Build the activator closure: called by gitopsHandler after config is saved.
 	// It registers the repo with ArgoCD, hot-reloads the publisher, and
@@ -733,8 +771,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		authorizationProvider = orgProvider
 	}
 	srv := server.New(server.Config{
+		ChangeReviewManager:   reviews,
 		Assistant:             assistant.FromEnv(),
-		ChangeReviews:         reviews,
 		Addr:                  addr,
 		UIDir:                 uiDir,
 		CORSOrigins:           origins,
@@ -3332,4 +3370,12 @@ func registryInsecureResolver(ctx context.Context, store *registry.Store) func(s
 // NotifyImageBuild implements server.KargoImageBuildNotifier.
 func (a *kargoPromoterAdapter) NotifyImageBuild(ctx context.Context, project, app, repository, tag string) (bool, error) {
 	return a.store.NotifyImageBuild(ctx, project, app, repository, tag)
+}
+
+func (a *gitOpsPublisherAdapter) RenderReviewValues(ctx context.Context, app *domain.App, env *domain.AppEnvironment, path string, current []byte) ([]byte, error) {
+	pub, err := a.buildAppEnvPub(ctx, app, env)
+	if err != nil {
+		return nil, err
+	}
+	return a.inner.RenderReviewValues(ctx, app, pub, path, current)
 }

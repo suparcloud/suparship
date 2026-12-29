@@ -229,3 +229,35 @@ func TestCopiedAppCanBeSavedAgainAfterCreation(t *testing.T) {
 		t.Fatalf("save after creation failed: %v", err)
 	}
 }
+
+func TestCreateFromValuesRejectsStaleDraftWithoutApplying(t *testing.T) {
+	ctx := context.Background()
+	s, _ := fixture(t)
+	scope := s.Config.Scopes[0]
+	if _, err := s.CreateFromValues(ctx, scope, "alice", "Scale", Patch{"replicaCount": float64(3)}, map[string]any{"replicaCount": float64(0)}); err == nil {
+		t.Fatal("accepted stale draft")
+	}
+	list, err := s.Store.List(ctx)
+	if err != nil || len(list) != 0 {
+		t.Fatal("stale draft was persisted")
+	}
+	app, err := s.Apps.GetApp(ctx, "demo", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := Clone(Values(app, scope))
+	request, err := s.CreateFromValues(ctx, scope, "alice", "Scale", Patch{"replicaCount": float64(3)}, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.State != "preparing" {
+		t.Fatal(request.State)
+	}
+	after, err := s.Apps.GetApp(ctx, "demo", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Digest(before) != Digest(Values(after, scope)) {
+		t.Fatal("creating a proposal changed active values")
+	}
+}

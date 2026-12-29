@@ -13,10 +13,19 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
-	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/client-go/rest"
 )
 
 type Config struct {
+	RequireApproval        bool         `json:"requireApproval,omitempty"`
+	StatusPublisher        int64        `json:"statusPublisher,omitempty"`
+	UseExistingConnections bool         `json:"useExistingConnections,omitempty"`
+	GitHubToken            string       `json:"-"`
+	Kubernetes             *rest.Config `json:"-"`
+
+	PrivateKey            string  `json:"-"`
+	WebhookSecret         string  `json:"-"`
+	ArgoToken             string  `json:"-"`
 	Repository            string  `json:"repository"`
 	Branch                string  `json:"branch"`
 	EligibilityRepository string  `json:"eligibilityRepository"`
@@ -73,11 +82,15 @@ func LoadConfig(filename string) (*Config, error) {
 	return &c, nil
 }
 func (c Config) Validate() error {
-	if !repoRE.MatchString(c.Repository) || !repoRE.MatchString(c.EligibilityRepository) || c.AppID <= 0 || c.InstallationID <= 0 || c.Branch == "" || strings.HasPrefix(c.Branch, "-") {
+	if c.ArgoServer != "" && (strings.HasPrefix(c.ArgoServer, "-") || strings.ContainsAny(c.ArgoServer, " \t\r\n")) {
+		return fmt.Errorf("invalid ArgoCD server")
+	}
+
+	if !repoRE.MatchString(c.Repository) || !repoRE.MatchString(c.EligibilityRepository) || (!c.UseExistingConnections && (c.AppID <= 0 || c.InstallationID <= 0)) || c.Branch == "" || strings.HasPrefix(c.Branch, "-") {
 		return fmt.Errorf("change reviews require GitHub repositories, branch and App installation")
 	}
-	if c.PrivateKeyFile == "" || c.WebhookSecretFile == "" || c.ArgoTokenFile == "" || c.ArgoServer == "" || !strings.HasPrefix(c.PublicURL, "https://") {
-		return fmt.Errorf("change reviews require credential files, Argo server and HTTPS publicURL")
+	if !c.UseExistingConnections && ((c.PrivateKeyFile == "" && c.PrivateKey == "") || (c.WebhookSecretFile == "" && c.WebhookSecret == "") || (c.ArgoTokenFile == "" && c.ArgoToken == "") || c.ArgoServer == "" || !strings.HasPrefix(c.PublicURL, "https://")) {
+		return fmt.Errorf("change reviews require credentials, Argo server and HTTPS publicURL")
 	}
 	seen := map[string]bool{}
 	paths := map[string]bool{}
@@ -110,49 +123,18 @@ func (c Config) Validate() error {
 
 type Patch map[string]any
 
-// ValidatePatch deliberately supports only conventional Helm tuning keys. The
-// installation must opt in only charts using these keys; no freeform YAML.
+// ValidatePatch accepts the same JSON-compatible object as app values.
+// Empty objects are valid: replacing overrides with {} removes every override.
 func ValidatePatch(p Patch) error {
-	if len(p) == 0 {
-		return fmt.Errorf("supply replicaCount or resources")
+	if p == nil {
+		return fmt.Errorf("values must be an object")
 	}
-	for k, v := range p {
-		switch k {
-		case "replicaCount":
-			n, ok := v.(float64)
-			if !ok || n < 0 || n > 10000 || n != float64(int(n)) {
-				return fmt.Errorf("replicaCount must be an integer between 0 and 10000")
-			}
-		case "resources":
-			m, ok := v.(map[string]any)
-			if !ok || len(m) == 0 {
-				return fmt.Errorf("resources must contain requests or limits")
-			}
-			for kind, raw := range m {
-				if kind != "requests" && kind != "limits" {
-					return fmt.Errorf("unsupported resource field")
-				}
-				values, ok := raw.(map[string]any)
-				if !ok || len(values) == 0 {
-					return fmt.Errorf("empty resource specification")
-				}
-				for key, value := range values {
-					if key != "cpu" && key != "memory" {
-						return fmt.Errorf("only cpu and memory are supported")
-					}
-					str, ok := value.(string)
-					if !ok {
-						return fmt.Errorf("resource quantities must be strings")
-					}
-					q, e := resource.ParseQuantity(str)
-					if e != nil || q.Sign() < 0 {
-						return fmt.Errorf("invalid resource quantity")
-					}
-				}
-			}
-		default:
-			return fmt.Errorf("unsupported field %q", k)
-		}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Errorf("values must be JSON-compatible")
+	}
+	if len(b) > 200000 {
+		return fmt.Errorf("values exceed review size limit")
 	}
 	return nil
 }
@@ -239,6 +221,16 @@ type CheckRun struct {
 }
 
 type Request struct {
+	PreviewOnly       bool       `json:"previewOnly,omitempty"`
+	AppliedBy         string     `json:"appliedBy,omitempty"`
+	AppliedAt         *time.Time `json:"appliedAt,omitempty"`
+	ClosedBy          string     `json:"closedBy,omitempty"`
+	DiffCommentID     int64      `json:"diffCommentID,omitempty"`
+	DiffCommentDigest string     `json:"diffCommentDigest,omitempty"`
+
+	ValuesMode  bool                `json:"valuesMode,omitempty"`
+	GitChanges  []ValueChange       `json:"gitChanges,omitempty"`
+	GitDigest   string              `json:"gitDigest,omitempty"`
 	CheckRuns   map[string]CheckRun `json:"checkRuns,omitempty"`
 	ID          string              `json:"id"`
 	Version     string              `json:"version"`
@@ -266,10 +258,21 @@ type Request struct {
 	Deployment  string              `json:"deployment,omitempty"`
 }
 type Marker struct {
-	ID     string `json:"id"`
-	Scope  Scope  `json:"scope"`
-	Patch  Patch  `json:"patch"`
-	Before Patch  `json:"before"`
+	ValuesMode bool          `json:"valuesMode,omitempty"`
+	GitChanges []ValueChange `json:"gitChanges,omitempty"`
+	ID         string        `json:"id"`
+	Scope      Scope         `json:"scope"`
+	Patch      Patch         `json:"patch"`
+	Before     Patch         `json:"before"`
 }
 
-func (r *Request) Marker() Marker { return Marker{r.ID, r.Scope, r.Patch, r.Before} }
+func (r *Request) Marker() Marker {
+	return Marker{ID: r.ID, Scope: r.Scope, Patch: r.Patch, Before: r.Before, ValuesMode: r.ValuesMode, GitChanges: r.GitChanges}
+}
+
+func Credential(value, filename string) ([]byte, error) {
+	if value != "" {
+		return []byte(value), nil
+	}
+	return os.ReadFile(filename)
+}
