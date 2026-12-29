@@ -415,6 +415,9 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	}
 
 	if rh.appHandler != nil {
+		for _, route := range []string{"GET /api/v2/projects", "GET /api/v2/projects/{project}", "GET /api/v2/projects/{project}/services", "GET /api/v2/projects/{project}/services/{service}"} {
+			mux.HandleFunc(route, rh.auth.requireAuth(rh.handleProductCatalog))
+		}
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps", viewProject(rh.reads.wrap(rh.appHandler.handleListApps)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}", viewProject(rh.reads.wrap(rh.appHandler.handleGetApp)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}/argocd-links", viewProject(rh.appHandler.handleArgoLinks))
