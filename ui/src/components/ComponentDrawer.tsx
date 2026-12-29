@@ -92,15 +92,15 @@ export function ComponentDrawer({
         }}
       />
 
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 bg-gradient-to-r from-white to-cyan-50/60 px-6 py-5">
-        <div>
+      <header className="flex flex-wrap shrink-0 items-center justify-between gap-3 border-b border-gray-100 bg-gradient-to-r from-white to-cyan-50/60 px-6 py-5">
+        <div className="min-w-0 flex-[1_1_15rem] [overflow-wrap:anywhere]">
           <span className="inspector-kicker">{context}</span>
           <h2 className="text-lg font-semibold tracking-tight text-gray-900">{title}</h2>
           {description && <p className="mt-1 text-xs text-gray-500">
             {description}
           </p>}
         </div>
-        <div className="flex gap-2">
+        <div className="ml-auto flex shrink-0 gap-2 whitespace-nowrap">
           <button
             type="button"
             onClick={() => setWide(!wide)}

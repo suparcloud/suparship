@@ -147,9 +147,14 @@ export function MigrateProject({
         )}
         {busy && <p role="status">Checking application and GitOps branches…</p>}
         {error && (
-          <p role="alert" className="text-red-700">
-            {error}
-          </p>
+          <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
+            <strong>Migration needs attention</strong>
+            <p className="mt-1 break-words">{error}</p>
+            <button type="button" className="mt-3 font-medium underline"
+              onClick={() => dialog.current?.querySelector("input")?.select()}>
+              Edit target name
+            </button>
+          </div>
         )}
         {result && <p role="status">{result}</p>}
         {plan && (
@@ -173,12 +178,20 @@ export function MigrateProject({
                 : `${plan.layout.values} values files on the primary branch.`} Affected
               branches · {plan.layout.branches.join(", ")}
             </p>
-            <p className="break-all rounded-lg bg-gray-50 p-3 font-mono text-xs">
+            {plan.layout.workspace && !plan.layout.native ? (
+              <div className="space-y-2 rounded-xl border border-blue-100 bg-blue-50 p-4">
+                <strong>Move to the services layout</strong>
+                <div className="text-xs">Current folder</div>
+                <code className="block break-all">{scope}/{name}/components/</code>
+                <div className="text-xs">New folder</div>
+                <code className="block break-all font-semibold text-blue-800">{plan.layout.target ?? name}/services/</code>
+              </div>
+            ) : <p className="break-all rounded-lg bg-gray-50 p-3 font-mono text-xs">
               {!plan.layout.createdNative && <>{scope}/{name}/
               {plan.layout.standalone ? "values.yaml" : "components/"} ⇄{" "}</>}
               {plan.layout.target ?? name}
               /services/{plan.layout.standalone && name + "/values.yaml"}
-            </p>
+            </p>}
             {!plan.layout.native && plan.layout.workspace && <p>Move service values and update Kargo and Argo CD references. Existing Applications keep their identities.</p>}
             {!plan.layout.native && !plan.layout.workspace && !plan.layout.standalone && (
               <p>
@@ -286,7 +299,7 @@ export function MigrateProject({
               disabled={!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(target)}
               onClick={() => run("plan", target)}
             >
-              Review migration
+              {error ? "Retry review" : "Review migration"}
             </button>
           )}
           {plan?.layout.isolated &&

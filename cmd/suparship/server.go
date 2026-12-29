@@ -1610,6 +1610,9 @@ func (a *gitOpsPublisherAdapter) buildAppBundle(ctx context.Context, app *domain
 		// Populate secret-store info from org backend config.
 		if org != nil {
 			a.enrichPubEnvWithSecrets(ctx, org, app, env.EnvName, &pub)
+			if err := a.serviceSecretKeys(ctx, org, app, env, &pub); err != nil {
+				return nil, nil, err
+			}
 		}
 
 		// Resolve and merge env vars from all six scopes into a single map.
@@ -2122,6 +2125,9 @@ func (a *gitOpsPublisherAdapter) buildAppEnvPub(ctx context.Context, app *domain
 	pub.RoutingProfiles = lookupOrgEnvRoutingProfiles(org, env.EnvName)
 	if org != nil {
 		a.enrichPubEnvWithSecrets(ctx, org, app, env.EnvName, &pub)
+		if err := a.serviceSecretKeys(ctx, org, app, env, &pub); err != nil {
+			return pub, err
+		}
 	}
 	pub.EnvVars = a.mergeAllEnvVars(ctx, app, env.EnvName, pub.ClusterRef, org)
 	setPlatformOverlays(&pub, tmpl, ov, env.EnvName)
@@ -3428,4 +3434,38 @@ func connectedProjectLookup(store project.Store) func(context.Context, string) (
 }
 func (a *gitOpsPublisherAdapter) ProjectCleanup(ctx context.Context, name, action, revision string) (gitops.DeletionPlan, error) {
 	return a.inner.ProjectCleanup(ctx, name, action, revision)
+}
+
+func (a *gitOpsPublisherAdapter) serviceSecretKeys(ctx context.Context, org *rbac.Org, app *domain.App, env *domain.AppEnvironment, pub *gitops.AppPublishEnv) error {
+	if a.vault == nil || env.EnvType == domain.AppEnvPreview || env.EnvName == domain.ManagedValidationEnv {
+		return nil
+	}
+	for _, c := range app.Spec.Components {
+		var keys gitops.ServiceSecretKeys
+		for _, scope := range []secrets.Scope{secrets.GlobalScope(), secrets.EnvScope(env.EnvName)} {
+			if org.SecretBackend.Effective() == secrets.Backend1Password && org.SecretBackend.FindVault(scope) == nil {
+				continue
+			}
+			scope.Project = app.ProjectName
+			scope.Service = c.Name
+			entries, err := a.vault.ListKeys(ctx, scope, secrets.TierApp, app.Name)
+			if err != nil {
+				return fmt.Errorf("listing secret references for service %s", c.Name)
+			}
+			for _, entry := range entries {
+				if scope.Kind == secrets.ScopeEnv {
+					keys.Environment = append(keys.Environment, entry.Key)
+				} else {
+					keys.Global = append(keys.Global, entry.Key)
+				}
+			}
+		}
+		if len(keys.Global)+len(keys.Environment) > 0 {
+			if pub.ServiceSecrets == nil {
+				pub.ServiceSecrets = map[string]gitops.ServiceSecretKeys{}
+			}
+			pub.ServiceSecrets[c.Name] = keys
+		}
+	}
+	return nil
 }

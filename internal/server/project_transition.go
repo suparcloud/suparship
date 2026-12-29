@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/gitops"
@@ -51,7 +52,14 @@ func (rh *rbacHandler) migrateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	layout, err := pub.ProjectLayout(ctx, scope, name, plan.Target, "")
 	if err != nil {
-		fail("Cannot prepare GitOps move. Check deployed service values, project name conflicts and branch access.", err)
+		switch {
+		case errors.Is(err, gitops.ErrMigrationLink):
+			fail("A symbolic link blocks migration. Ask the GitOps administrator to check the project transition log for its path and replace the link with a regular file or directory, then retry.", err)
+		case errors.Is(err, gitops.ErrMigrationTarget):
+			fail("The destination is already in use. Check the existing service files or choose another target project name.", err)
+		default:
+			fail("Check deployed service values, target name and GitOps branch access. Ask an administrator to check the project transition log for details.", err)
+		}
 		return
 	}
 	review := fmt.Sprintf("%x", sha256.Sum256([]byte(plan.Review+layout.Revision)))

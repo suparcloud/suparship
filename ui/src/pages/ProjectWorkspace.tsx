@@ -1,3 +1,4 @@
+import { ServiceWorkspace } from "./ServiceWorkspace";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { MigrateProject } from "../components/MigrateProject";
 import { ProjectAccess } from "../components/ProjectAccess";
@@ -14,7 +15,7 @@ import { SettingsTab, PreviewsTab } from "./AppDetail";
 import { lazy, Suspense, useState, useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ArrowUpRight,
+  SlidersHorizontal, ArrowUpRight,
   ArrowRight,
   Plus,
   Search,
@@ -430,6 +431,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   }, [app, p.id, tab]);
   const current =
     envs.find((e) => e.envName === params.get("environment")) ?? stable[0];
+  const configuring = p.services.find(s=>s.id===params.get("configure"));
   const inventory = p.services.map((s) => {
     const c = app?.components?.find((c) => c.name === s.sourceComponent);
     const states = stable.map((e) => {
@@ -551,21 +553,23 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
               const to = nativeServicePath(p, s);
               return (
                 <article className="pw-panel pw-service" key={s.id}>
-                  <Link to={to} className="pw-row">
+                  <div className="pw-service-title">
+                  <Link to={to} className="pw-row min-w-0 flex-1">
                     <Mark service={s} />
                     <div>
-                      <h2>{s.name}</h2>
-                      <small>
-                        {template || s.kind} ·{" "}
+                      <h2 title={s.name}>{s.name}</h2>
+                      <small title={template || s.kind}>
+                        <span>{template === "persistent-volume-claim" ? "PVC" : template || s.kind}</span> ·{" "}
                         {s.stateful ? "Stateful" : "Stateless"}
                         {s.enabled === false ? " · Disabled" : ""}
                       </small>
                     </div>
-                    <ArrowUpRight
-                      className="ml-auto text-slate-400"
-                      size={16}
-                    />
                   </Link>
+                  {path && app && current && current.envType!=="preview" && <button className="pw-btn" aria-label={"Configure "+s.name} title="Configure service" onClick={()=>{
+                    const component=s.sourceComponent || app.components?.[0]?.name;
+                    change({configure:s.id,env:current.envName,...(component?{component}:{editor:"values"})},{replace:true});
+                  }}><SlidersHorizontal size={16}/></button>}
+                  </div>
                   {states.map(({ e, status, image }) => (
                     <Link
                       className="pw-head"
@@ -574,8 +578,8 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                     >
                       <div>
                         <strong>{e.envName}</strong>
-                        <small>
-                          {imageLabel(image) || e.namespace}
+                        <small title={image || e.namespace}>
+                          <span>{imageLabel(image)?.replace(/^[a-f0-9]{40}$/i, hash=>hash.slice(0,8)) || e.namespace}</span>
                           {status && (template || s.kind) !== "job" &&
                             " · " +
                               status.available +
@@ -605,11 +609,13 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           {app && <Activity rows={recent(p, envs)} />}
         </>
       )}
+      {tab==="overview" && configuring && app && <ServiceWorkspace key={configuring.id} project={p} service={configuring} overview={{app,reload}}/>}
       {tab !== "overview" && !path && (
         <p>This project has no linked application.</p>
       )}
       {path && tab === "add" && app && (
         <WorkspaceAddService
+          projectName={p.name}
           app={app}
           environment={current?.envName}
           onSaved={async () => {

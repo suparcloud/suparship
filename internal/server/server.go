@@ -978,6 +978,7 @@ func New(cfg Config) *Server {
 				onBackendChanged: cfg.OnSecretBackendChanged,
 			}
 			if rh.appHandler != nil {
+				rh.secretsHandler.republish = rh.appHandler.republishApp
 				rh.secretsHandler.onAppSecretsChanged = rh.appHandler.appSecretsChanged
 			}
 			if cfg.KubeClient != nil {

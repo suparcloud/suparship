@@ -89,6 +89,9 @@ func SharedItemName(scope Scope) string {
 // app's old names by passing a project-less scope; steady-state app-tier callers
 // always tag the scope with the project.
 func AppItemName(scope Scope, app string) string {
+	if scope.Service != "" {
+		return "service." + scope.Project + "." + app + "." + scope.Service + "." + scopeSuffix(scope)
+	}
 	if scope.Project != "" {
 		if scope.Kind == ScopeValidation {
 			return DedupProjectPrefix(scope.Project, app) + "-" + scopeSuffix(scope)

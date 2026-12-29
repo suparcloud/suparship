@@ -259,7 +259,7 @@ func (p *Publisher) ProjectLayout(ctx context.Context, scope, name, target, revi
 				return err
 			}
 			defer func() { _, _ = layoutGit(context.Background(), dir, "worktree", "remove", "--force", tmp) }()
-			if err := checkCheckout(tmp); err != nil {
+			if err := p.checkCheckout(tmp); err != nil {
 				return err
 			}
 			if branch == p.cfg.Branch {
@@ -486,7 +486,7 @@ func (p *Publisher) moveLayoutFiles(dir string, app *domain.App, reverse bool, p
 	if err != nil || (native != "") != reverse || (reverse && native != projectName) {
 		return 0, errors.New("inconsistent branch layout")
 	}
-	if err := checkCheckout(dir); err != nil {
+	if err := p.checkCheckout(dir); err != nil {
 		return 0, err
 	}
 	root := p.outputDir(dir, "envs")
@@ -522,7 +522,7 @@ func (p *Publisher) moveLayoutFiles(dir string, app *domain.App, reverse bool, p
 			i = 3
 		}
 		if len(parts) >= i+len(newRoot) && path.Join(parts[i:i+len(newRoot)]...) == path.Join(newRoot...) {
-			return errors.New("destination service tree already exists")
+			return ErrMigrationTarget
 		}
 		if !reverse && len(parts) == i+3 && parts[i] == scope && parts[i+1] == name && d.Name() == "values.yaml" {
 			standalone = true
@@ -699,14 +699,23 @@ func standaloneParts(app *domain.App, native string, cluster string) []string {
 	return parts
 }
 
-func checkCheckout(dir string) error {
-	// A checked-in symlink could redirect writes outside a detached worktree.
+var ErrMigrationTarget = errors.New("destination service tree already exists")
+var ErrMigrationLink = errors.New("symlink in migration checkout")
+
+func (p *Publisher) checkCheckout(dir string) error {
+	// Tool metadata may contain links. Never traverse it unless it contains
+	// the configured GitOps output. Keep checking the directory itself.
+	sub := filepath.ToSlash(filepath.Clean(normalizeSubPath(p.cfg.SubPath)))
 	return filepath.WalkDir(dir, func(file string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			return errors.New("symlink in migration checkout")
+			rel, _ := filepath.Rel(dir, file)
+			return fmt.Errorf("%w: %s", ErrMigrationLink, rel)
+		}
+		if d.IsDir() && file == filepath.Join(dir, ".claude") && sub != ".claude" && !strings.HasPrefix(sub, ".claude/") {
+			return filepath.SkipDir
 		}
 		return nil
 	})

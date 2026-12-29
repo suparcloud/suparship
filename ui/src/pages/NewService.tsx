@@ -1,8 +1,23 @@
-import { UseTemplate } from "../components/TemplateJourney";
+import {useServiceSecretDrafts} from "../lib/serviceSecretDrafts";
+import {
+  ServiceReview,
+  resolveTargets,
+  usePlacement,
+} from "../components/DeploymentPlan";
+import { WorkspaceAddService } from "../components/WorkspaceAddService";
+import { Steps, WorkloadIcon, Plan } from "../components/ServiceWizard";
+import { ArrowRight, CheckCircle2, Circle } from "lucide-react";
+import { getApp } from "../lib/apps";
+import type { AppDetail } from "../types";
 import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { useLocation } from "react-router-dom";
 import { type FormEvent, useEffect, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 
 import { ApiError } from "../lib/api";
 import { createApp } from "../lib/apps";
@@ -58,16 +73,49 @@ type Step = "template" | "configure";
 export function NewService() {
   const { project } = useParams<{ project: string }>();
   const navigate = useNavigate();
-  const draft = useLocation().state?.assistantDraft as import("../lib/assistant").AppDraft | undefined;
+  const draft = useLocation().state?.assistantDraft as
+    | import("../lib/assistant").AppDraft
+    | undefined;
   const [searchParams] = useSearchParams();
   const catalog = useNativeProjects();
   // A stable project ID addresses an existing backing app. Never send
   // that ID to the legacy create-app endpoint, even on a stale deep link.
-  const target = catalog.mode === "native"
-    ? catalog.projects.find(p => p.id === project && p.sourceProject && p.sourceApp)
-    : undefined;
+  const target =
+    catalog.mode === "native"
+      ? catalog.projects.find(
+          (p) => p.id === project && p.sourceProject && p.sourceApp,
+        )
+      : undefined;
 
-  const [serviceName, setServiceName] = useState("");
+  const [app, setApp] = useState<AppDetail>();
+  const [baseConfig, setBaseConfig] = useState<OrgEnvironment>();
+  const [picked, pick] = useState("");
+  const [quick, setQuick] = useState(false);
+  useEffect(() => {
+    let live = true;
+    async function loadProject() {
+      const result =
+        target?.sourceProject && target.sourceApp
+          ? (await getApp(target.sourceProject, target.sourceApp)).app
+          : undefined;
+      if (live) setApp(result);
+      const org = await listOrgEnvironments().catch(() => undefined);
+      const stable = (org?.environments ?? [])
+        .filter((o) => o.name !== "preview")
+        .sort((a, b) => a.order - b.order);
+      const base = result?.environments.find((e) => e.isBase)?.envName;
+      if (live) setBaseConfig(stable.find((o) => o.name === base) ?? stable[0]);
+    }
+    loadProject().catch(() => {
+      if (live) setError("Could not load project. Reload to retry.");
+    });
+    return () => {
+      live = false;
+    };
+  }, [target?.sourceProject, target?.sourceApp]);
+  const [serviceName, setServiceName] = useState(
+    searchParams.get("name") ?? "",
+  );
   const [step, setStep] = useState<Step>("template");
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [selectedTemplate, setSelectedTemplate] =
@@ -84,29 +132,49 @@ export function NewService() {
         // Disabled (retired) templates are listed for admins but must not be
         // offered for new apps — the server enforces this too (422 on create).
         if (cancelled) return;
-        const enabled = data.templates.filter(t => !t.disabled);
+        const enabled = data.templates.filter((t) => !t.disabled);
         setTemplates(enabled);
         const requested = searchParams.get("template");
         const version = searchParams.get("version");
         if (!draft && requested) {
-          if (enabled.some(t => t.name === requested && (!version || t.version === version))) {
+          if (
+            enabled.some(
+              (t) =>
+                t.name === requested && (!version || t.version === version),
+            )
+          ) {
             await handleSelectTemplate(requested, version);
-          } else setError("The template is unavailable or has changed. Choose a current template.");
+          } else
+            setError(
+              "The template is unavailable or has changed. Choose a current template.",
+            );
           return;
         }
         if (draft && draft.project === project && !draft.app) {
-          if (enabled.some(t => t.name === draft.template && t.version === draft.version)) {
+          if (
+            enabled.some(
+              (t) => t.name === draft.template && t.version === draft.version,
+            )
+          ) {
             await handleSelectTemplate(draft.template, draft.version);
-          } else setError("The suggested template changed. Choose a current template.");
+          } else
+            setError(
+              "The suggested template changed. Choose a current template.",
+            );
         }
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load templates");
+        if (!cancelled)
+          setError(
+            err instanceof Error ? err.message : "Failed to load templates",
+          );
       } finally {
         if (!cancelled) setLoadingTemplates(false);
       }
     }
     load();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function handleSelectTemplate(name: string, expected?: string | null) {
@@ -114,7 +182,11 @@ export function NewService() {
     setError(null);
     try {
       const detail = await fetchTemplate(name);
-      if (expected && detail.version !== expected) throw new Error("The template changed. Choose a current template.");
+      if (expected && detail.version !== expected)
+        throw new Error("The template changed. Choose a current template.");
+      if (detail.disabled || detail.name !== name)
+        throw new Error("Template unavailable.");
+      pick(name);
       setSelectedTemplate(detail);
       setStep("configure");
     } catch (err) {
@@ -135,7 +207,11 @@ export function NewService() {
   if (catalog.mode === "loading") return <p>Loading project…</p>;
   if (catalog.mode === "error") return <p role="alert">{catalog.message}</p>;
   if (/^project-[a-f0-9]{32}$/.test(project ?? "") && !target) {
-    return <p role="alert">{"Project unavailable. Return to Projects and select a project."}</p>;
+    return (
+      <p role="alert">
+        {"Project unavailable. Return to Projects and select a project."}
+      </p>
+    );
   }
   if (!project) {
     return (
@@ -145,251 +221,274 @@ export function NewService() {
     );
   }
 
+  const label = target?.displayName || target?.name || project;
+  const choice = templates.find((t) => t.name === picked);
+  const back = (name: string) => {
+    setServiceName(name);
+    setStep("template");
+    setError(null);
+  };
+  const busy = loadingTemplates || loadingDetail || !!(target && !app);
+  const ready = !!selectedTemplate || step === "configure";
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      {/* Breadcrumb */}
+    <div className="sw-page space-y-5">
       <Link
-        to={target ? nativeProjectPath(target) : searchParams.get("workspace") === "1" ? "/" : `/projects/${project}`}
-        className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-700"
+        className="text-sm text-slate-600"
+        to={
+          target
+            ? nativeProjectPath(target)
+            : searchParams.get("workspace") === "1"
+              ? "/"
+              : "/projects/" + project
+        }
       >
-        &larr; Back to {target ? target.displayName || target.name : searchParams.get("workspace") === "1" ? "Projects" : project}
+        ← Back to{" "}
+        {target
+          ? label
+          : searchParams.get("workspace") === "1"
+            ? "Projects"
+            : project}
       </Link>
-
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-semibold text-gray-900">
-          {target ? "Add service" : "Create a Service"}
-        </h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Choose a template and configure your service for{" "}
-          <span className="font-medium text-gray-700">{target?.displayName || target?.name || project}</span>.
-        </p>
-      </div>
-
-      {/* Steps indicator */}
-      <StepIndicator current={step} />
-
-      {/* Error */}
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {target ? "Add service" : "Create a Service"}
+          </h1>
+          <p className="mt-1 text-slate-500">
+            Project <b>{label}</b> · {target?.services.length ?? 0} existing
+            services
+          </p>
+        </div>
+        {step === "template" && (
+          <div className="flex rounded-xl border border-slate-200 bg-white p-1">
+            {["Guided", "Quick add"].map((v, i) => (
+              <button
+                key={v}
+                aria-pressed={quick === !!i}
+                className="rounded-lg px-4 py-2 font-medium aria-pressed:bg-blue-700 aria-pressed:text-white"
+                onClick={() => setQuick(!!i)}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+        )}
+      </header>
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3">
-          <p className="text-sm text-red-700">{error}</p>
+        <p role="alert" className="text-red-700">
+          {error}
+        </p>
+      )}
+      {step === "template" && (
+        <div className="sw-grid">
+          <TemplateStep
+            templates={templates}
+            quick={quick}
+            name={serviceName}
+            setName={setServiceName}
+            busy={busy}
+            picked={picked}
+            pick={pick}
+            next={() =>
+              choice && handleSelectTemplate(choice.name, choice.version)
+            }
+            blank={target ? undefined : handleStartBlank}
+          />
+          <Plan
+            project={label}
+            title={choice?.title}
+            version={choice?.version}
+            base={baseConfig?.name}
+            targets={
+              baseConfig &&
+              resolveTargets(baseConfig, app?.targetClusters?.[baseConfig.name])
+            }
+            existing={target?.services.map((s) => s.name)}
+          />
         </div>
       )}
-
-      {/* Step content */}
-      {step === "template" && (
-        <TemplateStep
-          templates={templates}
-          loading={loadingTemplates || loadingDetail}
-          onSelect={handleSelectTemplate}
-          onSelectBlank={target ? undefined : handleStartBlank}
-        />
-      )}
-
-      {step === "configure" && (target ? (
-        <>
-          <div className="flex items-center justify-between">
-            <h2 className="font-semibold">{selectedTemplate?.title} · {selectedTemplate?.version}</h2>
-            <button type="button" className="text-sm text-blue-700" onClick={() => setStep("template")}>Change template</button>
-          </div>
-          {selectedTemplate && <UseTemplate template={selectedTemplate} fixedProject={target.id} name={serviceName} onNameChange={setServiceName} />}
-        </>
-      ) : (
-        <ConfigureStep
-          project={project}
-          template={selectedTemplate}
-          templates={templates}
-          onBack={() => setStep("template")}
-          navigate={navigate}
-        />
-      ))}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Step indicator
-// ---------------------------------------------------------------------------
-
-function StepIndicator({ current }: { current: Step }) {
-  const steps = [
-    { key: "template", label: "Choose template" },
-    { key: "configure", label: "Configure Service" },
-  ] as const;
-
-  return (
-    <div className="flex items-center gap-3">
-      {steps.map((s, i) => {
-        const isActive = s.key === current;
-        const isPast =
-          current === "configure" && s.key === "template";
-        return (
-          <div key={s.key} className="flex items-center gap-3">
-            {i > 0 && (
-              <div
-                className={`h-px w-8 ${isPast ? "bg-gray-900" : "bg-gray-200"}`}
+      {ready && (
+        <div
+          hidden={step !== "configure"}
+          key={selectedTemplate?.name + ":" + selectedTemplate?.version}
+        >
+          {target ? (
+            app &&
+            selectedTemplate && (
+              <WorkspaceAddService
+                projectName={target.name}
+                app={app}
+                creation={{
+                  template: selectedTemplate.name,
+                  version: selectedTemplate.version,
+                  component: serviceName,
+                  back,
+                }}
+                onSaved={async () => {
+                  catalog.refresh();
+                  navigate(nativeProjectPath(target), { replace: true });
+                }}
               />
-            )}
-            <div className="flex items-center gap-2">
-              <div
-                className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ${
-                  isActive
-                    ? "bg-gray-900 text-white"
-                    : isPast
-                      ? "bg-gray-900 text-white"
-                      : "bg-gray-100 text-gray-400"
-                }`}
-              >
-                {isPast ? (
-                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-                  </svg>
-                ) : (
-                  i + 1
-                )}
-              </div>
-              <span
-                className={`text-sm font-medium ${
-                  isActive || isPast ? "text-gray-900" : "text-gray-400"
-                }`}
-              >
-                {s.label}
-              </span>
-            </div>
-          </div>
-        );
-      })}
+            )
+          ) : (
+            <ConfigureStep
+              project={project}
+              initialName={serviceName}
+              template={selectedTemplate}
+              templates={templates}
+              onBack={back}
+              navigate={navigate}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Step 1: Template selection
-// ---------------------------------------------------------------------------
-
-const categoryStyle: Record<string, string> = {
-  web: "bg-blue-50 text-blue-600",
-  worker: "bg-purple-50 text-purple-600",
-  api: "bg-emerald-50 text-emerald-600",
-  data: "bg-amber-50 text-amber-600",
-};
 
 function TemplateStep({
   templates,
-  loading,
-  onSelect,
-  onSelectBlank,
+  quick,
+  name,
+  setName,
+  busy,
+  picked,
+  pick,
+  next,
+  blank,
 }: {
   templates: TemplateSummary[];
-  loading: boolean;
-  onSelect: (name: string, version: string) => void;
-  onSelectBlank?: () => void;
+  quick: boolean;
+  name: string;
+  setName: (s: string) => void;
+  busy: boolean;
+  picked: string;
+  pick: (s: string) => void;
+  next: () => void;
+  blank?: () => void;
 }) {
-  const [filter, setFilter] = useState("");
-  if (loading) {
-    return (
-      <div className="grid gap-3 sm:grid-cols-2">
-        {[1, 2, 3, 4].map((n) => (
-          <div key={n} className="h-28 animate-pulse rounded-xl bg-gray-50" />
-        ))}
-      </div>
-    );
-  }
-
-  if (templates.length === 0) {
-    return (
-      <div className="rounded-xl border border-dashed border-gray-300 bg-white px-6 py-12 text-center">
-        <p className="text-sm text-gray-500">
-          No templates available. Start the server with{" "}
-          <code className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono">
-            --templates-dir
-          </code>{" "}
-          to load templates.
-        </p>
-      </div>
-    );
-  }
-
-  const matches = templates.filter(t =>
-    [t.name, t.title, t.category, t.description].join(" ").toLowerCase().includes(filter.trim().toLowerCase()),
+  const [query, search] = useState("");
+  const matches = templates.filter(
+    (t) =>
+      quick ||
+      [t.title, t.name, t.category, t.description]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
   );
   return (
-    <div className="space-y-4">
-      <input type="search" aria-label="Search templates" placeholder="Search templates by name or category"
-        className="w-full rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm" value={filter}
-        onChange={event => setFilter(event.target.value)} />
-      {matches.length === 0 && <p role="status">No matching templates. Try another name or category.</p>}
-      <div className="grid gap-3 sm:grid-cols-2">
-        {matches.map((t) => {
-          const catCls = categoryStyle[t.category] ?? "bg-gray-50 text-gray-500";
-          return (
-            <button
-              key={t.name}
-              type="button"
-              onClick={() => onSelect(t.name, t.version)}
-              className="group rounded-xl border border-gray-200 bg-white p-4 text-left transition-all hover:border-gray-300 hover:shadow-md"
+    <section className="sw-card">
+      <Steps step={0} />
+      <h2>{quick ? "Quick add" : "Choose a template"}</h2>
+      <p className="mb-5 mt-1 text-slate-500">
+        Start with the workload you want to run.
+      </p>
+      {quick ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label>
+            Service name
+            <input
+              className="mt-2 w-full"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <label>
+            Service template
+            <select
+              className="mt-2 w-full"
+              value={picked}
+              onChange={(e) => pick(e.target.value)}
             >
-              <div className="flex items-center justify-between">
-                <span
-                  className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${catCls}`}
-                >
-                  {t.category}
+              <option value="">Choose a template</option>
+              {templates.map((t) => (
+                <option key={t.name} value={t.name}>
+                  {t.title} · {t.version}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : (
+        <>
+          <input
+            className="mb-5 w-full"
+            type="search"
+            aria-label="Search templates"
+            placeholder="Search templates"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+          <div className="grid gap-3 sm:grid-cols-2">
+            {matches.map((t) => (
+              <button
+                key={t.name}
+                className="sw-tile"
+                aria-pressed={picked === t.name}
+                disabled={busy}
+                onClick={() => pick(t.name)}
+              >
+                <WorkloadIcon type={t.category} />
+                <span className="flex-1">
+                  <b>{t.title || t.name}</b>
+                  <small>{t.description || t.category}</small>
+                  <small>
+                    {t.source} v{t.version}
+                  </small>
                 </span>
-                <span className="text-xs text-gray-400">v{t.version}</span>
-              </div>
-              <h3 className="mt-2 text-sm font-semibold text-gray-900 group-hover:text-gray-700">
-                {t.title}
-                {t.source && (
-                  <span
-                    className="ml-2 rounded-full bg-gray-100 px-2 py-0.5 align-middle text-[11px] font-medium text-gray-500"
-                    title={`Synced from source "${t.source}"`}
-                  >
-                    {t.source}
-                  </span>
+                {picked === t.name ? (
+                  <CheckCircle2 className="shrink-0 text-blue-600" size={17} />
+                ) : (
+                  <Circle size={17} className="shrink-0 text-slate-300" />
                 )}
-              </h3>
-              {t.description && (
-                <p className="mt-1 text-xs leading-relaxed text-gray-500 line-clamp-2">
-                  {t.description}
-                </p>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Start blank: skip picking a base template and add components yourself. */}
-      {onSelectBlank && <button
-        type="button"
-        onClick={onSelectBlank}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-4 py-4 text-sm font-medium text-gray-500 transition-colors hover:border-gray-400 hover:bg-gray-50 hover:text-gray-700"
-      >
-        <span className="text-base leading-none">+</span>
-        Start blank and choose services individually
-      </button>}
-    </div>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {!matches.length && (
+        <p role="status">
+          {busy
+            ? "Loading templates…"
+            : "No matching templates. Try another name or category."}
+        </p>
+      )}
+      <footer className="sw-actions">
+        {blank && (
+          <button disabled={busy} onClick={blank}>
+            Start blank
+          </button>
+        )}
+        <button
+          className="sw-primary"
+          disabled={busy || !matches.some((t) => t.name === picked)}
+          onClick={next}
+        >
+          Configure service <ArrowRight size={16} />
+        </button>
+      </footer>
+    </section>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Step 2: Configure app
-// ---------------------------------------------------------------------------
-
 function ConfigureStep({
   project,
+  initialName,
   template,
   templates,
   onBack,
   navigate,
 }: {
   project: string;
+  initialName: string;
   /** The picked base template, or null for a blank app (add components yourself). */
   template: TemplateDetail | null;
   templates: TemplateSummary[];
-  onBack: () => void;
+  onBack: (name: string) => void;
   navigate: ReturnType<typeof useNavigate>;
 }) {
   const appName = project;
+  const secretDraft=useServiceSecretDrafts();
   const [secretRefs, setSecretRefs] = useState<Record<string, string>>(() =>
     buildDefaultSecretRefs(template),
   );
@@ -411,7 +510,9 @@ function ConfigureStep({
   // A non-fatal warning when the app was created but some secret writes failed —
   // the app still exists; the user finishes in its Secrets tab.
   const [secretWarning, setSecretWarning] = useState<string | null>(null);
-  const [namespaceScope, setNamespaceScope] = useState<"app" | "project">("app");
+  const [namespaceScope, setNamespaceScope] = useState<"app" | "project">(
+    "app",
+  );
   const [namespacePattern, setNamespacePattern] = useState("");
   // An app is uniformly a list of components. A picked template seeds the first
   // component; a blank app starts empty. The user can add more (each its own
@@ -419,10 +520,10 @@ function ConfigureStep({
   const [components, setComponents] = useState<ComponentDraft[]>(() =>
     template
       ? [
-          newComponentDraft(
-            { name: template.name, category: template.category },
-            "",
-          ),
+          {
+            ...newComponentDraft(template, initialName),
+            templateVersion: template.version,
+          },
         ]
       : [],
   );
@@ -446,15 +547,9 @@ function ConfigureStep({
   // Org environments — drives the "Deployment targets" panel.
   const [orgEnvs, setOrgEnvs] = useState<OrgEnvironment[]>([]);
   const [loadingEnvs, setLoadingEnvs] = useState(true);
-  // Per-env cluster selection (UI state: the checked cluster names). An env
-  // absent here inherits its DeployMode default; see buildTargetClusters for the
-  // wire mapping. Only meaningful for envs with more than one bound cluster.
-  const [targetSel, setTargetSel] = useState<Record<string, string[]>>({});
-  // The base deploy env: a new app deploys only here (the lowest-order stable env),
-  // so the component canvas edits values for this env; other envs are tuned later
-  // in each component's card. Component values are per-env only (no all-envs base).
-  const baseEnv =
-    [...orgEnvs].sort((a, b) => a.order - b.order)[0]?.name ?? "";
+  const base = [...orgEnvs].sort((a, b) => a.order - b.order)[0];
+  const baseEnv = base?.name ?? "";
+  const plan = usePlacement(base);
 
   // Discover CD images across components for the base deploy env (one preview per
   // component, reflecting its live values), stamping the owning component for
@@ -556,26 +651,41 @@ function ConfigureStep({
   function finishAndGo(name: string) {
     catalog.refresh();
     // Resolve the new IDs from the refreshed catalog, including after a secret retry.
-    const service = components.length === 1 ? components[0]?.name.trim() : undefined;
-    const search = service ? "?" + new URLSearchParams({ component: service }) : "";
-    navigate(`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(name)}${search}`, { replace: true });
+    const service =
+      components.length === 1 ? components[0]?.name.trim() : undefined;
+    const search = service
+      ? "?" + new URLSearchParams({ component: service })
+      : "";
+    navigate(
+      `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(name)}${search}`,
+      { replace: true },
+    );
   }
 
   // flushSecrets writes the seeded values to the vault AFTER the app exists (its
   // publish already ensured the vault items). When `only` is given, just those
   // scope labels are (re)written. Returns the labels whose write failed — the app
   // is created regardless, so failures are non-fatal.
-  async function flushSecrets(name: string, only?: Set<string>): Promise<string[]> {
+  async function flushSecrets(
+    name: string,
+    only?: Set<string>,
+  ): Promise<string[]> {
     const jobs: Array<{ label: string; run: () => Promise<void> }> = [];
     const want = (label: string) => !only || only.has(label);
     const g = toEntries(globalSecrets);
     if (Object.keys(g).length > 0 && want("global")) {
-      jobs.push({ label: "global", run: () => upsertAppGlobalSecrets(project, name, g) });
+      jobs.push({
+        label: "global",
+        run: () => upsertAppGlobalSecrets(project, name, g),
+      });
     }
     for (const [env, rows] of Object.entries(secretsByEnv)) {
       const e = toEntries(rows);
       if (Object.keys(e).length > 0 && want(env)) {
-        jobs.push({ label: env, run: () => upsertAppEnvSecrets(project, name, env, e) });
+        jobs.push({
+          label: env,
+          run: () => upsertAppEnvSecrets(project, name, env, e),
+        });
       }
     }
     const results = await Promise.allSettled(jobs.map((j) => j.run()));
@@ -590,6 +700,7 @@ function ConfigureStep({
   // already set; clears it only when staying on the page.
   async function runSecretFlush(name: string, only?: Set<string>) {
     const failed = await flushSecrets(name, only);
+    if(!await secretDraft.flush(project,name))failed.push("service secrets");
     if (failed.length > 0) {
       setFailedScopes(failed);
       setSecretWarning(
@@ -619,7 +730,7 @@ function ConfigureStep({
       setError("A deployment environment is required to save service values.");
       return;
     }
-    if (Object.values(targetSel).some(names => !names.length)) {
+    if (plan.invalid) {
       setError("Select at least one cluster or choose Environment default.");
       return;
     }
@@ -628,9 +739,7 @@ function ConfigureStep({
       setError("Add at least one service.");
       return;
     }
-    if (
-      components.some((c) => Object.values(c.envValuesError).some(Boolean))
-    ) {
+    if (components.some((c) => Object.values(c.envValuesError).some(Boolean))) {
       setError("Fix the service values YAML before creating the service.");
       return;
     }
@@ -642,7 +751,9 @@ function ConfigureStep({
         return;
       }
       if (!/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(nm)) {
-        setError(`Service "${nm}" name must be lowercase letters, numbers, and hyphens (2-63 chars).`);
+        setError(
+          `Service "${nm}" name must be lowercase letters, numbers, and hyphens (2-63 chars).`,
+        );
         return;
       }
       if (names.has(nm)) {
@@ -656,9 +767,16 @@ function ConfigureStep({
       }
     }
 
-    setSubmitting(true);
     setError(null);
-
+    if(secretDraft.items.some(item=>!names.has(item.service))){
+      setError("A service with pending secrets was renamed or removed. Discard those secrets or restore the name.");
+      return;
+    }
+    if (!plan.review) {
+      plan.show(true);
+      return;
+    }
+    setSubmitting(true);
     const secretRefList: SecretRefInput[] = [];
     for (const si of template?.secretInputs ?? []) {
       const ref = secretRefs[si.name]?.trim();
@@ -699,7 +817,9 @@ function ConfigureStep({
     // the same publish). Only include non-empty scopes so the payload stays lean.
     const globalVarsMap = toEntries(globalVars);
     const envConfig =
-      Object.keys(globalVarsMap).length > 0 ? { vars: globalVarsMap } : undefined;
+      Object.keys(globalVarsMap).length > 0
+        ? { vars: globalVarsMap }
+        : undefined;
     const envConfigByEnv: Record<string, { vars: Record<string, string> }> = {};
     for (const [env, rows] of Object.entries(varsByEnv)) {
       const vars = toEntries(rows);
@@ -707,13 +827,15 @@ function ConfigureStep({
     }
 
     try {
-      const targetClusters = buildTargetClusters(orgEnvs, targetSel);
       await createApp(project, {
         name: appName,
         serviceApplications: true,
-        displayName: catalog.mode === "native"
-          ? catalog.projects.find(p => p.sourceProject === project && !p.sourceApp)?.displayName
-          : undefined,
+        displayName:
+          catalog.mode === "native"
+            ? catalog.projects.find(
+                (p) => p.sourceProject === project && !p.sourceApp,
+              )?.displayName
+            : undefined,
         template: templateName,
         components: componentsPayload,
         values: {},
@@ -726,8 +848,7 @@ function ConfigureStep({
         envConfig,
         envConfigByEnv:
           Object.keys(envConfigByEnv).length > 0 ? envConfigByEnv : undefined,
-        targetClusters:
-          Object.keys(targetClusters).length > 0 ? targetClusters : undefined,
+        ...plan.patch,
         // Per-env component values for the base deploy env (the only env a new app
         // deploys to). Other envs are set later via each component's card.
         envComponentValues: (() => {
@@ -738,12 +859,16 @@ function ConfigureStep({
         })(),
         // Component variables authored in the wizard land in the base env too.
         envComponentEnvVars: (() => {
-          const v = baseEnv ? draftsToEnvComponentEnvVars(components, [baseEnv]) : {};
+          const v = baseEnv
+            ? draftsToEnvComponentEnvVars(components, [baseEnv])
+            : {};
           return Object.keys(v).length > 0 ? v : undefined;
         })(),
       });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach the server.");
+      setError(
+        err instanceof ApiError ? err.message : "Could not reach the server.",
+      );
       setSubmitting(false);
       return;
     }
@@ -760,566 +885,458 @@ function ConfigureStep({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-8">
-      {/* Template badge — the base template, or "Blank service" when starting empty. */}
-      <div className="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
-        <div className="flex-1">
-          <p className="text-xs font-medium uppercase tracking-wider text-gray-400">
-            {template ? "Base template" : "Blank service"}
+    <form
+      onSubmit={handleSubmit}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Enter" &&
+          event.target instanceof HTMLInputElement &&
+          event.target.type !== "submit"
+        )
+          event.preventDefault();
+      }}
+      className="space-y-8"
+    >
+      <div className="sw-grid">
+        <aside className="space-y-3 lg:col-start-2 lg:row-start-1">
+          <Plan
+            title={template?.title}
+            version={template?.version}
+            draft={components[0]}
+            targets={plan.resolved}
+            base={baseEnv}
+            project={project}
+          />
+          <p className="text-sm text-slate-600">
+            {isDirect
+              ? "Direct delivery uses each environment’s own values."
+              : "Choose higher environment targets in service settings or during promotion."}
           </p>
-          <p className="text-sm font-semibold text-gray-900">
-            {template ? (
-              <>
-                {template.title}{" "}
-                {template.source?.externalRepo && (
-                  <span className="font-normal text-gray-400">
-                    ({template.source.externalRepo}){" "}
-                  </span>
-                )}
-                <span className="font-normal text-gray-400">
-                  v{template.version}
-                </span>
-              </>
-            ) : (
-              <span className="font-normal text-gray-500">
-                Choose a template for each service below.
-              </span>
-            )}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-md px-3 py-1.5 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
-        >
-          {template ? "Change" : "Pick a template"}
-        </button>
-      </div>
-
-      {/* Deployment targets — per-env cluster selection */}
-      <DeploymentTargets
-        envs={orgEnvs}
-        direct={isDirect}
-        value={targetSel}
-        onChange={(env, names) =>
-          setTargetSel(prev => {
-            const next = {...prev};
-            if (names) next[env] = names;
-            else delete next[env];
-            return next;
-          })
-        }
-      />
-
-      <FormSection title="Services">
-        {baseEnv ? <ComposeComponents
-          service
-          templates={templates}
-          components={components}
-          onChange={setComponents}
-          configVars={configVars}
-          environments={[baseEnv]}
-        /> : <p>{loadingEnvs ? "Loading deployment environments…" : "No deployment environment available. Check organization settings and reload."}</p>}
-      </FormSection>
-
-      {/* Namespace settings */}
-      <FormSection title="Namespace">
-        <p className="mb-3 text-xs text-gray-400">
-          Control where this project's workloads are deployed. Leave blank to inherit
-          org/project defaults.
-        </p>
-        <div className="space-y-3">
-          {/* Scope toggle */}
-          <div className="flex gap-3">
-            {(["app", "project"] as const).map((scope) => (
-              <label
-                key={scope}
-                className={`flex flex-1 cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm transition-colors ${
-                  namespaceScope === scope
-                    ? "border-indigo-200 bg-indigo-50"
-                    : "border-gray-200 hover:bg-gray-50"
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="ns-scope"
-                  value={scope}
-                  checked={namespaceScope === scope}
-                  onChange={() => {
-                    setNamespaceScope(scope);
-                    setNamespacePattern("");
-                  }}
-                  className="mt-0.5"
-                />
-                <div>
-                  <span className="font-medium text-gray-900">
-                    {scope === "app" ? "Dedicated namespace" : "Project namespace"}
-                  </span>
-                  <p className="text-xs text-gray-400">
-                    {scope === "app"
-                      ? "Each project and environment gets its own isolated namespace (default)"
-                      : "Use the shared namespace for this project"}
-                  </p>
-                </div>
-              </label>
-            ))}
-          </div>
-
-          {/* Pattern override — only when scope=app */}
-          {namespaceScope === "app" && (
+        </aside>
+        <div className="sw-editor space-y-5 lg:col-start-1 lg:row-start-1">
+          <Steps step={plan.review ? 2 : 1} />
+          {plan.review && (
+            <ServiceReview
+              drafts={components}
+              base={baseEnv}
+              projectVars={[
+                ...Object.keys(toEntries(globalVars)),
+                ...Object.keys(toEntries(varsByEnv[baseEnv] ?? [])),
+              ]}
+            />
+          )}
+          {(plan.review || secretDraft.items.some(item=>!components.some(c=>c.name.trim()===item.service)))&&secretDraft.summary&&<p className="break-all text-sm">Service secrets · {secretDraft.summary} {!createdName&&<button type="button" className="text-blue-700" onClick={secretDraft.clear}>Discard secrets</button>}</p>}
+          {plan.review && plan.panel}
+          <div hidden={plan.review && !createdName} className="space-y-6">
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Namespace pattern{" "}
-                <span className="font-normal text-gray-400">
-                  (optional — overrides org/project default)
-                </span>
-              </label>
-              <input
-                type="text"
-                className="w-full max-w-2xl rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                placeholder="e.g. {project}-{app}-{env}  or  {project}-{app}"
-                value={namespacePattern}
-                onChange={(e) => setNamespacePattern(e.target.value)}
-              />
-              <p className="mt-1 text-xs text-gray-400">
-                Tokens: <code className="font-mono">{"{org}"}</code>,{" "}
-                <code className="font-mono">{"{project}"}</code>,{" "}
-                <code className="font-mono">{"{app}"}</code>,{" "}
-                <code className="font-mono">{"{env}"}</code>
-              </p>
-              {namespacePattern.trim() && (
-                <p className="mt-1 text-xs text-gray-400">
-                  Preview:{" "}
-                  <code className="font-mono text-gray-700">
-                    {namespacePattern
-                      .replace("{org}", "myorg")
-                      .replace("{project}", project)
-                      .replace("{app}", appName || "myapp")
-                      .replace("{env}", "staging")}
-                  </code>
+              {template && (
+                <div className="sw-banner">
+                  <WorkloadIcon type={template.category} />
+                  <b className="flex-1">
+                    {template.title} · v{template.version}
+                  </b>
+                  <button
+                    type="button"
+                    onClick={() => onBack(components[0]?.name ?? "")}
+                  >
+                    Change template
+                  </button>
+                </div>
+              )}
+              <h2>Configure service</h2>
+              {baseEnv ? (
+                <ComposeComponents
+                  secretDraft={secretDraft}
+                  projectName={project}
+                  service
+                  wizard={!!template}
+                  startWithValues={!!template}
+                  focusedIndex={template ? 0 : null}
+                  templates={templates}
+                  components={components}
+                  onChange={setComponents}
+                  configVars={configVars}
+                  environments={[baseEnv]}
+                />
+              ) : (
+                <p>
+                  {loadingEnvs
+                    ? "Loading deployment environments…"
+                    : "No deployment environment available. Check organization settings and reload."}
                 </p>
               )}
             </div>
-          )}
-        </div>
-      </FormSection>
 
-      {/* Delivery */}
-      <FormSection title="Delivery">
-        <div className="space-y-2">
-          <label className="flex items-start gap-2 text-sm text-gray-700">
-            <input
-              type="radio"
-              name="deliveryMode"
-              checked={!isDirect}
-              onChange={() => setDeliveryMode("pipeline")}
-              className="mt-1 h-4 w-4 border-gray-300"
-            />
-            <span>
-              <span className="font-medium">Pipeline</span>
-              <span className="block text-xs text-gray-400">
-                CI builds the image; Kargo watches it and you promote
-                staging→prod. For your own services.
-              </span>
-            </span>
-          </label>
-          <label className="flex items-start gap-2 text-sm text-gray-700">
-            <input
-              type="radio"
-              name="deliveryMode"
-              checked={isDirect}
-              onChange={() => setDeliveryMode("direct")}
-              className="mt-1 h-4 w-4 border-gray-300"
-            />
-            <span>
-              <span className="font-medium">Direct (from values)</span>
-              <span className="block text-xs text-gray-400">
-                Deploy each environment straight from its values — no Kargo, no
-                promotion. For off-the-shelf software (valkey, redis, postgres)
-                with a pinned image tag.
-              </span>
-            </span>
-          </label>
-        </div>
+            {!plan.review && plan.panel}
+            <details className="space-y-5 rounded-xl border border-slate-200 bg-white p-4">
+              <summary className="cursor-pointer font-medium text-slate-800">
+                Advanced · Namespace and delivery
+              </summary>
+              {/* Namespace settings */}
+              <FormSection title="Namespace">
+                <p className="mb-3 text-xs text-gray-400">
+                  Control where this project's workloads are deployed. Leave
+                  blank to inherit org/project defaults.
+                </p>
+                <div className="space-y-3">
+                  {/* Scope toggle */}
+                  <div className="flex gap-3">
+                    {(["app", "project"] as const).map((scope) => (
+                      <label
+                        key={scope}
+                        className={`flex flex-1 cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm transition-colors ${
+                          namespaceScope === scope
+                            ? "border-indigo-200 bg-indigo-50"
+                            : "border-gray-200 hover:bg-gray-50"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="ns-scope"
+                          value={scope}
+                          checked={namespaceScope === scope}
+                          onChange={() => {
+                            setNamespaceScope(scope);
+                            setNamespacePattern("");
+                          }}
+                          className="mt-0.5"
+                        />
+                        <div>
+                          <span className="font-medium text-gray-900">
+                            {scope === "app"
+                              ? "Dedicated namespace"
+                              : "Project namespace"}
+                          </span>
+                          <p className="text-xs text-gray-400">
+                            {scope === "app"
+                              ? "Each project and environment gets its own isolated namespace (default)"
+                              : "Use the shared namespace for this project"}
+                          </p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
 
-        {!isDirect && (
-          <div className="mt-4 border-t border-gray-100 pt-4">
-            <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
-              <input
-                type="checkbox"
-                checked={cdManaged}
-                onChange={(e) => setCdManaged(e.target.checked)}
-                className="h-4 w-4 rounded border-gray-300"
-              />
-              Image tag managed by Kargo
-            </label>
-            <p className="mt-1 text-xs text-gray-400">
-              When enabled, Kargo owns the image tag: it commits the
-              discovered/promoted tag and re-publishing preserves it instead of
-              resetting to your overrides. The tag you set in values acts only as
-              the initial seed.
-            </p>
+                  {/* Pattern override — only when scope=app */}
+                  {namespaceScope === "app" && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-gray-700">
+                        Namespace pattern{" "}
+                        <span className="font-normal text-gray-400">
+                          (optional — overrides org/project default)
+                        </span>
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full max-w-2xl rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        placeholder="e.g. {project}-{app}-{env}  or  {project}-{app}"
+                        value={namespacePattern}
+                        onChange={(e) => setNamespacePattern(e.target.value)}
+                      />
+                      <p className="mt-1 text-xs text-gray-400">
+                        Tokens: <code className="font-mono">{"{org}"}</code>,{" "}
+                        <code className="font-mono">{"{project}"}</code>,{" "}
+                        <code className="font-mono">{"{app}"}</code>,{" "}
+                        <code className="font-mono">{"{env}"}</code>
+                      </p>
+                      {namespacePattern.trim() && (
+                        <p className="mt-1 text-xs text-gray-400">
+                          Preview:{" "}
+                          <code className="font-mono text-gray-700">
+                            {namespacePattern
+                              .replace("{org}", "myorg")
+                              .replace("{project}", project)
+                              .replace("{app}", appName || "myapp")
+                              .replace("{env}", "staging")}
+                          </code>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </FormSection>
 
-            {/* Per-unique-image CD pull rules for the base deploy env, so Kargo is
+              {/* Delivery */}
+              <FormSection title="Delivery">
+                <div className="space-y-2">
+                  <label className="flex items-start gap-2 text-sm text-gray-700">
+                    <input
+                      type="radio"
+                      name="deliveryMode"
+                      checked={!isDirect}
+                      onChange={() => setDeliveryMode("pipeline")}
+                      className="mt-1 h-4 w-4 border-gray-300"
+                    />
+                    <span>
+                      <span className="font-medium">Pipeline</span>
+                      <span className="block text-xs text-gray-400">
+                        CI builds the image; Kargo watches it and you promote
+                        staging→prod. For your own services.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm text-gray-700">
+                    <input
+                      type="radio"
+                      name="deliveryMode"
+                      checked={isDirect}
+                      onChange={() => setDeliveryMode("direct")}
+                      className="mt-1 h-4 w-4 border-gray-300"
+                    />
+                    <span>
+                      <span className="font-medium">Direct (from values)</span>
+                      <span className="block text-xs text-gray-400">
+                        Deploy each environment straight from its values — no
+                        Kargo, no promotion. For off-the-shelf software (valkey,
+                        redis, postgres) with a pinned image tag.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                {!isDirect && (
+                  <div className="mt-4 border-t border-gray-100 pt-4">
+                    <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={cdManaged}
+                        onChange={(e) => setCdManaged(e.target.checked)}
+                        className="h-4 w-4 rounded border-gray-300"
+                      />
+                      Image tag managed by Kargo
+                    </label>
+                    <p className="mt-1 text-xs text-gray-400">
+                      When enabled, Kargo owns the image tag: it commits the
+                      discovered/promoted tag and re-publishing preserves it
+                      instead of resetting to your overrides. The tag you set in
+                      values acts only as the initial seed.
+                    </p>
+
+                    {/* Per-unique-image CD pull rules for the base deploy env, so Kargo is
                 configured (and healthy) from create — no post-create step. */}
-            <div className="mt-4">
-              <p className="text-sm font-medium text-gray-700">Images (CD pull)</p>
-              <p className="mb-3 mt-1 text-xs text-gray-400">
-                Auto-detected from service templates and values
-                {baseEnv ? ` for ${baseEnv}` : ""}. One rule per unique image —
-                declared images are watched by default; refine below.
-              </p>
-              <ImagePullRules
-                discovered={discoveredImages}
-                rules={imageRules}
-                onChange={setImageRules}
-                loading={imagesLoading}
-              />
-            </div>
-          </div>
-        )}
-      </FormSection>
+                    <div className="mt-4">
+                      <p className="text-sm font-medium text-gray-700">
+                        Images (CD pull)
+                      </p>
+                      <p className="mb-3 mt-1 text-xs text-gray-400">
+                        Auto-detected from service templates and values
+                        {baseEnv ? ` for ${baseEnv}` : ""}. One rule per unique
+                        image — declared images are watched by default; refine
+                        below.
+                      </p>
+                      <ImagePullRules
+                        discovered={discoveredImages}
+                        rules={imageRules}
+                        onChange={setImageRules}
+                        loading={imagesLoading}
+                      />
+                    </div>
+                  </div>
+                )}
+              </FormSection>
+            </details>
+            {/* Secret inputs (from the base template, if any) */}
+            {(template?.secretInputs.length ?? 0) > 0 && (
+              <FormSection title="Secrets">
+                <p className="mb-4 text-xs text-gray-400">
+                  Reference existing Kubernetes Secrets. Values are never stored
+                  in Git.
+                </p>
+                <div className="space-y-5">
+                  {template?.secretInputs.map((si) => (
+                    <SecretField
+                      key={si.name}
+                      input={si}
+                      value={secretRefs[si.name] ?? ""}
+                      onChange={(val) => updateSecretRef(si.name, val)}
+                    />
+                  ))}
+                </div>
+              </FormSection>
+            )}
 
-      {/* Secret inputs (from the base template, if any) */}
-      {(template?.secretInputs.length ?? 0) > 0 && (
-        <FormSection title="Secrets">
-          <p className="mb-4 text-xs text-gray-400">
-            Reference existing Kubernetes Secrets. Values are never stored in Git.
-          </p>
-          <div className="space-y-5">
-            {template?.secretInputs.map((si) => (
-              <SecretField
-                key={si.name}
-                input={si}
-                value={secretRefs[si.name] ?? ""}
-                onChange={(val) => updateSecretRef(si.name, val)}
-              />
-            ))}
-          </div>
-        </FormSection>
-      )}
-
-      {/* Environment variables (optional) — non-secret config vars. Committed to
+            {/* Environment variables (optional) — non-secret config vars. Committed to
           Git with the app (one atomic publish), so they go in the create request.
           Always available; no secret backend needed. */}
-      <FormSection title="Environment variables (optional)">
-        {!varsExpanded ? (
-          <button
-            type="button"
-            onClick={() => setVarsExpanded(true)}
-            className="rounded-md border border-dashed border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-gray-400 hover:text-gray-900"
-          >
-            + Add environment variables
-          </button>
-        ) : (
-          <div className="space-y-6">
-            <p className="text-xs text-gray-400">
-              Non-secret config values (the project's ConfigMap), committed to Git
-              with the service. You can change them later in the project's
-              Variables tab. For secrets, use the section below.
-            </p>
-            <div>
-              <p className="mb-2 text-sm font-medium text-gray-700">
-                All environments
-              </p>
-              <KeyValueRows
-                rows={globalVars}
-                onChange={setGlobalVars}
-                addLabel="Add variable"
-                keyPlaceholder="VAR_NAME"
-              />
-            </div>
-            {[...orgEnvs]
-              .sort((a, b) => a.order - b.order)
-              .map((env) => (
-                <div key={env.name}>
-                  <p className="mb-2 text-sm font-medium text-gray-700">
-                    {env.displayName || env.name}{" "}
-                    <span className="text-xs font-normal text-gray-400">
-                      · overrides this env only
-                    </span>
+            <FormSection title="Environment variables (optional)">
+              {!varsExpanded ? (
+                <button
+                  type="button"
+                  onClick={() => setVarsExpanded(true)}
+                  className="rounded-md border border-dashed border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-gray-400 hover:text-gray-900"
+                >
+                  + Add environment variables
+                </button>
+              ) : (
+                <div className="space-y-6">
+                  <p className="text-xs text-gray-400">
+                    Non-secret config values (the project's ConfigMap),
+                    committed to Git with the service. You can change them later
+                    in the project's Variables tab. For secrets, use the section
+                    below.
                   </p>
-                  <KeyValueRows
-                    rows={varsByEnv[env.name] ?? []}
-                    onChange={(rows) =>
-                      setVarsByEnv((prev) => ({ ...prev, [env.name]: rows }))
-                    }
-                    addLabel="Add variable"
-                    keyPlaceholder="VAR_NAME"
-                  />
-                </div>
-              ))}
-          </div>
-        )}
-      </FormSection>
-
-      {/* Secret values (optional) — written straight to the vault after create,
-          never to the create request or Git. Shown only with a backend. */}
-      {secretBackendOn && (
-        <FormSection title="Secret values (optional)">
-          {!secretsExpanded ? (
-            <button
-              type="button"
-              onClick={() => setSecretsExpanded(true)}
-              className="rounded-md border border-dashed border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-gray-400 hover:text-gray-900"
-            >
-              + Add secret values now
-            </button>
-          ) : (
-            <div className="space-y-6">
-              <p className="text-xs text-gray-400">
-                Values go straight to the secret vault after the service is created —
-                never into the create request or Git. You can also add or change
-                them later in Variables & secrets.
-              </p>
-              <div>
-                <p className="mb-2 text-sm font-medium text-gray-700">
-                  All environments
-                </p>
-                <KeyValueRows
-                  rows={globalSecrets}
-                  onChange={setGlobalSecrets}
-                  addLabel="Add secret"
-                  keyPlaceholder="SECRET_KEY"
-                  masked
-                />
-              </div>
-              {[...orgEnvs]
-                .sort((a, b) => a.order - b.order)
-                .map((env) => (
-                  <div key={env.name}>
+                  <div>
                     <p className="mb-2 text-sm font-medium text-gray-700">
-                      {env.displayName || env.name}{" "}
-                      <span className="text-xs font-normal text-gray-400">
-                        · overrides this env only
-                      </span>
+                      All environments
                     </p>
                     <KeyValueRows
-                      rows={secretsByEnv[env.name] ?? []}
-                      onChange={(rows) =>
-                        setSecretsByEnv((prev) => ({ ...prev, [env.name]: rows }))
-                      }
-                      addLabel="Add secret"
-                      keyPlaceholder="SECRET_KEY"
-                      masked
+                      rows={globalVars}
+                      onChange={setGlobalVars}
+                      addLabel="Add variable"
+                      keyPlaceholder="VAR_NAME"
                     />
                   </div>
-                ))}
+                  {[...orgEnvs]
+                    .sort((a, b) => a.order - b.order)
+                    .map((env) => (
+                      <div key={env.name}>
+                        <p className="mb-2 text-sm font-medium text-gray-700">
+                          {env.displayName || env.name}{" "}
+                          <span className="text-xs font-normal text-gray-400">
+                            · overrides this env only
+                          </span>
+                        </p>
+                        <KeyValueRows
+                          rows={varsByEnv[env.name] ?? []}
+                          onChange={(rows) =>
+                            setVarsByEnv((prev) => ({
+                              ...prev,
+                              [env.name]: rows,
+                            }))
+                          }
+                          addLabel="Add variable"
+                          keyPlaceholder="VAR_NAME"
+                        />
+                      </div>
+                    ))}
+                </div>
+              )}
+            </FormSection>
+
+            {/* Secret values (optional) — written straight to the vault after create,
+          never to the create request or Git. Shown only with a backend. */}
+            {secretBackendOn && (
+              <FormSection title="Secret values (optional)">
+                {!secretsExpanded ? (
+                  <button
+                    type="button"
+                    onClick={() => setSecretsExpanded(true)}
+                    className="rounded-md border border-dashed border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-gray-400 hover:text-gray-900"
+                  >
+                    + Add secret values now
+                  </button>
+                ) : (
+                  <div className="space-y-6">
+                    <p className="text-xs text-gray-400">
+                      Values go straight to the secret vault after the service
+                      is created — never into the create request or Git. You can
+                      also add or change them later in Variables & secrets.
+                    </p>
+                    <div>
+                      <p className="mb-2 text-sm font-medium text-gray-700">
+                        All environments
+                      </p>
+                      <KeyValueRows
+                        rows={globalSecrets}
+                        onChange={setGlobalSecrets}
+                        addLabel="Add secret"
+                        keyPlaceholder="SECRET_KEY"
+                        masked
+                      />
+                    </div>
+                    {[...orgEnvs]
+                      .sort((a, b) => a.order - b.order)
+                      .map((env) => (
+                        <div key={env.name}>
+                          <p className="mb-2 text-sm font-medium text-gray-700">
+                            {env.displayName || env.name}{" "}
+                            <span className="text-xs font-normal text-gray-400">
+                              · overrides this env only
+                            </span>
+                          </p>
+                          <KeyValueRows
+                            rows={secretsByEnv[env.name] ?? []}
+                            onChange={(rows) =>
+                              setSecretsByEnv((prev) => ({
+                                ...prev,
+                                [env.name]: rows,
+                              }))
+                            }
+                            addLabel="Add secret"
+                            keyPlaceholder="SECRET_KEY"
+                            masked
+                          />
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </FormSection>
+            )}
+          </div>
+          {/* Non-fatal: app was created but some secret writes failed. */}
+          {secretWarning && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+              <p className="text-sm text-amber-800">{secretWarning}</p>
             </div>
           )}
-        </FormSection>
-      )}
 
-      {/* Non-fatal: app was created but some secret writes failed. */}
-      {secretWarning && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
-          <p className="text-sm text-amber-800">{secretWarning}</p>
-        </div>
-      )}
+          {/* Error */}
+          {error && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+              <p className="text-sm text-red-700">{error}</p>
+            </div>
+          )}
 
-      {/* Error */}
-      {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3">
-          <p className="text-sm text-red-700">{error}</p>
-        </div>
-      )}
-
-      {/* Actions */}
-      <div className="flex items-center justify-between border-t border-gray-200 pt-6">
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
-        >
-          Back
-        </button>
-        <div className="flex items-center gap-3">
-          {/* Escape hatch once the app exists: skip the failing secrets and go
-              finish them in the app's Secrets tab. */}
-          {createdName && (
+          {/* Actions */}
+          <div className="sw-actions">
             <button
               type="button"
               disabled={submitting}
-              onClick={() => finishAndGo(createdName)}
-              className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
+              onClick={
+                plan.review && !createdName
+                  ? () => plan.show(false)
+                  : () => onBack(components[0]?.name ?? "")
+              }
+              className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
             >
-              Go to project
+              Back
             </button>
-          )}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="rounded-md bg-gray-900 px-6 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {createdName
-              ? submitting
-                ? "Retrying…"
-                : "Retry secrets"
-              : submitting
-                ? "Creating…"
-                : "Create Service"}
-          </button>
+            <div className="flex items-center gap-3">
+              {/* Escape hatch once the app exists: skip the failing secrets and go
+              finish them in the app's Secrets tab. */}
+              {createdName && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => finishAndGo(createdName)}
+                  className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Go to project
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={
+                  submitting ||
+                  (!createdName && (plan.invalid || imagesLoading))
+                }
+                className="rounded-lg bg-blue-700 px-6 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {createdName
+                  ? submitting
+                    ? "Retrying…"
+                    : "Retry secrets"
+                  : submitting
+                    ? "Creating…"
+                    : plan.review
+                      ? "Create Service"
+                      : "Review service"}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </form>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Deployment targets (read-only)
-// ---------------------------------------------------------------------------
-
-// effectiveClusters resolves which cluster(s) an environment deploys to: every
-// clusterRef in "all" (fan-out) mode, else the active one (falling back to the
-// first). Mirrors the server's EffectiveClusterRef resolution.
-function effectiveClusters(env: OrgEnvironment): string[] {
-  if ((env.deployMode ?? "active") === "all") {
-    return env.clusterRefs ?? [];
-  }
-  const active = env.activeClusterRef || env.clusterRefs?.[0] || "";
-  return active ? [active] : [];
-}
-
-// Only untouched environments inherit. Never widen explicit selections to
-// the active cluster or to future clusters added to the environment.
-function buildTargetClusters(envs: OrgEnvironment[], sel: Record<string, string[]>) {
-  const out: Record<string, string[]> = {};
-  for (const env of envs) {
-    const chosen = sel[env.name];
-    if (chosen) out[env.name] = [...chosen].sort();
-  }
-  return out;
-}
-
-// DeploymentTargets shows where the app will land — every org environment (the
-// app is created across all of them), which env gets the first deploy, and the
-// cluster(s) each env maps to. For an env with more than one bound cluster the
-// operator can pick one, several, or all; single-cluster envs are read-only.
-// No selection inherits the env's DeployMode default (the active cluster).
-function DeploymentTargets({
-  envs,
-  direct,
-  value,
-  onChange,
-}: {
-  envs: OrgEnvironment[];
-  direct?: boolean;
-  value: Record<string, string[]>;
-  onChange: (env: string, names?: string[]) => void;
-}) {
-  if (envs.length === 0) return null;
-  const sorted = [...envs].sort((a, b) => a.order - b.order);
-
-  return (
-    <div className="rounded-lg border border-gray-200 bg-white">
-      <div className="border-b border-gray-100 px-4 py-2.5">
-        <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">
-          Deployment targets
-        </h2>
-      </div>
-      <ul className="divide-y divide-gray-50">
-        {sorted.map((env, i) => {
-          const refs = env.clusterRefs ?? [];
-          const multi = refs.length > 1;
-          const current = value[env.name] ?? [];
-          const badge = (
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                direct || i === 0
-                  ? "bg-indigo-50 text-indigo-600"
-                  : "bg-gray-100 text-gray-500"
-              }`}
-            >
-              {direct ? "from values" : i === 0 ? "first deploy" : "via promotion"}
-            </span>
-          );
-
-          function toggle(cluster: string) {
-            const next = current.includes(cluster)
-              ? current.filter((c) => c !== cluster)
-              : [...current, cluster];
-            onChange(env.name, next);
-          }
-          const allSelected = current.length === refs.length;
-
-          return (
-            <li key={env.name} className="px-4 py-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-gray-800">
-                    {env.displayName || env.name}
-                  </span>
-                  {badge}
-                </div>
-                {!multi && (
-                  <span className="font-mono text-xs text-gray-500">
-                    {refs[0] || env.activeClusterRef ? (
-                      refs[0] || env.activeClusterRef
-                    ) : (
-                      <span className="text-amber-600">no cluster bound</span>
-                    )}
-                  </span>
-                )}
-              </div>
-              {multi && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <button type="button" aria-pressed={!value[env.name]}
-                    className="rounded border px-2 py-0.5 text-xs aria-pressed:bg-indigo-100"
-                    onClick={() => onChange(env.name)}>
-                    Environment default ({effectiveClusters(env).join(", ")})
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={allSelected}
-                    onClick={() => onChange(env.name, refs)}
-                    className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      allSelected
-                        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                        : "border-gray-200 text-gray-500 hover:bg-gray-50"
-                    }`}
-                  >
-                    All clusters
-                  </button>
-                  {refs.map((c) => {
-                    const on = current.includes(c);
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => toggle(c)}
-                        className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                          on
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                            : "border-gray-200 text-gray-500 hover:bg-gray-50"
-                        }`}
-                      >
-                        {c}
-                        {c === env.activeClusterRef && (
-                          <span className="ml-1 text-[9px] uppercase text-gray-400">
-                            active
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                  {value[env.name] && current.length === 0 && (
-                    <span className="text-[11px] text-amber-600">
-                      pick at least one cluster
-                    </span>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      <p className="border-t border-gray-100 px-4 py-2 text-xs text-gray-400">
-        {direct
-          ? "Each environment deploys directly from its own values. The active cluster is selected by default."
-          : "Deploy to the first environment, then promote to the next. Each environment uses its active cluster by default."}
-      </p>
-    </div>
   );
 }
 
@@ -1346,8 +1363,18 @@ function SecretField({
   return (
     <div>
       <div className="flex items-center gap-2">
-        <svg className="h-4 w-4 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+        <svg
+          className="h-4 w-4 text-amber-500"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"
+          />
         </svg>
         <label htmlFor={id} className="block text-sm font-medium text-gray-700">
           {input.title}
@@ -1365,7 +1392,8 @@ function SecretField({
         className={`mt-1.5 block w-full max-w-2xl rounded-md border px-3 py-2 font-mono text-sm shadow-sm transition-colors focus:outline-none focus:ring-1 ${borderCls}`}
       />
       <p className="mt-1 text-xs text-gray-400">
-        Format: <code className="rounded bg-gray-100 px-1 py-0.5">secret-name.key</code>
+        Format:{" "}
+        <code className="rounded bg-gray-100 px-1 py-0.5">secret-name.key</code>
       </p>
       {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>
@@ -1404,4 +1432,3 @@ function buildDefaultSecretRefs(
   }
   return refs;
 }
-

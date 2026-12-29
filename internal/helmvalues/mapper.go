@@ -60,9 +60,13 @@ func MapPlatformValuesForEnv(
 		routingHost = domain.ValidationIdentity(app.ProjectName, app.Name) + "." + effectiveBase
 	}
 
+	projectName := app.TargetProject
+	if projectName == "" {
+		projectName = app.ProjectName
+	}
 	platform := PlatformValues{
 		Org:        orgName,
-		Project:    app.ProjectName,
+		Project:    projectName,
 		App:        app.Name,
 		Env:        envName,
 		EnvType:    string(envType),
@@ -82,6 +86,9 @@ func MapPlatformValuesForEnv(
 	// that component's name — in its values AND its env vars (this app-level map backs
 	// platformVarsContext). A multi-component app-level map has no single component,
 	// so Component stays empty (the composed path sets it per component instead).
+	if len(app.Spec.Components) == 0 {
+		platform.Service = app.Name
+	}
 	if len(app.Spec.Components) == 1 {
 		platform.Component = app.Spec.Components[0].Name
 	}

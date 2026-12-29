@@ -209,6 +209,21 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   assert.equal(configWrites[0].secretRefs[0].envKey,"TOKEN");
   await page.getByRole("button", {name:"+ Add variables or secrets",exact:true}).click();
   const bulk = page.getByRole("dialog", {name:"Add variables or secrets",exact:true});
+  const expand=bulk.getByRole("button",{name:"Expand",exact:true});
+  const close=bulk.getByRole("button",{name:"Close component drawer"});
+  for (const control of [expand,close]){
+    await expect(control).toHaveCSS("white-space","nowrap");
+    await expect(control).toBeInViewport();
+  }
+  await expand.click();
+  await bulk.getByRole("button",{name:"Restore"}).click();
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({width:390,height:844});
+  await expect(close).toBeInViewport({ratio:1});
+  await expect(expand).toBeInViewport({ratio:1});
+  if(process.env.BULK_SHOTS)await bulk.screenshot({path:process.env.BULK_SHOTS+"/mobile.png"});
+  await page.setViewportSize(originalViewport);
+  if(process.env.BULK_SHOTS)await bulk.screenshot({path:process.env.BULK_SHOTS+"/project.png"});
   await bulk.getByLabel("Key 1",{exact:true}).fill("NEW_KEY");
   await bulk.getByLabel("Value 1",{exact:true}).fill("new-value");
   await bulk.getByRole("button",{name:"+ Add",exact:true}).click();

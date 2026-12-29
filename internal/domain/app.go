@@ -531,6 +531,9 @@ type EnvironmentOverride struct {
 	// Otherwise an explicit subset of the env's ClusterRefs (one or many).
 	// Resolved via ResolveAppClusterTargets.
 	TargetClusters []string `json:"targetClusters,omitempty" yaml:"targetClusters,omitempty"`
+	// After a one-off rollout, restore the saved selection at the next promotion.
+	// A non-nil empty slice means inherit the environment default.
+	NextTargets *[]string `json:"nextTargets,omitempty" yaml:"nextTargets,omitempty"`
 	// Deploy opts this environment in or out for the app. nil = default: for a
 	// direct app the base env (lowest Order) deploys and higher envs are opt-in;
 	// for a pipeline app every env is in the promotion chain.
@@ -947,7 +950,7 @@ type CDConfig struct {
 //
 // Runtime state for each environment is tracked separately in AppEnvironment.
 type App struct {
-	TargetProject string `json:"-" yaml:"-"` // Derived from migration metadata for display only.
+	TargetProject string `json:"-" yaml:"-"` // Public project identity from migration metadata. ProjectName remains the storage owner.
 	LegacyService bool   `json:"-" yaml:"-"`
 	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
 	StoreVersion   string            `json:"-" yaml:"-"`

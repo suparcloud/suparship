@@ -102,16 +102,7 @@ export function UseTemplate({
             <Link
               className="rounded-lg bg-gray-900 px-4 py-2 text-sm text-white"
               ref={configure}
-              to={nativeProjectPath(selected) + "?tab=add"}
-              state={{
-                serviceDraft: {
-                  project: selected.sourceProject,
-                  app: selected.sourceApp,
-                  component: name,
-                  template: template.name,
-                  version: template.version,
-                },
-              }}
+              to={nativeProjectPath(selected) + "/services/new?" + new URLSearchParams({template:template.name,version:template.version,name})}
             >
               Configure Service
             </Link>

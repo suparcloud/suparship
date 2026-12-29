@@ -91,3 +91,58 @@
     padding: 12px;
   }
 }
+
+.configuration-form .configuration-table input:not([type="checkbox"]) {
+  width: 100%;
+  min-width: 0;
+}
+.configuration-form .configuration-table td:nth-child(-n+2) {
+  width: 40%;
+  min-width: 128px;
+}
+.service-bulk .configuration-table :is(td, th) {
+  padding: 12px 10px;
+}
+.service-bulk .configuration-primary {
+  background: #2258df;
+  border-color: #2258df;
+}
+.service-bulk button.configuration-primary:hover {
+  background: #1949cb;
+}
+.configuration-form .configuration-table :is(th, button) {
+  white-space: nowrap;
+}
+.configuration-form .configuration-table td {
+  vertical-align: top;
+}
+.configuration-form .configuration-table td:has(input[type="checkbox"]) {
+  vertical-align: middle;
+}
+.configuration-form {
+  container-type: inline-size;
+}
+@container (max-width: 490px) {
+  .configuration-form .configuration-table :is(thead, tbody, table) {
+    display: block;
+  }
+  .configuration-form .configuration-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .configuration-form .configuration-table th:nth-child(n+3) {
+    display: none;
+  }
+  .configuration-form .configuration-table td:nth-child(n) {
+    min-width: 0;
+    width: auto;
+    padding: 8px;
+    align-content: center;
+  }
+  .configuration-form .configuration-table td:has(input[type="checkbox"])::after {
+    content: " Secret";
+  }
+  .configuration-form .configuration-table td:last-child {
+    text-align: right;
+  }
+}

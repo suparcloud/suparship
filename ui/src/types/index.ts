@@ -765,6 +765,7 @@ export interface AppDetail {
   // of that env's clusters (dynamic); explicit list = that subset; an omitted
   // env (or empty array) = inherit the env default (active cluster).
   targetClusters?: Record<string, string[]>;
+  nextTargets?: Record<string, string[]>;
   // App-level freeform Helm values overlay.
   rawValues?: Record<string, unknown>;
   // Per-environment freeform overlays keyed by env name.
@@ -871,6 +872,7 @@ export interface AppEnvironmentResponse {
 // --- Promotion types ---
 
 export interface PromoteRequest {
+  targets?: { clusters: string[]; previous: string[]; remember: boolean; confirmRemoval: boolean };
   freight?: string;
   targetEnvironment: string;
   /** Re-run the promotion of the release targetEnvironment already holds. */

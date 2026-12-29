@@ -374,6 +374,13 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/reveal", manageProject(sh.handleRevealSecret))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/cluster/{cluster}/reveal", manageProject(sh.handleRevealSecret))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/preview/reveal", manageProject(sh.handleRevealSecret))
+		serviceBase := "/api/v1/projects/{project}/apps/{app}/services/{service}/secrets/"
+		for _, path := range []string{serviceBase + "global", serviceBase + "env/{env}"} {
+			mux.HandleFunc("GET "+path, viewProject(sh.handleServiceSecrets))
+			mux.HandleFunc("POST "+path, devProject(sh.handleServiceSecrets))
+			mux.HandleFunc("DELETE "+path+"/{key}", devProject(sh.handleServiceSecrets))
+		}
+		mux.HandleFunc("POST "+serviceBase+"sync", devProject(sh.handleServiceSecrets))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/secrets/global", viewProject(sh.handleListSecrets))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/global", devProject(sh.handleUpsertSecrets))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/secrets/global/{key}", devProject(sh.handleDeleteSecret))

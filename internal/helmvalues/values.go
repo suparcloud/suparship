@@ -17,10 +17,12 @@ package helmvalues
 type PlatformValues struct {
 	// Org is the organization name.
 	Org string `json:"org" yaml:"org"`
-	// Project is the project the app belongs to.
+	// Project is the public project name, including any migration target.
 	Project string `json:"project" yaml:"project"`
 	// App is the app name.
 	App string `json:"app" yaml:"app"`
+	// Service is set for standalone charts without a component record.
+	Service string `json:"service,omitempty" yaml:"service,omitempty"`
 	// Component is the component's user-facing name (e.g. "express-caller") for a
 	// composed app's per-component values, or the sole component of a single-component
 	// app. Empty for app-level contexts (a multi-component app has no single

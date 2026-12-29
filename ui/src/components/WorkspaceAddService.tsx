@@ -1,3 +1,4 @@
+import type { Creation } from "./ServiceWizard";
 import { useSearchParams } from "react-router-dom";
 import type { AppDetail } from "../types";
 import { ComponentsTable } from "../pages/AppDetail";
@@ -5,10 +6,14 @@ import { ComponentDraftWorkspace } from "./ComponentDraftWorkspace";
 
 export function WorkspaceAddService({
   app,
+  projectName,
   environment,
   onSaved,
+  creation,
 }: {
   app: AppDetail;
+  projectName: string;
+  creation?: Creation;
   environment?: string;
   onSaved: () => Promise<void>;
 }) {
@@ -22,7 +27,9 @@ export function WorkspaceAddService({
   return (
     <ComponentDraftWorkspace data={app} onSaved={onSaved}>
       <ComponentsTable
+        projectName={projectName}
         manageServices
+        creation={creation}
         data={app}
         components={app.components ?? []}
         currentEnv={current}

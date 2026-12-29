@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/kube"
 )
 
 // Suparship owns downstream automatic promotion, including first-deployment
@@ -182,7 +183,7 @@ func (ah *appHandler) autoPromoteApp(ctx context.Context, app *domain.App) {
 		if _, ok := ah.kargoPromoter.(verifiedAutoPromoter); ok {
 			selection = []string{freight}
 		}
-		resp, err := ah.promoteAppEnv(ctx, app.ProjectName, app.Name, target.EnvName, selection...)
+		resp, err := ah.promoteAppEnv(kube.WorkspaceWrite(ctx), app.ProjectName, app.Name, target.EnvName, selection...)
 		switch {
 		case errors.Is(err, errPromoteTargetNotReady):
 			// Target provisioning is incomplete. Retry readiness without approving

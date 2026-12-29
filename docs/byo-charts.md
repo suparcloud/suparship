@@ -111,6 +111,8 @@ for the full catalog):
 | `((platform.routingHost))` | the resolved external host for this env, e.g. `myapp.staging.acme.com` |
 | `((platform.ingressClassName))` / `((platform.clusterIssuer))` | the routing profile's IngressClass / cert-manager issuer |
 | `((platform.externalGatewayName/Namespace/SectionName))` (+ `internal…`) | the Gateway API parentRef of the resolved routing profile |
+| `((platform.projectName))` / `((platform.project))` | current project slug, e.g. `telephony` after migration from `voiceai/telephony` |
+| `((platform.service))` | service name in each service’s values, e.g. `worker`. Standalone charts without a component use the app name. Shared multi-service settings have no single service. |
 | `((platform.env))` / `((platform.envType))` | environment name / classification (`staging`, `prod`, `preview`) |
 | `((platform.namespace))` / `((platform.cluster))` | target namespace / cluster |
 | `((platform.imageTag))` | the resolved image tag — the per-PR tag in previews, `""` in stable envs (where CD owns the tag) |

@@ -239,9 +239,11 @@ test("workspace promotion only submits verified freight and the target",async ({
   await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=deployments");
   const promote=page.getByRole("button",{name:"Promote to production",exact:true});
   await promote.first().click();
-  await expect(promote).toHaveCount(2);
-  await expect(promote.last()).toBeDisabled();
+  const review=page.getByRole("button",{name:"Review promotion"});
+  await expect(review).toBeDisabled();
   await page.getByRole("combobox",{name:/Verified release/}).selectOption("tested-build");
+  await review.click();
+  await expect(promote).toHaveCount(2);
   await promote.last().click();
   await expect.poll(()=>payloads).toEqual([{targetEnvironment:"production",freight:"tested-build"}]);
 });
@@ -260,6 +262,7 @@ test("project Add service opens a scoped creation page and an unpublished draft"
   await expect(main.getByRole("status")).toContainText("No matching templates");
   await search.fill("worker");
   await main.getByText("Queue worker",{exact:true}).first().click();
+  await main.getByRole("button",{name:"Configure service"}).click();
   await expect(main.getByLabel("Target project")).toHaveCount(0);
   const name = main.getByLabel("Service name");
   await name.fill("api");
@@ -268,11 +271,12 @@ test("project Add service opens a scoped creation page and an unpublished draft"
   await name.fill("queue");
   await main.getByRole("button",{name:"Change template"}).click();
   await main.getByText("Queue worker",{exact:true}).first().click();
+  await main.getByRole("button",{name:"Configure service"}).click();
   await expect(name).toHaveValue("queue");
-  await name.press("Enter");
+
   await expect(page.getByRole("dialog",{name:"Add service"})).toBeVisible();
   await expect(page.locator('input[value="queue"]').first()).toBeVisible();
-  expect(new URL(page.url()).pathname).toBe(path);
+  expect(new URL(page.url()).pathname).toBe(path+"/services/new");
   expect(writes).toEqual([]);
 });
 
@@ -607,6 +611,12 @@ test("first service uses its project as the backing app and its own service name
   await templateFixture(page, "native");
   await page.route("**/api/v1/org/environments", route => route.fulfill({json:{environments:[{name:"production",order:1}]}}));
   let created = false;
+  const vault=[];
+  await page.route("**/services/queue/secrets/env/production",route=>{
+    expect(created).toBe(true);
+    vault.push(route.request().postDataJSON());
+    return route.fulfill({json:{publishPending:false}});
+  });
   const fresh = {id:projectID,name:"demo",sourceProject:"demo",services:[]};
   await page.route("**/api/v2/projects",route=>route.fulfill({json:{projects:[created ?
     {...fresh,sourceApp:"demo",services:[{id:workerID,name:"queue",sourceComponent:"queue",kind:"worker"}]} : fresh]}}));
@@ -623,9 +633,24 @@ test("first service uses its project as the backing app and its own service name
   await expect(editor).toContainText("replicaCount");
   await editor.fill("replicaCount: 5");
   await expect(editor).toContainText("replicaCount: 5");
+  await page.getByRole("button",{name:/Variables & secrets/}).first().click();
+  await page.getByRole("button",{name:"+ Add variables or secrets",exact:true}).click();
+  await page.getByLabel("Key 1",{exact:true}).fill("SERVICE_TOKEN");
+  await page.getByLabel("Secret 1",{exact:true}).check();
+  await page.getByLabel("Value 1",{exact:true}).fill("sample-private");
+  await page.getByRole("button",{name:"+ Add",exact:true}).click();
+  await page.getByLabel("Key 2").fill("LOG_LEVEL");
+  await page.getByLabel("Value 2").fill("info");
+  await page.getByText("Review entries",{exact:true}).click();
+  await page.getByText("Stage entries",{exact:true}).click();
+  if(process.env.SERVICE_SHOTS)await page.screenshot({path:process.env.SERVICE_SHOTS+"/creation.png"});
   const request = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/projects/demo/apps"));
+  await page.getByRole("button",{name:"Review service",exact:true}).click();
   await page.getByRole("button",{name:"Create Service",exact:true}).click();
   expect((await request).postDataJSON()).toMatchObject({name:"demo",components:[{name:"queue"}],envComponentValues:{production:{queue:{replicaCount:5}}}});
+  expect((await request).postData()).not.toContain("sample-private");
+  expect((await request).postDataJSON().envComponentEnvVars.production.queue.envVars).toEqual([{name:"LOG_LEVEL",value:"info"}]);
+  await expect.poll(()=>vault).toEqual([{entries:{SERVICE_TOKEN:"sample-private"}}]);
   expect((await request).headers()["x-suparship-workspace"]).toBe("services");
   await expect(page).toHaveURL("http://127.0.0.1:5188/projects/"+projectID+"/services/"+workerID);
 });
@@ -647,7 +672,7 @@ test("Settings deletes the only service without deleting the project", async ({p
   expect(writes).toEqual(["/api/v1/projects/demo/apps/shipnotes/services/"+apiID]);
 });
 
-test("workspace creation pins only the chosen EKS clusters in staging and production", async ({page}) => {
+test("workspace creation selects multiple staging clusters and defers production", async ({page}) => {
   await templateFixture(page, "native");
   const environments = ["staging","production"].map((name,order)=>({
     name,order,clusterRefs:[name+"-aks",name+"-eks"],activeClusterRef:name+"-aks",deployMode:"active"
@@ -655,16 +680,359 @@ test("workspace creation pins only the chosen EKS clusters in staging and produc
   await page.route("**/api/v1/org/environments", route => route.fulfill({json:{environments}}));
   await page.goto("http://127.0.0.1:5188/projects/demo/services/new?workspace=1&template=studio.worker&version=1");
   await page.getByLabel("Service name").fill("queue");
-  const staging = page.getByRole("button",{name:"staging-eks"});
-  await staging.click();
-  await staging.click();
-  await page.getByRole("button",{name:"Create Service",exact:true}).click();
+  await page.getByText("Advanced · Target clusters").click();
+  await page.getByLabel("Choose clusters").check();
+  await page.getByLabel(/staging-aks/).uncheck();
   await expect(page.getByText(/Select at least one cluster or choose/)).toBeVisible();
-  await staging.click();
-  await page.getByRole("button",{name:"production-eks"}).click();
+  await page.getByLabel(/staging-eks/).check();
+  await page.getByLabel(/staging-aks/).check();
+  await expect(page.getByText("production-eks")).toHaveCount(0);
+  await page.getByRole("button",{name:"Review service"}).click();
   const request = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/projects/demo/apps"));
   await page.getByRole("button",{name:"Create Service",exact:true}).click();
   const body = (await request).postDataJSON();
   expect(body.serviceApplications).toBe(true);
-  expect(body.targetClusters).toEqual({staging:["staging-eks"],production:["production-eks"]});
+  expect(body.targetClusters).toEqual({staging:["staging-eks","staging-aks"]});
+});
+
+test("one-off promotion reviews project removals before submitting",async ({page})=>{
+  const {writes}=await mock(page);
+  const payloads=[];
+  await page.route("**/projects/demo/apps/shipnotes",r=>r.fulfill({json:{app:{...app,environments:[
+    {...environment,release:{tag:"abc"}},{...environment,isBase:false,envType:"prod",envName:"production",order:2}
+  ]}}}));
+  await page.route("**/api/v1/org/environments",r=>r.fulfill({json:{environments:[{name:"production",clusterRefs:["east","west"],activeClusterRef:"east"}]}}));
+  await page.route("**/promotion-candidates?*",r=>r.fulfill({json:{available:true,releases:["tested-build"]}}));
+  await page.route("**/shipnotes/promote",r=>{
+    payloads.push(r.request().postDataJSON());
+    return r.fulfill({json:{success:true}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=deployments");
+  const promote=page.getByRole("button",{name:"Promote to production",exact:true});
+  await promote.first().click();
+  await page.getByRole("combobox",{name:/Verified release/}).selectOption("tested-build");
+  await page.getByText("Advanced · Target clusters").click();
+  await page.getByLabel("Choose clusters").check();
+  await page.getByLabel(/east/).uncheck();
+  const review=page.getByRole("button",{name:"Review promotion"});
+  await expect(review).toBeDisabled();
+  await page.getByLabel(/west/).check();
+  await review.click();
+  await expect(promote.last()).toBeDisabled();
+  expect(writes).toEqual([]);
+  await page.getByLabel(/Confirm removal/).check();
+  await promote.last().click();
+  await expect.poll(()=>payloads).toEqual([{targetEnvironment:"production",freight:"tested-build",targets:{clusters:["west"],previous:[],remember:false,confirmRemoval:true}}]);
+});
+
+test("service settings can preselect production before the first rollout",async ({page})=>{
+  await mock(page);
+  const changes=[];
+  await page.route("**/org/environments",r=>r.fulfill({json:{environments:[{name:"production",clusterRefs:["east","west"]}]}}));
+  await page.route("**/projects/demo/apps/shipnotes",r=>r.fulfill({json:{app:{...app,environments:[environment,{...environment,isBase:false,envName:"production",envType:"prod",order:2,status:{phase:"not_deployed"}}]}}}));
+  await page.route("**/shipnotes?async=1",r=>{
+    changes.push(r.request().postDataJSON());
+    return r.fulfill({json:{app}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=settings&env=production");
+  await page.getByText("Advanced · Target clusters").click();
+  await page.getByLabel("Choose clusters").check();
+  await page.getByLabel(/west/).check();
+  await page.getByRole("button",{name:"Save deployment targets"}).click();
+  await expect.poll(()=>changes).toEqual([{targetClusters:{production:["east","west"]}}]);
+});
+
+test("quick add reviews the new service and sends only base target changes",async ({page})=>{
+  await templateFixture(page,"native");
+  const changes=[];
+  await page.route("**/org/environments",r=>r.fulfill({json:{environments:[{name:"staging",clusterRefs:["east","west"]}]}}));
+  await page.route("**/shipnotes?async=1",r=>{
+    changes.push(r.request().postDataJSON());
+    return r.fulfill({json:{app}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/new");
+  await page.getByRole("button",{name:"Quick add"}).click();
+  await page.getByLabel("Service name").fill("queue");
+  await page.getByLabel("Service template").selectOption("studio.worker");
+  await page.getByRole("button",{name:"Configure service"}).click();
+  await page.getByText("Advanced · Target clusters").click();
+  await page.getByLabel("Choose clusters").check();
+  await page.getByLabel(/west/).check();
+  await page.getByRole("button",{name:"Review service"}).click();
+  await expect(page.getByRole("heading",{name:/Review changes/})).toBeVisible();
+  expect(changes).toHaveLength(0);
+  await page.getByRole("button",{name:"Create service",exact:true}).click();
+  await expect.poll(()=>changes.length).toBe(1);
+  expect(changes[0].components.map(c=>c.name)).toEqual(["api","worker","queue"]);
+  expect(changes[0].targetClusters).toEqual({staging:["east","west"]});
+});
+
+test("guided worker draft keeps form, YAML and review in sync",async({page})=>{
+  const {writes}=await templateFixture(page,"native");
+  await page.route("**/org/environments",r=>r.fulfill({json:{environments:[{name:"staging",clusterRefs:["east","west"]}]}}));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/new");
+  const configure=page.getByRole("button",{name:"Configure service"});
+  await expect(configure).toBeDisabled();
+  await page.getByRole("button",{name:/Queue worker/}).click();
+  await configure.click();
+  await page.getByLabel("Service name").fill("scheduler");
+  const replicas=page.getByLabel("Replicas per cluster",{exact:true});
+  await replicas.fill("3");
+  await replicas.blur();
+  await page.getByRole("button",{name:"Values",exact:true}).click();
+  const yaml=page.locator(".cm-content").first();
+  await expect(yaml).toContainText("replicaCount: 3");
+  await expect(page.locator(".yaml-dark").first()).toBeVisible();
+  await page.getByRole("button",{name:"Insert variable"}).first().click();
+  await expect(page.getByLabel("Search variables")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await yaml.fill("replicaCount: [");
+  const form=page.getByRole("button",{name:"Form",exact:true});
+  await expect(form).toBeDisabled();
+  await yaml.fill("replicaCount: 4\ncustom: preserve");
+  await form.click();
+  await expect(replicas).toHaveValue("4");
+  await page.getByRole("button",{name:"Review service"}).click();
+  await expect(page.getByRole("heading",{name:/Review changes/})).toBeVisible();
+  await expect(page.locator("pre").filter({hasText:"custom: preserve"}).first()).toBeVisible();
+  await page.getByRole("button",{name:"Back",exact:true}).click();
+  await expect(replicas).toHaveValue("4");
+  expect(writes).toEqual([]);
+});
+
+test("migration retry reviews the workspace move without applying it", async ({page}) => {
+  await mock(page);
+  await page.route("**/api/v1/auth/me", route => route.fulfill({json:{username:"admin",role:"org_admin"}}));
+  const actions = [];
+  await page.route("**/api/v1/org/migrations/demo/shipnotes", route => {
+    actions.push(route.request().postDataJSON());
+    if (actions.length === 1) return route.fulfill({status:409,json:{error:"The destination is already in use. Check the existing service files or choose another target project name."}});
+    return route.fulfill({json:{
+      state:{owner:"classic"},review:"reviewed",blockers:[],
+      inventory:{services:catalog.projects[0].services,environments:[{name:"staging"}]},
+      layout:{target:"shipnotes",branches:["main"],values:2,native:false,workspace:true}
+    }});
+  });
+  await page.goto(`http://127.0.0.1:5188/projects/${projectID}?tab=settings`);
+  await page.getByRole("button",{name:"Migrate to project"}).click();
+  const dialog = page.getByRole("dialog",{name:"Project migration"});
+  await expect(dialog.getByRole("alert")).toContainText("already in use");
+  await expect(dialog.getByText("Confirm migration")).toHaveCount(0);
+  await dialog.getByText("Edit target name").click();
+  await expect(dialog.getByLabel("Target project name")).toBeFocused();
+  await dialog.getByText("Retry review").click();
+  await expect(dialog).toContainText("demo/shipnotes/components/");
+  await expect(dialog).toContainText("shipnotes/services/");
+  expect(actions).toEqual([{action:"plan"},{action:"plan",target:"shipnotes"}]);
+});
+
+test("service drawer reviews values and variables together from project overview", async ({page})=>{
+  await mock(page);
+  const path="http://127.0.0.1:5188/projects/"+projectID;
+  const payloads=[];
+  await page.route(/shipnotes(\?async=1)?$/,route=>{
+    if(route.request().method()!=="GET")payloads.push(route.request().postDataJSON());
+    return route.fulfill({json:{app}});
+  });
+  await page.route("**/effective-values*",route=>route.fulfill({json:{values:{replicaCount:2,image:"ghcr.io/shipnotes/api:v1.8.2",command:"gunicorn app:main",resources:{requests:{cpu:"250m",memory:"512Mi"}}},layers:[]}}));
+  await page.route("**/config-variables",route=>route.fulfill({json:{platform:["env","cluster","component","app","baseDomain"].map((k,i)=>({label:["Environment","Cluster","Service","Application","Base domain"][i],token:"((platform."+k+"))",group:"Routing"})),vars:[{token:"((vars.LOG_LEVEL))",name:"LOG_LEVEL",scope:"Project"}]}}));
+  await page.route("**/envconfig/resolved*",route=>route.fulfill({json:{vars:[{key:"LOG_LEVEL",value:"info"},{key:"TZ",value:"UTC"},{key:"DATABASE_URL",isSecret:true}]}}));
+  await page.goto(path);
+  await page.getByRole("button",{name:"Configure api",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible").first();
+  await expect(drawer.getByText("Form",{exact:true})).toBeVisible();
+  await drawer.getByRole("button",{name:"Close service configuration"}).click();
+  await page.getByRole("button",{name:"Configure api",exact:true}).click();
+  await drawer.getByText("Values",{exact:true}).click();
+  const editor=drawer.locator(".cm-content").first();
+  await expect(editor).toContainText("replicaCount");
+  await editor.fill("replicaCount: 2\nimage: ghcr.io/shipnotes/api:v1.8.2\ncommand: gunicorn app:main\nenvironment: ");
+  await drawer.getByText("Insert variable").click();
+  await drawer.getByRole("button",{name:"Environment",exact:true}).click();
+  await expect(drawer.getByRole("option",{name:/LOG_LEVEL/})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeVisible();
+  await drawer.getByText("Insert variable").click();
+  await drawer.getByLabel("Search variables").fill("platform.env");
+  await page.keyboard.press("Enter");
+  await expect(editor).toContainText("((platform.env))");
+  await drawer.getByText("Variables & secrets",{exact:true}).click();
+  await drawer.getByRole("button",{name:/Inherited from the project/}).click();
+  await drawer.locator("li").filter({hasText:"LOG_LEVEL"}).getByText("Override").click();
+  await drawer.getByLabel("Value for LOG_LEVEL").fill("debug");
+  await drawer.getByText(/Review changes/).click();
+  const review=page.getByRole("dialog",{name:"Review service changes"});
+  await expect(review).toContainText("LOG_LEVEL");
+  await expect(review).toContainText("platform.env");
+  expect(payloads).toEqual([]);
+  await review.getByText("Publish changes").click();
+  await expect.poll(()=>payloads.length).toBe(1);
+  expect(payloads[0]).toMatchObject({envComponentEnvVars:{staging:{api:{envVars:[{name:"LOG_LEVEL",value:"debug"}]}}},envComponentValues:{staging:{api:{environment:"((platform.env))"}}}});
+  await page.goto(path+"/services/"+apiID);
+  await page.getByRole("link",{name:"Configure Service"}).click();
+  await expect(drawer.getByText("Form",{exact:true})).toBeVisible();
+  await drawer.getByText("Variables & secrets",{exact:true}).click();
+  await drawer.getByRole("button",{name:/Inherited from the project/}).click();
+  await drawer.locator("li").filter({hasText:"TZ"}).getByText("Override").click();
+  page.once("dialog",dialog=>dialog.accept());
+  await drawer.getByRole("button",{name:"Discard",exact:true}).click();
+  await expect(drawer.getByLabel("Value for TZ")).toHaveCount(0);
+  await expect(drawer.getByText(/Review changes/)).toBeDisabled();
+  expect(payloads).toHaveLength(1);
+});
+
+test("service variables stay accessible with hundreds of inherited keys", async ({page})=>{
+  await mock(page);
+  const vars=Array.from({length:337},(_,i)=>({key:"INTEGRATION_SECRET_"+i,isSecret:true}));
+  await page.route("**/envconfig/resolved*",route=>route.fulfill({json:{vars}}));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+  await page.getByRole("button",{name:"Configure api"}).click();
+  const drawer=page.locator(".service-inspector:visible");
+  await drawer.getByText("Variables & secrets",{exact:true}).click();
+  const inherited=drawer.getByRole("button",{name:/337 secrets/});
+  await expect(inherited).toHaveAttribute("aria-expanded","false");
+  await expect(drawer.getByText("INTEGRATION_SECRET_336")).toHaveCount(0);
+  await inherited.click();
+  await drawer.getByLabel("Search project keys").fill("secret_336");
+  await expect(drawer.getByText("INTEGRATION_SECRET_336")).toBeVisible();
+  await expect(drawer.getByText(/Review changes/)).toBeDisabled();
+  const add=drawer.getByRole("button",{name:"+ Add variables or secrets",exact:true});
+  await expect(add).toBeInViewport();
+  await add.click();
+  await expect(drawer.getByLabel("Key 1",{exact:true})).toBeFocused();
+});
+
+test("service vault writes stay separate from variable drafts",async({page})=>{
+ await mock(page);
+ await page.route("**/envconfig/resolved*",route=>route.fulfill({json:{vars:[{key:"APP_TOKEN",isSecret:true},{key:"APP_PLAIN",isSecret:false}]}}));
+ const writes=[];
+ await page.route("**/services/api/secrets/**",route=>{
+ const req=route.request();
+ if(req.method()==="GET")return route.fulfill({json:{keys:[{key:req.url().endsWith("/global")?"DATABASE_URL":"QUEUE_TOKEN"}]}});
+ writes.push([req.url(),req.postDataJSON()]);
+ return route.fulfill({json:{publishPending:writes.length===1}});
+ });
+ await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+ await page.getByRole("button",{name:"Configure api"}).click();
+ const drawer=page.locator(".service-inspector:visible");
+ await drawer.getByText("Variables & secrets",{exact:true}).click();
+ await drawer.getByText("Reference project secret").click();
+ await expect(drawer.getByLabel("Search project keys")).toBeFocused();
+ await expect(drawer.getByLabel("Include APP_TOKEN")).toBeVisible();
+ await expect(drawer.getByLabel("Include APP_PLAIN")).toHaveCount(0);
+ await drawer.getByRole("button",{name:/Inherited from the project/}).click();
+ await drawer.getByText("+ Add variables or secrets",{exact:true}).click();
+ await drawer.getByLabel("Key 1",{exact:true}).fill("WORKER_TOKEN");
+ await drawer.getByLabel("Secret 1").check();
+ await drawer.getByLabel("Value 1",{exact:true}).fill("sample-only");
+ if(process.env.SERVICE_SHOTS)await drawer.screenshot({path:process.env.SERVICE_SHOTS+"/secret.png"});
+ await drawer.getByText("Review entries",{exact:true}).click();
+ await expect(drawer).not.toContainText("sample-only");
+ await drawer.getByText("Apply entries",{exact:true}).click();
+ await drawer.getByText("Retry publication").click();
+ await expect(drawer.getByText("References published.")).toBeVisible();
+ expect(writes[0][0]).toContain("/services/api/secrets/env/staging");
+ expect(writes[0][1]).toEqual({entries:{WORKER_TOKEN:"sample-only"}});
+ await expect(drawer.getByText(/Review changes/)).toBeDisabled();
+ await drawer.getByText("+ Add variables or secrets").click();
+ await drawer.getByText("Paste .env text",{exact:true}).click();
+ await drawer.getByLabel("Paste KEY=value entries").fill("TOKEN=masked-sample\nLOG_LEVEL=info");
+ await drawer.getByText("Add pasted entries").click();
+ await drawer.getByText("Paste .env text",{exact:true}).click();
+ await expect(drawer.getByLabel("Secret 1")).toBeChecked();
+ await drawer.getByLabel("Secret 2").uncheck();
+ await drawer.getByText("Review entries",{exact:true}).click();
+ if(process.env.SERVICE_SHOTS)await drawer.screenshot({path:process.env.SERVICE_SHOTS+"/import.png"});
+ await drawer.getByText("Apply entries").click();
+ await expect(drawer.getByLabel("Value for LOG_LEVEL")).toHaveValue("info");
+ expect(writes[2][1]).toEqual({entries:{TOKEN:"masked-sample"}});
+});
+
+test("service picker uses the visible project instead of the backing owner",async({page})=>{
+  await mock(page);
+  await page.route("**/api/v2/projects", route=>route.fulfill({json:{
+    projects:[{...catalog.projects[0],name:"telephony"}]
+  }}));
+  await page.route("**/config-variables",route=>route.fulfill({json:{platform:[
+    {label:"Project name",token:"((platform.projectName))",group:"Identity"},
+    {label:"Service",token:"((platform.service))",group:"Identity"},
+    {label:"Environment",token:"((platform.env))",group:"Identity"},
+  ],vars:[]}}));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+  await page.getByRole("button",{name:"Configure api",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible").first();
+  await drawer.getByText("Values",{exact:true}).click();
+  const editor=drawer.locator(".cm-content").first();
+  await editor.fill("name: ");
+  await drawer.getByText("Insert variable").click();
+  await expect(drawer.getByRole("option",{name:/Project name/})).toContainText("telephony");
+  const service=drawer.getByRole("option",{name:/Service/});
+  await expect(service).toContainText("api");
+  await service.hover();
+  if(process.env.IDENTITY_SHOTS)await drawer.screenshot({path:process.env.IDENTITY_SHOTS+"/identity.png"});
+  await service.click();
+  await expect(editor).toContainText("((platform.service))");
+});
+
+test("service variables shortcut and old bookmarks open the same configuration drawer", async ({page})=>{
+  await mock(page);
+  const path="http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID;
+  await page.goto(path);
+  await expect(page.getByRole("navigation",{name:"Service sections"}).getByText("Variables & secrets")).toHaveCount(0);
+  const shortcut=page.getByRole("link",{name:"Variables & secrets",exact:true});
+  await expect(shortcut).toBeVisible();
+  if(process.env.SERVICE_SHOTS)await page.screenshot({path:process.env.SERVICE_SHOTS+"/details.png"});
+  await shortcut.click();
+  const drawer=page.locator(".service-inspector:visible").first();
+  await expect(drawer.getByText("+ Add variables or secrets",{exact:true})).toBeVisible();
+  if(process.env.SERVICE_SHOTS)await drawer.screenshot({path:process.env.SERVICE_SHOTS+"/variables.png"});
+  await page.goto(path+"?tab=variables+%26+secrets&env=staging");
+  await expect(drawer.getByText("+ Add variables or secrets",{exact:true})).toBeVisible();
+});
+
+test("adding a service retries secret publication without recreating it",async({page})=>{
+  await templateFixture(page,"native");
+  const changes=[], writes=[];
+  await page.route("**/shipnotes?async=1",r=>{
+    changes.push(r.request().postDataJSON());
+    return r.fulfill({json:{app}});
+  });
+  await page.route("**/services/queue/secrets/**",r=>{
+    writes.push([r.request().url().split("/").pop(),r.request().postDataJSON()]);
+    return r.fulfill({json:{publishPending:writes.length===1}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/new");
+  await page.getByRole("button",{name:/Queue worker/}).click();
+  await page.getByRole("button",{name:"Configure service"}).click();
+  await page.getByLabel("Service name").fill("queue");
+  await page.getByRole("button",{name:/Variables & secrets/}).first().click();
+  await page.getByText("+ Add variables or secrets",{exact:true}).click();
+  await page.getByLabel("Apply to",{exact:false}).first().selectOption("global");
+  await page.getByLabel("Key 1",{exact:true}).fill("SERVICE_TOKEN");
+  await page.getByLabel("Value 1",{exact:true}).fill("sample-private");
+  await page.getByText("Review entries",{exact:true}).click();
+  await page.getByText("Stage entries",{exact:true}).click();
+  await page.getByRole("button",{name:"Review service"}).click();
+  await expect(page.locator("main")).not.toContainText("sample-private");
+  expect(writes).toHaveLength(0);
+  await page.getByRole("button",{name:"Create service",exact:true}).click();
+  await page.getByRole("button",{name:"Retry secrets"}).click();
+  await expect.poll(()=>writes.length).toBe(2);
+  expect(writes[0]).toEqual(["global",{entries:{SERVICE_TOKEN:"sample-private"}}]);
+  expect(writes[1][0]).toBe("sync");
+  expect(writes[1][1]).toBeFalsy();
+  expect(changes).toHaveLength(1);
+  expect(JSON.stringify(changes)).not.toContain("sample-private");
+});
+
+test("service secrets remain editable when only the environment vault is available",async({page})=>{
+  await mock(page);
+  await page.route("**/services/api/secrets/global",route=>route.fulfill({status:503,json:{error:"Unavailable"}}));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID);
+  await page.getByRole("link",{name:"Variables & secrets",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible").first();
+  await expect(drawer.getByText(/Could not load secret names/)).toBeVisible();
+  await drawer.getByText("+ Add variables or secrets",{exact:true}).click();
+  await expect(drawer.getByLabel("Apply to")).toHaveValue("env/staging");
+  await expect(drawer.locator("option[value=global]")).toBeDisabled();
 });

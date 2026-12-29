@@ -1,22 +1,39 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { parseBulkConfig } from "../lib/bulkConfig";
 import { deepEqual } from "../lib/yamlDoc";
 import type { EnvConfig } from "../lib/envconfig";
 import type { SecretKeysResponse } from "../lib/secrets";
-interface Props {
+import "./ConfigurationTable.css";
+interface Common {
   inherited?: { key: string; type: string }[];
   variablesOnly?: boolean;
   scope: string;
   config: EnvConfig;
   secrets: SecretKeysResponse;
-  fetchConfig: () => Promise<EnvConfig>;
-  fetchSecrets: () => Promise<SecretKeysResponse>;
-  saveConfig: (config: EnvConfig) => Promise<unknown>;
-  saveSecrets: (entries: Record<string, string>) => Promise<unknown>;
-  confirmSave?: () => boolean;
-  onBusy: (busy: boolean) => void;
-  onSaved: () => void;
 }
+type Props = Common &
+  (
+    | {
+        service: {
+          initialKey: string;
+          global: boolean;
+          allowSecrets: boolean;
+          stage: boolean;
+          apply: (entries: Row[]) => Promise<void>;
+          cancel: () => void;
+        };
+      }
+    | {
+        service?: never;
+        fetchConfig: () => Promise<EnvConfig>;
+        fetchSecrets: () => Promise<SecretKeysResponse>;
+        saveConfig: (config: EnvConfig) => Promise<unknown>;
+        saveSecrets: (entries: Record<string, string>) => Promise<unknown>;
+        confirmSave?: () => boolean;
+        onBusy: (busy: boolean) => void;
+        onSaved: () => void;
+      }
+  );
 interface Row {
   key: string;
   value: string;
@@ -24,12 +41,21 @@ interface Row {
 }
 export function BulkConfigurationEditor(props: Props) {
   const [rows, setRows] = useState<Row[]>([
-    { key: "", value: "", secret: false },
+    {
+      key: props.service?.initialKey ?? "",
+      value: "",
+      secret: !!(props.service?.initialKey || props.service?.global),
+    },
   ]);
   const [paste, setPaste] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState(false);
+  const global = props.service?.global;
+  useEffect(() => {
+    setReview(false);
+    if (global) setRows((old) => old.map((r) => ({ ...r, secret: true })));
+  }, [global]);
   const [notice, setNotice] = useState("");
   const [baseline, setBaseline] = useState(props.config);
   const [knownSecrets, setKnownSecrets] = useState(
@@ -41,6 +67,14 @@ export function BulkConfigurationEditor(props: Props) {
       ? knownSecrets.includes(r.key)
       : Object.prototype.hasOwnProperty.call(baseline.vars ?? {}, r.key);
   function issue(r: Row) {
+    if (props.service) {
+      if (r.secret && !props.service.allowSecrets)
+        return "Secret store unavailable";
+      if (props.service.global && !r.secret)
+        return "Only secrets can apply to all environments";
+      if (r.secret && !r.value) return "Enter a secret value";
+      if (r.key.length > 253) return "Key too long";
+    }
     if (r.secret && props.variablesOnly)
       return "Select an environment to store secrets";
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(r.key)) return "Enter a valid key";
@@ -79,7 +113,7 @@ export function BulkConfigurationEditor(props: Props) {
       const parsed = parseBulkConfig(source);
       setRows((old) => [
         ...old.filter((r) => r.key || r.value),
-        ...parsed.map((r) => ({ ...r, secret: false })),
+        ...parsed.map((r) => ({ ...r, secret: !!props.service })),
       ]);
       setPaste("");
       setError("");
@@ -96,11 +130,25 @@ export function BulkConfigurationEditor(props: Props) {
     if (busy || !active.length || active.some(issue)) return;
     if (
       !review &&
-      (active.some(existing) ||
+      (!!props.service ||
+        active.some(existing) ||
         active.some((r) => props.inherited?.some((p) => p.key === r.key)) ||
         /prod/i.test(props.scope))
     ) {
       setReview(true);
+      return;
+    }
+    if (props.service) {
+      setBusy(true);
+      try {
+        await props.service.apply(active);
+      } catch {
+        setError(
+          "Could not confirm the vault update. Check your access and retry.",
+        );
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     if (props.confirmSave && !props.confirmSave()) return;
@@ -169,14 +217,18 @@ export function BulkConfigurationEditor(props: Props) {
   }
   return (
     <div className="configuration-form">
-      <p className="sticky top-0 bg-white p-3 font-semibold">
-        Saving to {props.scope}
-      </p>
+      {!props.service && (
+        <p className="sticky top-0 bg-white p-3 font-semibold">
+          Saving to {props.scope}
+        </p>
+      )}
       <p className="my-3 text-sm text-gray-500">
         Paste .env text or spreadsheet columns into a key field.
-        {props.variablesOnly
-          ? " Only plain variables can be stored here."
-          : " Mark sensitive values as secrets before saving."}
+        {props.service
+          ? " Pasted entries start as secrets."
+          : props.variablesOnly
+            ? " Only plain variables can be stored here."
+            : " Mark sensitive values as secrets before saving."}
       </p>
       {notice && (
         <p role="status" className="text-emerald-700">
@@ -199,6 +251,8 @@ export function BulkConfigurationEditor(props: Props) {
                 <tr key={i}>
                   <td>
                     <input
+                      readOnly={i === 0 && !!props.service?.initialKey}
+                      autoFocus={!!props.service && i === 0}
                       placeholder="Key"
                       aria-label={`Key ${i + 1}`}
                       value={r.key}
@@ -239,6 +293,10 @@ export function BulkConfigurationEditor(props: Props) {
                       <input
                         aria-label={`Secret ${i + 1}`}
                         type="checkbox"
+                        disabled={
+                          props.service?.global ||
+                          (i === 0 && !!props.service?.initialKey)
+                        }
                         checked={r.secret}
                         onChange={(e) =>
                           change(i, { secret: e.target.checked })
@@ -248,6 +306,7 @@ export function BulkConfigurationEditor(props: Props) {
                   )}
                   <td>
                     <button
+                      type="button"
                       aria-label={`Remove row ${i + 1}`}
                       onClick={() => {
                         setRows(rows.filter((_, j) => j !== i));
@@ -262,16 +321,21 @@ export function BulkConfigurationEditor(props: Props) {
             </tbody>
           </table>
         </div>
-        <div className="my-4 flex gap-3">
+        <div className="my-4 flex flex-wrap gap-3">
           <button
+            type="button"
             onClick={() =>
-              setRows([...rows, { key: "", value: "", secret: false }])
+              setRows([
+                ...rows,
+                { key: "", value: "", secret: !!props.service?.global },
+              ])
             }
           >
             + Add
           </button>
           {!props.variablesOnly && (
             <button
+              type="button"
               onClick={() => {
                 setRows(rows.map((r) => ({ ...r, secret: true })));
                 setReview(false);
@@ -291,7 +355,11 @@ export function BulkConfigurationEditor(props: Props) {
             onChange={(e) => setPaste(e.target.value)}
             spellCheck={false}
           />
-          <button disabled={!paste.trim()} onClick={() => importText(paste)}>
+          <button
+            type="button"
+            disabled={!paste.trim()}
+            onClick={() => importText(paste)}
+          >
             Add pasted entries
           </button>
         </details>
@@ -307,14 +375,30 @@ export function BulkConfigurationEditor(props: Props) {
             {error}
           </p>
         )}
+        {props.service && (
+          <button
+            type="button"
+            className="mr-2 mt-5"
+            onClick={props.service.cancel}
+          >
+            Cancel
+          </button>
+        )}
         <button
+          type="button"
           className="configuration-primary mt-5"
           disabled={busy || !active.length || active.some(issue)}
           onClick={() => void save()}
         >
           {busy
             ? "Saving…"
-            : `${review ? "Confirm and save" : "Save"} ${active.length} changes to ${props.scope}`}
+            : props.service
+              ? !review
+                ? "Review entries"
+                : props.service.stage
+                  ? "Stage entries"
+                  : "Apply entries"
+              : `${review ? "Confirm and save" : "Save"} ${active.length} changes to ${props.scope}`}
         </button>
       </fieldset>
     </div>

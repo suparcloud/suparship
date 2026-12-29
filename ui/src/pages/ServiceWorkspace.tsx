@@ -1,3 +1,4 @@
+import { TargetSettings } from "../components/DeploymentPlan";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { ServiceResources } from "../components/ServiceResources";
 import { imageLabel } from "../lib/imageLabel";
@@ -15,7 +16,6 @@ import {
   PinControls,
   ComponentsTable,
   DeploymentsTab,
-  EnvVarsTab,
 } from "./AppDetail";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -37,7 +37,6 @@ import {
   type NativeProject,
   type NativeService,
 } from "../lib/nativeProjects";
-import { effectiveComponentEnvVars } from "../lib/componentEnv";
 import type {
   AppDetail,
   AppEnvironmentSummary,
@@ -76,8 +75,9 @@ function targets(app: AppDetail, env: string, org: OrgEnvironment[]) {
 
 export function ServiceWorkspace({
   project,
-  service,
+  service, overview,
 }: {
+  overview?: {app: AppDetail; reload:()=>Promise<void>};
   project: NativeProject;
   service: NativeService;
 }) {
@@ -87,7 +87,8 @@ export function ServiceWorkspace({
   }>();
   const [compare, setCompare] = useState(false);
   const [params, change] = useSearchParams();
-  const [app, setApp] = useState<AppDetail>();
+  const [loaded, setApp] = useState<AppDetail>();
+  const app=overview?.app ?? loaded;
   const [org, setOrg] = useState<OrgEnvironment[]>([]);
   const [error, fail] = useState("");
   const [revision, refresh] = useState(0);
@@ -126,7 +127,7 @@ export function ServiceWorkspace({
     if (!project.sourceProject || !project.sourceApp) return;
     fail("");
 
-    getApp(project.sourceProject, project.sourceApp)
+    if(!overview) getApp(project.sourceProject, project.sourceApp)
       .then((r) => {
         if (live) setApp(r.app);
       })
@@ -168,7 +169,6 @@ export function ServiceWorkspace({
   const tabs = [
     "Overview",
     "Deployments",
-    "Variables & secrets",
     "Change reviews",
     "Logs",
     "Metrics",
@@ -199,6 +199,7 @@ export function ServiceWorkspace({
     return "?" + next;
   }
   async function reload() {
+    if(overview)return overview.reload();
     refresh((v) => v + 1);
   }
   const projectTab = (section: string) =>
@@ -213,11 +214,96 @@ export function ServiceWorkspace({
     : app
       ? targets(app, name, org)
       : [];
-  const variables = component
-    ? effectiveComponentEnvVars(component, component.envEnvVars, name)
-    : null;
-  const overview = tab === "Overview";
+  // Preserve bookmarks from the former service variables tab.
+  useEffect(() => {
+    const oldTab = params.get("tab")?.toLowerCase();
+    if (overview || !env || (oldTab !== "variables & secrets" && oldTab !== "variables")) return;
+    if (!canInspect) {
+      navigate(projectTab("variables"), {replace:true});
+      return;
+    }
+    const next = new URLSearchParams(configure("env"));
+    next.delete("tab");
+    change(next, {replace:true});
+  }, [params, name, canInspect, overview, env]);
+  const isOverview = tab === "Overview";
   const deployments = tab === "Deployments";
+  const editors = app && env && <>
+          {canInspect && (
+            <ComponentDraftWorkspace data={app} onSaved={reload}>
+              <EditorVisibility.Provider value={!editingCluster && !compare}>
+                <ComponentsTable
+                  projectName={project.name}
+                  serviceScope={{
+                    component: editorTarget!,
+                    title: service.name,
+                    clusters: (environment) => {
+                      const observed = envs.find(
+                        (e) => e.envName === environment,
+                      )?.status.clusters;
+                      return observed?.length
+                        ? observed.map((c) => c.clusterRef)
+                        : targets(app, environment, org);
+                    },
+                    editCluster,
+                  }}
+                  data={app}
+                  components={app.components}
+                  project={project.sourceProject!}
+                  currentEnv={env}
+                  onSaved={reload}
+                  onCompare={() => setCompare(true)}
+                  onUpgrade={() => choose("Deployments")}
+                />
+              </EditorVisibility.Provider>
+            </ComponentDraftWorkspace>
+          )}
+          {!canInspect &&
+            env.envType !== "preview" &&
+            params.get("editor") === "values" && (
+              <ComponentDrawer
+                service
+                open={!compare}
+                title={service.name}
+                context="Service configuration"
+                description="Edit service defaults and environment overrides."
+                onClose={() => choose(tab)}
+              >
+                <button className={button} onClick={() => setCompare(true)}>
+                  Compare environments
+                </button>
+                <AppValuesEditor
+                  identity={{project: project.name, service: service.name}}
+                  data={app}
+                  project={app.project}
+                  currentEnvName={name}
+                  onSaved={reload}
+                />
+              </ComponentDrawer>
+            )}
+          {editingCluster && (
+            <ClusterValues
+              component={app.components?.length > 1 ? source : undefined}
+              app={app}
+              {...editingCluster}
+              onSaved={reload}
+              close={() => editCluster(undefined)}
+            />
+          )}
+          {compare && (
+            <ComponentDrawer
+              service
+              open
+              title="Compare environments"
+              context={service.name}
+              description="Review saved project changes before applying them."
+              onClose={() => setCompare(false)}
+            >
+              <CompareEnvironments data={app} onSaved={reload} />
+            </ComponentDrawer>
+          )}
+  </>;
+  if(overview)return editors;
   return (
     <div className="min-w-0 space-y-6 text-sm text-slate-600 [overflow-wrap:anywhere]">
       <header className={row}>
@@ -260,10 +346,13 @@ export function ServiceWorkspace({
                 Manage deployment
               </button>
               {env.envType !== "preview" && (
+                <><Link className={button} to={canInspect ? configure("env") : projectTab("variables")}>
+                  {canInspect ? "Variables & secrets" : "Project variables & secrets"}
+                </Link>
                 <Link className={primary} to={configure("values")} replace>
                   <SlidersHorizontal size={16} />
                   Configure Service
-                </Link>
+                </Link></>
               )}
             </>
           )}
@@ -300,7 +389,7 @@ export function ServiceWorkspace({
         <p>No environments reported.</p>
       ) : (
         <>
-          {overview || deployments ? (
+          {isOverview || deployments ? (
             <div
               role="group"
               aria-label="Service environment"
@@ -353,7 +442,7 @@ export function ServiceWorkspace({
               </select>
             </label>
           )}
-          {(overview || deployments) && (
+          {(isOverview || deployments) && (
             <>
               <section className={panel}>
                 <div className={row}>
@@ -500,7 +589,7 @@ export function ServiceWorkspace({
                     </a>
                   ))}
               </section>
-              {overview && (
+              {isOverview && (
                 <ServiceResources compact
                   key={JSON.stringify([
                     app.project,
@@ -561,7 +650,7 @@ export function ServiceWorkspace({
                   project={project.sourceProject!}
                   app={project.sourceApp!}
                   env={name}
-                  compact={overview}
+                  compact={isOverview}
                 />
               )}
             </>
@@ -596,69 +685,6 @@ export function ServiceWorkspace({
             ) : (
               <p>Logs unavailable for this environment.</p>
             ))}
-          {tab === "Variables & secrets" &&
-            !source &&
-            env.envType !== "preview" && (
-              <EnvVarsTab
-                key={name}
-                project={project.sourceProject!}
-                appName={project.sourceApp!}
-                environments={envs}
-                selectedEnvName={name}
-              />
-            )}
-          {tab === "Variables & secrets" &&
-            (source || env.envType === "preview") && (
-              <section className={panel}>
-                <div className={row}>
-                  <h2 className={heading}>Variables &amp; secrets · {name}</h2>
-                  {source && env.envType !== "preview" && (
-                    <Link to={configure("env")} replace className={primary}>
-                      Service variables
-                    </Link>
-                  )}
-                </div>
-                {variables && (
-                  <>
-                    <p>
-                      {variables.inheritAppVars
-                        ? "Inherits project variables"
-                        : "Uses curated variables"}
-                    </p>
-                    <div className="overflow-hidden rounded-xl border border-slate-200">
-                      <div className="flex justify-between bg-slate-50 px-4 py-3 text-xs font-semibold">
-                        <span>Key</span>
-                        <span>Type</span>
-                      </div>
-                      {!variables.envVars.length && (
-                        <p className="p-4">No service overrides in {name}.</p>
-                      )}
-                      {variables.envVars.map((v) => (
-                        <div
-                          key={v.name}
-                          className="flex justify-between gap-4 border-t border-slate-100 px-4 py-3"
-                        >
-                          <code>{v.name}</code>
-                          <span>
-                            {v.fromSecret
-                              ? "Secret reference"
-                              : v.fromConfig
-                                ? "Configuration reference"
-                                : "Local variable"}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-                <Link
-                  className="inline-block text-blue-700"
-                  to={projectTab("variables")}
-                >
-                  Manage project variables &amp; secrets →
-                </Link>
-              </section>
-            )}
           {(tab === "Networking" || tab === "Storage") && (
             <section className={panel}>
               <h2 className={heading}>
@@ -695,77 +721,7 @@ export function ServiceWorkspace({
               )}
             </section>
           )}
-          {canInspect && (
-            <ComponentDraftWorkspace data={app} onSaved={reload}>
-              <EditorVisibility.Provider value={!editingCluster && !compare}>
-                <ComponentsTable
-                  serviceScope={{
-                    component: editorTarget!,
-                    title: [service.name, template].filter(Boolean).join(" · "),
-                    clusters: (environment) => {
-                      const observed = envs.find(
-                        (e) => e.envName === environment,
-                      )?.status.clusters;
-                      return observed?.length
-                        ? observed.map((c) => c.clusterRef)
-                        : targets(app, environment, org);
-                    },
-                    editCluster,
-                  }}
-                  data={app}
-                  components={app.components}
-                  project={project.sourceProject!}
-                  currentEnv={env}
-                  onSaved={reload}
-                  onCompare={() => setCompare(true)}
-                  onUpgrade={() => choose("Deployments")}
-                />
-              </EditorVisibility.Provider>
-            </ComponentDraftWorkspace>
-          )}
-          {!canInspect &&
-            env.envType !== "preview" &&
-            params.get("editor") === "values" && (
-              <ComponentDrawer
-                service
-                open={!compare}
-                title={service.name}
-                context="Service configuration"
-                description="Edit service defaults and environment overrides."
-                onClose={() => choose(tab)}
-              >
-                <button className={button} onClick={() => setCompare(true)}>
-                  Compare environments
-                </button>
-                <AppValuesEditor
-                  data={app}
-                  project={app.project}
-                  currentEnvName={name}
-                  onSaved={reload}
-                />
-              </ComponentDrawer>
-            )}
-          {editingCluster && (
-            <ClusterValues
-              component={app.components?.length > 1 ? source : undefined}
-              app={app}
-              {...editingCluster}
-              onSaved={reload}
-              close={() => editCluster(undefined)}
-            />
-          )}
-          {compare && (
-            <ComponentDrawer
-              service
-              open
-              title="Compare environments"
-              context={service.name}
-              description="Review saved project changes before applying them."
-              onClose={() => setCompare(false)}
-            >
-              <CompareEnvironments data={app} onSaved={reload} />
-            </ComponentDrawer>
-          )}
+          {editors}
           {tab === "Settings" && (
             <section className={panel}>
               <div className={row}>
@@ -786,6 +742,9 @@ export function ServiceWorkspace({
                   Compare environments
                 </button>
               </div>
+              {env.envType !== "preview" && org.filter(o => o.name === name && (o.clusterRefs?.length ?? 0) > 1).map(o =>
+                <TargetSettings key={name} app={app} env={o} reload={reload} />
+              )}
               <details className="border-t border-slate-200 pt-4">
                 <summary className="cursor-pointer font-semibold">
                   Delivery &amp; clusters

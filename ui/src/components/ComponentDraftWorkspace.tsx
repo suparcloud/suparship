@@ -1,7 +1,8 @@
+import { effectiveComponentEnvVars } from "../lib/componentEnv";
 import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { toast } from "sonner";
 import { useRef, useLayoutEffect, createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import type { AppDetail } from "../types";
+import type { AppDetail, ComponentEnvOverride } from "../types";
 import { getApp, serviceEnvValues, updateApp, type UpdateAppRequest } from "../lib/apps";
 import { deepEqual } from "../lib/yamlDoc";
 import { ValuesDiff } from "./ReviewDiff";
@@ -9,6 +10,7 @@ import { ValuesReviewRequest } from "./ValuesReviewRequest";
 import { EditorVisibility } from "./EditorVisibility";
 
 export interface ComponentDraftEntry {
+  variables?: ComponentEnvOverride;
   component: string;
   appLevel: boolean;
   scopes: Record<string, {before: Record<string, unknown>; after: Record<string, unknown>; error: string | null}>;
@@ -21,6 +23,9 @@ export const ComponentDraftContext = createContext<{
   locked: boolean;
   review: () => void;
   canReview: boolean;
+  count:number;
+  summary:string;
+  discard:()=>void;
 } | null>(null);
 
 export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDetail; onSaved: () => Promise<void>; children: ReactNode}) {
@@ -45,17 +50,23 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     });
   }, []);
   const drafts = Object.values(entries);
+  const serviceCount = new Set(drafts.map(d=>d.component)).size;
   const count = drafts.reduce((n,d)=>n+Object.keys(d.scopes).length,0);
   const invalid = drafts.some(d=>Object.values(d.scopes).some(s=>s.error));
   const envs = [...new Set(drafts.flatMap(d=>Object.keys(d.scopes)))];
+  const includesVariables = drafts.some(d=>d.variables);
   function submit(forceReview = false) {
     if (!count || invalid || busy || reviewing) return;
     setError(""); setRequestedEnv("");
-    if (!optIn && !forceReview) { void save(); return; }
+    if (!includesVariables && !optIn && !forceReview) { void save(); return; }
     setPeer(false); setImpact(false); setReviewing(true);
   }
   const [savedVersion, setSavedVersion] = useState(0);
-  const context = {report, savedVersion, review: () => submit(true), canReview: !!count && !invalid && !busy && !reviewing, locked:busy || reviewing};
+  function discard(){
+    if(!window.confirm("Discard all pending changes?"))return;
+    drafts.forEach(d=>d.discard()); setEntries({});setError("");
+  }
+  const context = {count,summary: invalid?"Fix invalid fields":count ? "Unsaved changes · "+envs.join(", ") : "No unsaved changes",discard,report, savedVersion, review: () => submit(true), canReview: !!count && !invalid && !busy && !reviewing, locked:busy || reviewing};
   const bar = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const showBar = visible && count > 0 && !reviewing;
@@ -77,9 +88,9 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     setEntries({});
     setReviewing(false);
     setSavedVersion(v => v + 1);
-    toast.success(`Values saved for ${envs.join(", ")}.`);
+    toast.success(`${includesVariables?"Configuration":"Values"} saved for ${envs.join(", ")}.`);
     try { await onSaved(); }
-    catch { toast.warning("Values saved. Refresh the page to see the latest configuration."); }
+    catch { toast.warning("Configuration saved. Refresh the page to see the latest configuration."); }
   }
   useEffect(()=>{if(!visible || !count) {setReviewing(false);setOptIn(false);}},[visible,count]);
   async function save() {
@@ -89,7 +100,17 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
       const request: UpdateAppRequest = {};
       for (const draft of drafts) for (const [env,change] of Object.entries(draft.scopes)) {
         if (change.error) throw new Error(`Fix invalid values in ${draft.component} · ${env}.`);
-        if (!draft.appLevel && !latest.components.some(c=>c.name===draft.component)) throw new Error(`Component ${draft.component} was removed. Your draft is retained.`);
+        const component=latest.components?.find(c=>c.name===draft.component);
+        if (!draft.appLevel && !component) throw new Error(`Component ${draft.component} was removed. Your draft is retained.`);
+        if(draft.variables){
+          if(!component) throw new Error("Service unavailable.");
+          const current=effectiveComponentEnvVars(component,component.envEnvVars,env);
+          if(!deepEqual(current,change.before))throw new Error(`Variables changed for ${draft.component} · ${env}. Reload and reconcile your draft.`);
+          request.envComponentEnvVars ??= {};
+          request.envComponentEnvVars[env] ??= {};
+          request.envComponentEnvVars[env][draft.component]=draft.variables;
+          continue;
+        }
         const stored = serviceEnvValues(latest, draft.component, draft.appLevel)[env] ?? {};
         if (!deepEqual(stored,change.before)) throw new Error(`${draft.component} · ${env} changed since editing began. No changes were saved. Keep editing to reload and reconcile that draft.`);
         if (draft.appLevel) {request.envRawValues ??= {}; request.envRawValues[env]=change.after;}
@@ -107,12 +128,12 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     {showBar && <div ref={bar} className="component-draft-bar" role="region" aria-label={`Pending ${item} changes`}>
       <div>
         <details>
-          <summary className="cursor-pointer font-semibold">{count} pending {count === 1 ? "change" : "changes"} across {drafts.length} {drafts.length === 1 ? item : `${item}s`}</summary>
+          <summary className="cursor-pointer font-semibold">{count} pending {count === 1 ? "change" : "changes"} across {serviceCount} {serviceCount === 1 ? item : `${item}s`}</summary>
           <ul className="max-h-32 overflow-auto">
-            {drafts.flatMap(d => Object.keys(d.scopes).map(env => <li key={d.component + "/" + env} className="flex items-center justify-between gap-2 py-1">
-              <span>{d.component} · {env}</span>
+            {drafts.flatMap(d => Object.keys(d.scopes).map(env => <li key={d.component + "/" + env + !!d.variables} className="flex items-center justify-between gap-2 py-1">
+              <span>{d.component} · {env}{d.variables?" · Variables":""}</span>
               <button disabled={busy} aria-label={`Discard changes for ${d.component} · ${env}`} onClick={() => {
-                if (window.confirm(`Discard pending values for ${d.component} · ${env}?`)) {
+                if (window.confirm(`Discard pending changes for ${d.component} · ${env}?`)) {
                   setError("");
                   d.discard(env);
                 }
@@ -121,11 +142,11 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
           </ul>
         </details>
         <p>{envs.join(", ")}</p>{invalid && <p role="alert">Fix invalid values before saving.</p>}{error && !reviewing && <p role="alert">{error}</p>}</div>
-      <button disabled={busy} onClick={()=>{if(window.confirm(`Discard all pending ${item} value changes?`)) {setError("");drafts.forEach(d=>d.discard());setEntries({});setReviewing(false);}}}>Discard all</button>
-      <label className="flex items-center gap-2"><input type="checkbox" checked={optIn} disabled={busy} onChange={e=>setOptIn(e.target.checked)}/>Review changes before saving</label>
-      <button className="draft-primary" disabled={invalid || busy} onClick={() => submit()}>{busy ? "Saving…" : optIn ? "Review changes" : "Save changes"} ({count})</button>
+      <button disabled={busy} onClick={discard}>Discard all</button>
+      {!includesVariables && <label className="flex items-center gap-2"><input type="checkbox" checked={optIn} disabled={busy} onChange={e=>setOptIn(e.target.checked)}/>Review changes before saving</label>}
+      <button className="draft-primary" disabled={invalid || busy} onClick={() => submit()}>{busy ? "Saving…" : optIn || includesVariables ? "Review changes" : "Save changes"} ({count})</button>
     </div>}
-    {visible && reviewing && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onKeyDown={e=>{
+    {visible && reviewing && <div className="service-diff fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onKeyDown={e=>{
         if(e.key==="Escape") { e.preventDefault(); if(!busy)setReviewing(false); }
         if(e.key==="Tab") {
           const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), a[href], summary, [tabindex="0"]')).filter(el=>el.getClientRects().length);
@@ -137,18 +158,29 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
       }}>
       <section role="dialog" aria-modal="true" aria-label={reviewTitle} className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
         <h2 className="text-xl font-semibold">{reviewTitle}</h2>
-        <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. A peer review leaves active values unchanged.</p>
-        {!impact && drafts.map(d=><div key={d.component}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
-          <h3 className="mb-3 font-semibold">{d.component} · {env}</h3>
+        <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. {includesVariables?"Variable changes require direct publication.":"A peer review leaves active values unchanged."}</p>
+        {!impact && Object.entries(entries).map(([key,d])=><div key={key}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
+          <h3 className="mb-3 font-semibold">{d.component} · {env}{d.variables?" · Variables":""}</h3>
           <ValuesDiff before={change.before} after={change.after}/>
         </section>)}</div>)}
+        {includesVariables ? <div className="service-review"><button autoFocus disabled={busy} onClick={()=>setReviewing(false)}>Keep editing</button>
+          <button className="rounded-lg bg-blue-600 px-4 py-2 text-white" disabled={busy || invalid} onClick={()=>void save()}>{busy?"Publishing…":"Publish changes"}</button></div> :
         <ValuesReviewRequest peer={peer} setPeer={setPeer} impact={impact} setImpact={setImpact} onSave={save} onCancel={()=>setReviewing(false)} invalid={invalid} onApplied={finishSave} project={data.project} app={data.name} drafts={drafts} busy={busy} setBusy={setBusy} onRequested={env => {
           toast.success(`Review requested for ${env}. Active values are unchanged.`);
           drafts.forEach(d => d.discard());
           setEntries({}); setReviewing(false); setError(""); setRequestedEnv(env);
-        }} />
+        }} />}
         {error && <p role="alert" className="my-3 text-sm text-red-700">{error}</p>}
       </section>
     </div>}
   </ComponentDraftContext.Provider>;
+}
+
+
+export function ServiceDraftFooter(){
+ const workspace=useContext(ComponentDraftContext);
+ if(!workspace)return null;
+ return <footer className="service-review"><span className="flex-1">{workspace.summary}</span>
+ <button type="button" disabled={workspace.locked||!workspace.count} onClick={workspace.discard} className="rounded-lg border border-slate-200 px-4 py-2 disabled:opacity-50">Discard</button>
+ <button type="button" disabled={!workspace.canReview} onClick={workspace.review} className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">Review changes →</button></footer>
 }
