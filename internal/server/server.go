@@ -867,7 +867,7 @@ func New(cfg Config) *Server {
 		th.registerRoutes(mux)
 		if cfg.OrgProvider != nil {
 			rh := &rbacHandler{auth: ah, orgStore: cfg.OrgProvider, authz: cfg.Authorizer}
-			(&assistantHandler{config: cfg.Assistant, mux: mux, templates: th, auditor: auditor}).register(ah, rh)
+			(&assistantHandler{org: cfg.OrgProvider, credentials: platformStore(cfg.VaultStore), config: cfg.Assistant, mux: mux, templates: th, auditor: auditor}).register(ah, rh)
 		}
 		cfg.Logger.Info("template endpoints enabled", "count", len(cfg.Templates))
 	}

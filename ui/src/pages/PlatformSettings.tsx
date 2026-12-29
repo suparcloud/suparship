@@ -283,7 +283,7 @@ function ExportConfig() {
           </code>{" "}
           under <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">extraObjects</code> —
           encrypted for this cluster&apos;s controller, so the file is safe to
-          commit to git.
+          commit to git. AI keys stored in Vault or 1Password stay there. Both downloads include their reference.
         </p>
         <div className="mt-4 flex flex-wrap gap-3">
           <button

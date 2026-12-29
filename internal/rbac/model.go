@@ -200,6 +200,7 @@ type Org struct {
 	Name         string          `yaml:"name"`
 	DisplayName  string          `yaml:"displayName"`
 	CreatedAt    string          `yaml:"createdAt,omitempty"`
+	AI           *AIConfig       `yaml:"ai,omitempty"`
 	// SchemaVersion is the org-config schema version this record was written
 	// with (version.Schema). Stamped on save; compared on startup to detect an
 	// upgrade across a breaking config change. Empty = pre-versioning.
@@ -540,4 +541,11 @@ func (o *Org) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("marshaling org config: %w", err)
 	}
 	return data, nil
+}
+
+// AIConfig references a platform item in the selected global secrets backend.
+type AIConfig struct {
+	Model         string `yaml:"model" json:"model"`
+	Provider      string `yaml:"provider" json:"provider"`
+	CredentialRef string `yaml:"credentialRef" json:"credentialRef"`
 }

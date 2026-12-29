@@ -94,6 +94,7 @@ type helmValues struct {
 	Auth          *helmAuth          `json:"auth,omitempty"`
 	Teams         []helmTeam         `json:"teams,omitempty"`
 	RoleBindings  []helmRoleBinding  `json:"roleBindings,omitempty"`
+	AI            *rbac.AIConfig     `json:"ai,omitempty"`
 	// ExtraObjects carries the platform's credential Secrets sealed against
 	// the tooling cluster's sealed-secrets certificate (includeSecrets=1).
 	// Safe to commit: only that controller's private key can decrypt them.
@@ -282,6 +283,7 @@ func (h *exportHandler) collectOrg(ctx context.Context, vals *helmValues) {
 		h.logger.Warn("export: could not read org", "error", err)
 		return
 	}
+	vals.AI = org.AI
 	vals.Org = helmOrg{
 		Name:            org.Name,
 		DisplayName:     org.DisplayName,
@@ -479,10 +481,19 @@ func (h *exportHandler) collectExtraObjects(ctx context.Context, vals *helmValue
 		return err
 	}
 
-	const ns = "suparship-system"
+	type target struct{ ns, name string }
+	var targets []target
 	for _, name := range h.credentialSecretNames(ctx) {
+		targets = append(targets, target{"suparship-system", name})
+	}
+	if vals.AI != nil && vals.Secrets.Backend == string(secrets.BackendK8s) {
+		scope := secrets.GlobalScope()
+		targets = append(targets, target{secrets.VaultName(scope), secrets.ItemName(scope, secrets.TierPlatform, vals.AI.CredentialRef)})
+	}
+	for _, item := range targets {
+		ns, name := item.ns, item.name
 		sec, err := h.kubeClient.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) && ns == "suparship-system" {
 			vals.skippedSecrets = append(vals.skippedSecrets, name)
 			continue
 		}
@@ -683,6 +694,14 @@ func toYAML(v helmValues) string {
 		}
 	}
 
+	if v.AI != nil {
+		if v.Secrets.Backend == string(secrets.BackendK8s) {
+			b.WriteString("\n# Ensure the " + secrets.GlobalVaultName() + " namespace exists before restoring AI credentials.\n")
+		} else {
+			b.WriteString("\n# Reconnect the external secrets backend to resolve this AI credential.\n")
+		}
+		b.WriteString(fmt.Sprintf("\nai:\n  provider: %s\n  model: %s\n  credentialRef: %s\n", yamlQ(v.AI.Provider), yamlQ(v.AI.Model), yamlQ(v.AI.CredentialRef)))
+	}
 	if v.Registry != nil {
 		b.WriteString("\nregistry:\n")
 		b.WriteString(fmt.Sprintf("  enabled: %t\n", v.Registry.Enabled))

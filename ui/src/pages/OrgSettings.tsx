@@ -2,6 +2,7 @@ import { OrgChangeReviewSettings } from "../components/ChangeReviewSettings";
 import { OrgIntegrationSettings } from "../components/IntegrationSettings";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { AICredentials } from "./AICredentials";
 import { toast } from "sonner";
 
 import {
@@ -2636,6 +2637,7 @@ function MigrationPanel(_props: { config: SecretBackendConfig }) {
 type OrgTab =
   | "general"
   | "environments"
+  | "ai"
   | "secrets"
   | "variables"
   | "routing"
@@ -2650,6 +2652,7 @@ const ORG_TABS: Array<{ id: OrgTab; label: string }> = [
   { id: "change-reviews", label: "Change reviews" },
   { id: "environments", label: "Environments" },
   { id: "secrets", label: "Secrets backend" },
+  { id: "ai", label: "AI credentials" },
   { id: "variables", label: "Variables & secrets" },
   { id: "routing", label: "Routing" },
   { id: "naming", label: "Naming" },
@@ -2848,6 +2851,7 @@ export function OrgSettings() {
 
         {tab === "environments" && <OrgEnvironmentsSection />}
 
+        {tab === "ai" && <AICredentials />}
         {tab === "secrets" && <SecretsBackendSection />}
 
         {tab === "variables" && (

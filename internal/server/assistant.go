@@ -19,6 +19,8 @@ import (
 	"github.com/suparcloud/suparship/internal/assistant"
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/kube"
+	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/secrets"
 	"github.com/suparcloud/suparship/internal/tpl"
 )
 
@@ -38,13 +40,15 @@ type assistantProposal struct {
 	Fields           []ValueFieldDTO `json:"fields"`
 }
 type assistantHandler struct {
-	config    assistant.Config
-	mux       *http.ServeMux
-	templates *templateHandler
-	auditor   audit.Auditor
-	mu        sync.Mutex
-	active    map[string]bool
-	last      map[string]time.Time
+	org         rbac.OrgProvider
+	credentials secrets.PlatformCredentialStore
+	config      assistant.Config
+	mux         *http.ServeMux
+	templates   *templateHandler
+	auditor     audit.Auditor
+	mu          sync.Mutex
+	active      map[string]bool
+	last        map[string]time.Time
 }
 
 var assistantID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}$`)
@@ -53,7 +57,7 @@ func (h *assistantHandler) register(ah *authHandler, rh *rbacHandler) {
 	h.active = map[string]bool{}
 	h.last = map[string]time.Time{}
 	h.mux.HandleFunc("GET /api/v1/assistant/status", ah.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"providers": h.config.Providers})
+		writeJSON(w, 200, map[string]any{"providers": h.activeConfig(r.Context()).Providers})
 	}))
 	h.mux.HandleFunc("POST /api/v1/assistant/chat", ah.requireAuth(h.chat))
 	h.mux.HandleFunc("POST /api/v1/assistant/template-form", ah.requireAuth(rh.requireOrgAdmin(h.saveForm)))
@@ -98,7 +102,8 @@ func (h *assistantHandler) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	configured := false
-	for _, p := range h.config.Providers {
+	cfg := h.activeConfig(r.Context())
+	for _, p := range cfg.Providers {
 		if p.Name == req.Provider {
 			configured = true
 		}
@@ -134,7 +139,7 @@ func (h *assistantHandler) chat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, errorResponse{Error: "context is unavailable or you do not have access; select another resource"})
 		return
 	}
-	result, err := h.config.Generate(ctx, req.Provider, req.Messages, resource)
+	result, err := cfg.Generate(ctx, req.Provider, req.Messages, resource)
 	if err != nil {
 		recordAudit(ctx, h.auditor, "assistant.chat", req.Context.Project, req.Context.Page, audit.ResultError, nil)
 		writeJSON(w, 502, errorResponse{Error: err.Error()})
@@ -501,4 +506,30 @@ func (h *assistantHandler) saveForm(w http.ResponseWriter, r *http.Request) {
 	mirrorTemplateConfig(r.Context(), h.templates.mirror, h.templates.logger, "assistant template form "+req.Template)
 	recordAudit(r.Context(), h.auditor, "assistant.template_form.save", "", req.Template, audit.ResultSuccess, nil)
 	writeJSON(w, 200, map[string]bool{"saved": true})
+}
+
+// Explicit org settings supersede environment credentials. Never fall back
+// to an unrelated key if the selected backend is unavailable.
+func (h *assistantHandler) activeConfig(ctx context.Context) assistant.Config {
+	if h.org == nil {
+		return h.config
+	}
+	org, err := h.org.GetOrg(ctx)
+	if err != nil || org == nil {
+		return assistant.Config{}
+	}
+	if org.AI == nil {
+		return h.config
+	}
+	ai := org.AI
+	if h.credentials == nil || ai.Model == "" || (ai.Provider != "openai" && ai.Provider != "claude") || ai.CredentialRef != "ai-"+ai.Provider {
+		return assistant.Config{}
+	}
+	data, err := h.credentials.LoadPlatformCredentials(ctx, ai.CredentialRef)
+	if err != nil || len(data["apiKey"]) == 0 {
+		return assistant.Config{}
+	}
+	cfg := h.config
+	cfg.Providers = []assistant.Provider{{Name: ai.Provider, Model: ai.Model, Key: string(data["apiKey"])}}
+	return cfg
 }

@@ -422,3 +422,7 @@ assistant:
   existingSecret: ""
   openaiModel: ""
   claudeModel: ""
+
+# Optional platform credential reference in the global secrets backend.
+# ai: {provider: openai, model: your-model-id, credentialRef: ai-openai}
+ai: {}
