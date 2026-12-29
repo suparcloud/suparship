@@ -1005,6 +1005,23 @@ func (p *Publisher) pruneComponentProjections(repoDir string, env AppPublishEnv,
 	return nil
 }
 
+// componentPublishTagKeys includes template-resolved bindings as well as explicit
+// selections, so automatic CD bindings receive the same preservation and pinning.
+func componentPublishTagKeys(c domain.ComponentSpec, env AppPublishEnv) []string {
+	keys := componentImageTagKeys(c.Images)
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	for _, img := range env.ComponentTemplateImages[c.Name] {
+		if img.TagKey != "" && !seen[img.TagKey] {
+			keys = append(keys, img.TagKey)
+			seen[img.TagKey] = true
+		}
+	}
+	return keys
+}
+
 func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	orgName := p.cfg.OrgName
 	if orgName == "" {
@@ -1082,20 +1099,80 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		// re-applies the promoted tag instead of resetting it to the overlay seed
 		// (the composed analog of the single-source preserveTag). Keyed
 		// cluster → component → tagKey → tag.
+		//
+		// The committed values may sit in a different layout than the one about to
+		// be written: a single-target env keeps them under {project}/{app}/, a
+		// fan-out env under _clusters/{cluster}/. When the cluster selection grows
+		// from one to several (or shrinks back), or a cluster joins an existing
+		// fan-out, the target's own path has nothing yet, so fall back to the
+		// previous layout and then to a sibling cluster of the same env, which
+		// carries the same promoted freight. Without this the publish silently
+		// resets every component's tag to the overlay seed (often "").
+		priorValuePaths := func(target, comp string) []string {
+			clusterPath := func(cluster string) string {
+				return p.appEnvDir(repoDir, env, "_clusters", cluster, app.ProjectName, app.Name, "components", comp, "values.yaml")
+			}
+			var paths []string
+			seen := map[string]bool{}
+			add := func(path string) {
+				if !seen[path] {
+					seen[path] = true
+					paths = append(paths, path)
+				}
+			}
+			add(p.appEnvDir(repoDir, env, compValueParts(target, comp)...))
+			if fanOut {
+				add(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components", comp, "values.yaml"))
+			} else if target != "" {
+				add(clusterPath(target))
+			}
+			siblings, _ := filepath.Glob(clusterPath("*"))
+			sort.Strings(siblings)
+			for _, s := range siblings {
+				add(s)
+			}
+			return paths
+		}
 		preservedTags := map[string]map[string]map[string]string{}
+		previousValues := map[string]map[string]map[string]any{}
 		if app.Spec.CD.Managed {
 			for _, target := range targets {
 				for _, c := range app.Spec.ComposedComponents() {
-					vp := p.appEnvDir(repoDir, env, compValueParts(target.Name, c.Name)...)
-					for _, img := range c.Images {
-						if tag := existingImageTag(vp, img.TagKey); tag != "" {
+					candidates := priorValuePaths(target.Name, c.Name)
+					for _, vp := range candidates {
+						raw, err := os.ReadFile(vp)
+						if os.IsNotExist(err) {
+							continue
+						}
+						if err != nil {
+							return fmt.Errorf("read existing component values: %w", err)
+						}
+						var values map[string]any
+						if err := yaml.Unmarshal(raw, &values); err != nil {
+							return fmt.Errorf("read existing component values: %w", err)
+						}
+						if previousValues[target.Name] == nil {
+							previousValues[target.Name] = map[string]map[string]any{}
+						}
+						previousValues[target.Name][c.Name] = values
+						break
+					}
+
+					for _, tagKey := range componentPublishTagKeys(c, env) {
+						tag := ""
+						for _, vp := range candidates {
+							if tag = existingImageTag(vp, tagKey); tag != "" {
+								break
+							}
+						}
+						if tag != "" {
 							if preservedTags[target.Name] == nil {
 								preservedTags[target.Name] = map[string]map[string]string{}
 							}
 							if preservedTags[target.Name][c.Name] == nil {
 								preservedTags[target.Name][c.Name] = map[string]string{}
 							}
-							preservedTags[target.Name][c.Name][img.TagKey] = tag
+							preservedTags[target.Name][c.Name][tagKey] = tag
 						}
 					}
 				}
@@ -1260,10 +1337,13 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 				// Pin wins over the preserved/promoted tag: freeze each of this
 				// component's image tag key(s) to the pinned tag so a republish (or a
 				// newer promoted image) can't override the pin until it's cleared.
-				if pinnedTag != "" && len(c.Images) > 0 {
-					for _, img := range c.Images {
-						setStringAtPath(overlay, img.TagKey, pinnedTag)
+				if pinnedTag != "" {
+					for _, tagKey := range componentPublishTagKeys(c, env) {
+						setStringAtPath(overlay, tagKey, pinnedTag)
 					}
+				}
+				if key := clearedImageTag(previousValues[target.Name][c.Name], overlay, ""); key != "" {
+					return fmt.Errorf("refusing to clear image tag %s for component %q in %s; save its image binding in Images (CD pull) or set an explicit image tag", key, c.Name, env.EnvName)
 				}
 				// Suspend: toggle this component's suspend key on. Only written when
 				// suspended, so resume drops back to the chart default (running). Use the

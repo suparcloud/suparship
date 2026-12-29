@@ -197,3 +197,69 @@ func TestAutoPromotionRepairsFailedWriteOfCurrentRelease(t *testing.T) {
 		t.Fatalf("failed deployment cannot recover: %q %v", selected, err)
 	}
 }
+
+// demoKargoNS is the Kargo namespace of the "demo" project the redeploy tests use.
+var demoKargoNS = kargoNamespaceForProject("demo")
+
+// Redeploy must submit a fresh Promotion of the current release even when that
+// release already succeeded (the ordinary promote path returns the old one),
+// reuse its own attempt while it runs, and refuse while another release runs.
+func TestRedeployCurrentRelease(t *testing.T) {
+	ctx := context.Background()
+	store, dyn := newKargoStore(t, stageCR("shop-prod", demoKargoNS, "release-a", sampleSteps()))
+	setPhase := func(name, phase string) {
+		t.Helper()
+		obj, err := dyn.Resource(kargoPromotionGVR).Namespace(demoKargoNS).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = unstructured.SetNestedField(obj.Object, phase, "status", "phase")
+		if _, err = dyn.Resource(kargoPromotionGVR).Namespace(demoKargoNS).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// release-a reached prod through an ordinary promotion that succeeded.
+	name, _, err := store.verifiedPromotionAttempt(ctx, demoKargoNS, "shop-prod", "release-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.submitPromotion(ctx, demoKargoNS, "demo", "shop", "prod", "shop-prod", "release-a", name); err != nil {
+		t.Fatal(err)
+	}
+	setPhase(name, "Succeeded")
+
+	redeploy, err := store.RedeployCurrentRelease(ctx, "demo", "shop", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if redeploy.Name == name || redeploy.Freight != "release-a" {
+		t.Fatalf("redeploy = %+v, want a new promotion of release-a (previous %s)", redeploy, name)
+	}
+
+	// While it runs, a repeated request returns the same attempt.
+	again, err := store.RedeployCurrentRelease(ctx, "demo", "shop", "prod")
+	if err != nil || again.Name != redeploy.Name {
+		t.Fatalf("repeat while active = %+v %v, want %s", again, err, redeploy.Name)
+	}
+
+	// Another release in flight blocks the redeploy.
+	setPhase(redeploy.Name, "Succeeded")
+	other, _, err := store.verifiedPromotionAttempt(ctx, demoKargoNS, "shop-prod", "release-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.submitPromotion(ctx, demoKargoNS, "demo", "shop", "prod", "shop-prod", "release-b", other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.RedeployCurrentRelease(ctx, "demo", "shop", "prod"); !errors.Is(err, ErrPromotionBusy) {
+		t.Fatalf("redeploy during another release = %v, want ErrPromotionBusy", err)
+	}
+}
+
+func TestRedeployCurrentReleaseWithoutFreight(t *testing.T) {
+	store, _ := newKargoStore(t, stageCR("shop-prod", demoKargoNS, "", sampleSteps()))
+	if _, err := store.RedeployCurrentRelease(context.Background(), "demo", "shop", "prod"); !errors.Is(err, ErrKargoNoFreight) {
+		t.Fatalf("err = %v, want ErrKargoNoFreight", err)
+	}
+}

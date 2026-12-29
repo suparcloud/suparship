@@ -52,6 +52,53 @@ func (s *KargoStore) PromoteVerifiedRelease(ctx context.Context, project, app, s
 	return s.submitPromotion(ctx, ns, project, app, target, targetName, freight, name)
 }
 
+// RedeployCurrentRelease re-runs the target Stage's promotion steps for the
+// freight it already holds. PromoteVerifiedRelease treats that freight as done
+// and returns the earlier Promotion, which is right for an ordinary promote but
+// leaves no way to repair a destination whose Git values lost the promoted tag
+// (for example after a layout change). This always submits a fresh Promotion,
+// unless one for the same freight is already running.
+func (s *KargoStore) RedeployCurrentRelease(ctx context.Context, project, app, target string) (*KargoPromotionInfo, error) {
+	ns := kargoNamespaceForProject(project)
+	targetName := kargoStageName(app, target)
+	freight, err := s.getCurrentFreight(ctx, ns, targetName)
+	if err != nil {
+		return nil, err
+	}
+	if freight == "" {
+		return nil, ErrKargoNoFreight
+	}
+	list, err := s.dynamic.Resource(kargoPromotionGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("read active promotions: %w", err)
+	}
+	latestAttemptName := ""
+	for _, item := range list.Items {
+		stage, _, _ := unstructured.NestedString(item.Object, "spec", "stage")
+		if stage != targetName {
+			continue
+		}
+		if item.GetName() > latestAttemptName {
+			latestAttemptName = item.GetName()
+		}
+		phase, _, _ := unstructured.NestedString(item.Object, "status", "phase")
+		switch phase {
+		case "Succeeded", "Failed", "Errored", "Aborted":
+			continue
+		}
+		selected, _, _ := unstructured.NestedString(item.Object, "spec", "freight")
+		if selected != freight {
+			return nil, ErrPromotionBusy
+		}
+		return &KargoPromotionInfo{Name: item.GetName(), Stage: targetName, Freight: freight, Phase: phase}, nil
+	}
+	name, err := s.reservePromotionName(ctx, ns, targetName, freight, latestAttemptName)
+	if err != nil {
+		return nil, err
+	}
+	return s.submitPromotion(ctx, ns, project, app, target, targetName, freight, name)
+}
+
 // ResolveVerifiedRelease validates before any target preparation is written.
 func (s *KargoStore) ResolveVerifiedRelease(ctx context.Context, project, app, source, target, freight string) (string, error) {
 	if freight == "" {

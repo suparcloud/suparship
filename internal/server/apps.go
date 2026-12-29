@@ -660,6 +660,10 @@ type AppPromoteRequest struct {
 	// Freight selects an immutable release already verified upstream.
 	Freight           string `json:"freight,omitempty"`
 	TargetEnvironment string `json:"targetEnvironment"`
+	// Redeploy re-runs the promotion of the release the target environment
+	// already holds, rewriting its image tags in Git. Use it to repair an
+	// environment whose values lost the promoted tag. Freight must be empty.
+	Redeploy bool `json:"redeploy,omitempty"`
 }
 
 // KargoPromotionDTO describes a Kargo Promotion CR created by the promote endpoint.

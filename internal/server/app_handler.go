@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -999,9 +1000,11 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := ah.validateReleaseValidation(r.Context(), app, validationEnvs); err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
-		return
+	if !previewValuesOnly(req) {
+		if err := ah.validateReleaseValidation(r.Context(), app, validationEnvs); err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
+			return
+		}
 	}
 	if (prevCD.ReleaseValidationManaged != app.Spec.CD.ReleaseValidationManaged || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode) && ah.kargoPipelineReader != nil {
 		stages, err := ah.kargoPipelineReader.ListAppStageStatuses(r.Context(), projectName, appName)
@@ -1057,8 +1060,30 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			if len(stableEnvs) == 0 {
 				stableEnvs = ah.stableEnvsFromOrg(ctx, app)
 			}
-			ah.ensureAppNamespaces(ctx, app, stableEnvs)
-			if err := ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs); err != nil {
+			var publishErr error
+			if previewValuesOnly(req) {
+				var targets []PreviewPublishTarget
+				for _, env := range allEnvs {
+					if env.EnvType != domain.AppEnvPreview {
+						continue
+					}
+					if env.Release == nil || env.Release.Tag == "" || env.BaseEnv == "" {
+						publishErr = fmt.Errorf("preview %s is missing its base environment or image tag", env.EnvName)
+						break
+					}
+					targets = append(targets, PreviewPublishTarget{App: app, Preview: &domain.EnvironmentInstance{
+						AppName: app.Name, ProjectName: app.ProjectName, EnvName: env.EnvName,
+						EnvType: domain.AppEnvPreview, Namespace: env.Namespace,
+					}, BaseEnv: env.BaseEnv, ImageTag: env.Release.Tag})
+				}
+				if publishErr == nil {
+					publishErr = ah.publishPreviewsBatch(ctx, targets)
+				}
+			} else {
+				ah.ensureAppNamespaces(ctx, app, stableEnvs)
+				publishErr = ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs)
+			}
+			if err := publishErr; err != nil {
 				app.Spec.Values, app.Spec.DisplayName, app.Spec.Description = prevValues, prevDisplay, prevDesc
 				app.Spec.EnvironmentDefaults = prevEnvDefaults
 				app.Spec.RawValues = prevRawValues
@@ -1082,7 +1107,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		savedEnvs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
 		return http.StatusOK, updateAppResponse{App: appToDetailDTO(saved, savedEnvs)}, nil
 	}
-	if prevCD.EphemeralValidation() {
+	if prevCD.EphemeralValidation() && !previewValuesOnly(req) {
 		original := op
 		op = func(ctx context.Context) (int, any, error) {
 			controller, ok := ah.kargoPromoter.(validationRunController)
@@ -3961,6 +3986,21 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "targetEnvironment is required"})
 		return
 	}
+	if req.Redeploy {
+		if req.Freight != "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "redeploy re-runs the current release; do not set freight"})
+			return
+		}
+		resp, err := ah.redeployAppEnv(r.Context(), projectName, appName, req.TargetEnvironment)
+		if err != nil {
+			writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
+			return
+		}
+		recordAudit(r.Context(), ah.auditor, "app.redeploy", projectName, appName, audit.ResultSuccess,
+			map[string]string{"env": req.TargetEnvironment, "freight": resp.KargoPromotion.Freight})
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 
 	resp, err := ah.promoteAppEnv(r.Context(), projectName, appName, req.TargetEnvironment, req.Freight)
 	if err != nil {
@@ -3970,6 +4010,45 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 	recordAudit(r.Context(), ah.auditor, "app.promote", projectName, appName, audit.ResultSuccess,
 		map[string]string{"to": req.TargetEnvironment})
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// redeployAppEnv re-runs the Kargo promotion of the release targetEnvName
+// already holds. Kargo rewrites the environment's image tags in Git through the
+// stage's normal steps, so this repairs values that lost the promoted tag
+// without anyone editing the GitOps repo by hand.
+func (ah *appHandler) redeployAppEnv(ctx context.Context, projectName, appName, targetEnvName string) (*AppPromoteResponse, error) {
+	app, err := ah.appStore.GetApp(ctx, projectName, appName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: app %q not found in project %q", errPromoteAppNotFound, appName, projectName)
+	}
+	if app.Spec.IsDirect() {
+		return nil, fmt.Errorf("%w: direct-delivery apps deploy each environment from its values; redeploy is disabled", errPromoteBadRequest)
+	}
+	targetEnv, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, targetEnvName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: environment %q not found for app %q", errPromoteBadRequest, targetEnvName, appName)
+	}
+	if targetEnv.EnvType == domain.AppEnvPreview {
+		return nil, fmt.Errorf("%w: cannot redeploy a preview environment", errPromoteBadRequest)
+	}
+	if ov := app.Spec.EnvironmentDefaults[targetEnvName]; ov.PinnedFrom != "" {
+		return nil, fmt.Errorf("%w: environment %q is pinned to %s; unpin it first", errPromoteBadRequest, targetEnvName, pinLabel(ov.PinnedFrom, ov.PinnedImageTag))
+	}
+	redeployer, ok := ah.kargoPromoter.(currentReleaseRedeployer)
+	if !ok {
+		return nil, fmt.Errorf("%w: redeploying the current release requires Kargo", errPromoteBadRequest)
+	}
+	result, err := redeployer.RedeployCurrentRelease(ctx, projectName, appName, targetEnvName)
+	if err != nil {
+		if errors.Is(err, kube.ErrKargoNoFreight) {
+			return nil, fmt.Errorf("%w: %s has no promoted release to redeploy", errPromoteBadRequest, targetEnvName)
+		}
+		return nil, fmt.Errorf("redeploy current release: %w", err)
+	}
+	return &AppPromoteResponse{Project: projectName, App: appName, Source: targetEnvName,
+		Destination: targetEnvName, Namespace: targetEnv.Namespace, Mechanism: "kargo",
+		Message:        "Redeploy of the current release queued",
+		KargoPromotion: &KargoPromotionDTO{Name: result.Name, Stage: result.Stage, Freight: result.Freight, Phase: result.Phase}}, nil
 }
 
 // Sentinels let the per-app HTTP handler map promoteAppEnv failures back to the
@@ -4702,7 +4781,11 @@ func mergeRuntime(dst, src *runtime.RuntimeInfo) {
 	if dst.Image == "" {
 		dst.Image = src.Image
 	}
-	dst.IngressURLs = append(dst.IngressURLs, src.IngressURLs...)
+	for _, url := range src.IngressURLs {
+		if !slices.Contains(dst.IngressURLs, url) {
+			dst.IngressURLs = append(dst.IngressURLs, url)
+		}
+	}
 }
 
 // applyComponentRuntimes aggregates per-component infos into the env-level status

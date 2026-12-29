@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Scope preview-band values and variable saves to preview publication, avoiding
+  unrelated ephemeral-validation locks and stable environment publication.
+
+- Discover Manage components CD images across editable environments so saving
+  release-validation settings does not drop base-only image bindings. Block saves
+  during failed or pending discovery instead of treating failures as empty results.
+
+- Reject composed CD publishes that replace an existing image tag with an empty
+  tag for the same repository, even when an image binding is missing.
+
+- Detect incomplete component bindings behind a checked shared image rule and
+  enable Save to apply that rule to every listed component.
+
+- Preserve template-resolved component image tags during Sync to Git and apply
+  stable-environment pins to those bindings, preventing empty overlay tags from
+  replacing promoted or pinned releases.
+
 - Reduce generated Kargo Warehouse discovery polling to one minute and refresh
   validation manifest owners during preparation, activation and cleanup, avoiding
   multi-minute Argo CD polling waits without bypassing release checks.
