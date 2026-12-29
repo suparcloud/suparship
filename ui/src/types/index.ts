@@ -646,6 +646,7 @@ export interface ComponentSummary {
   images?: ComponentImage[];
   /** Stateful (a database/cache): its own prune-disabled Application. */
   stateful?: boolean;
+ releaseValidationDataPolicy?: "retain" | "disposable" | "";
 }
 
 // ComponentEnvOverride is one environment's override of a component's
@@ -792,6 +793,7 @@ export interface AppDetail {
 // tag-keys Kargo manages are declared by the template's image slots; the
 // repository each slot watches is bound per-app via AppImageBinding.
 export interface CDConfig {
+  releaseValidationManaged?: boolean;
   releaseValidationEnvironment?: string;
   releaseValidationMode?: "persistent" | "ephemeral" | "";
   /** Read-only target-to-source edges. Empty sources receive main builds. */
@@ -1014,6 +1016,7 @@ export interface ComponentCreate {
   images?: ComponentImage[];
   /** Stateful (a database/cache): renders as its own prune-disabled Application. */
   stateful?: boolean;
+ releaseValidationDataPolicy?: "retain" | "disposable" | "";
   /** Override preview inclusion. Omit for the type default (web/worker on;
    *  stateful + job/cron off). */
   previewEnabled?: boolean;

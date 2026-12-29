@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Temporary data in release validation
+
+- Allow explicit per-component temporary data policies only in ephemeral release
+  validation, with validation-only chart values and rendered storage checks.
+- Keep staging, production and persistent validation storage protection unchanged.
+- Wait for stateful child Applications to disappear before reusing validation capacity.
+
 ### Background UI reads (beta)
 
 - Serve dashboard, app, environment, history, configuration and cluster views
@@ -14,6 +21,13 @@
 - Add latency/recovery fixtures, a real Tilt rehearsal script, and
   [read-model operations](docs/read-model.md).
   API consumers must handle cold-read `503`/`Retry-After` responses.
+
+### Managed release validation
+
+- Add preview-style managed release validation: reuse base cluster and configuration
+  in a dedicated namespace, with independent secret overrides, validation hostnames,
+  ephemeral workloads, and no separate environment or cluster registration.
+
 
 ### Optional ephemeral release validation
 

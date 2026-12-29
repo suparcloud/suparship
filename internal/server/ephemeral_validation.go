@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/suparcloud/suparship/internal/kube"
 	"log/slog"
 	"time"
 
@@ -63,8 +65,16 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 		}
 		names := []string{}
 		for _, a := range ah.argoAppNamesForEnv(ctx, app.ProjectName, app.Name, envName) {
-			names = append(names, a.name)
+			if !app.Spec.IsComposed() || len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+				names = append(names, a.name)
+			}
+			if app.Spec.IsComposed() {
+				for _, c := range app.Spec.StatefulComponents() {
+					names = append(names, a.name+"-"+c.Name)
+				}
+			}
 		}
+
 		return advanceValidationRun(ctx, run, observation, time.Now(), validationRunActions{
 			paused: app.Spec.EnvironmentDefaults[envName].PinnedFrom != "" || (app.Spec.EnvironmentDefaults[envName].Suspend != nil && *app.Spec.EnvironmentDefaults[envName].Suspend),
 			next: func() (string, time.Time, error) {
@@ -77,6 +87,13 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 			},
 		})
 	})
+	if errors.Is(err, kube.ErrValidationStageMissing) {
+		// Recover persisted settings after an interrupted initial publication.
+		// PublishApp preserves dormancy; it cannot activate an unverified image.
+		if envs, listErr := ah.appStore.ListAppEnvironments(ctx, app.ProjectName, app.Name); listErr == nil {
+			err = ah.gitOpsPublisher.PublishApp(ctx, app, envs)
+		}
+	}
 	if err != nil {
 		slog.Debug("ephemeral validation: retrying lifecycle", "project", app.ProjectName, "app", app.Name, "err", err)
 	}

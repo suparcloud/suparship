@@ -267,15 +267,16 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cs := domain.ComponentSpec{
-			Name:           c.Name,
-			Type:           ct,
-			Enabled:        c.Enabled,
-			ExposeMode:     mode,
-			Values:         c.Values,
-			InheritAppVars: c.InheritAppVars,
-			Images:         componentImagesFromDTO(c.Images),
-			Stateful:       c.Stateful,
-			PreviewEnabled: c.PreviewEnabled,
+			Name:                        c.Name,
+			Type:                        ct,
+			Enabled:                     c.Enabled,
+			ExposeMode:                  mode,
+			Values:                      c.Values,
+			InheritAppVars:              c.InheritAppVars,
+			Images:                      componentImagesFromDTO(c.Images),
+			Stateful:                    c.Stateful,
+			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
+			PreviewEnabled:              c.PreviewEnabled,
 		}
 		for _, e := range c.EnvVars {
 			cs.EnvVars = append(cs.EnvVars, domain.ComponentEnvVar{
@@ -788,17 +789,44 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		app.Spec.EnvironmentDefaults = ed
 	}
+	if req.ComponentValidationPolicies != nil {
+		components := append([]domain.ComponentSpec(nil), app.Spec.Components...)
+		for name, policy := range req.ComponentValidationPolicies {
+			found := false
+			for i := range components {
+				if components[i].Name == name {
+					found = true
+					components[i].ReleaseValidationDataPolicy = policy
+					break
+				}
+			}
+			if !found {
+				writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "unknown component: " + name})
+				return
+			}
+		}
+		app.Spec.Components = components
+	}
 	if req.CD != nil {
 		if err := validateVerificationConfig(req.CD); err != nil {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 			return
 		}
 		cd := cdConfigFromDTO(req.CD)
+		if req.CD.ReleaseValidationManaged == nil {
+			cd.ReleaseValidationManaged = app.Spec.CD.ReleaseValidationManaged
+		}
 		if req.CD.ReleaseValidationMode == nil {
 			cd.ReleaseValidationMode = app.Spec.CD.ReleaseValidationMode
 		}
 		if req.CD.ReleaseValidationEnvironment == nil {
 			cd.ReleaseValidationEnvironment = app.Spec.CD.ReleaseValidationEnvironment
+		}
+		if cd.ReleaseValidationManaged {
+			cd.ReleaseValidationEnvironment = domain.ManagedValidationEnv
+			if cd.ReleaseValidationMode == "" {
+				cd.ReleaseValidationMode = "ephemeral"
+			}
 		}
 		if req.CD.Verification == nil {
 			cd.Verification = app.Spec.CD.Verification
@@ -919,6 +947,26 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		app.Spec.EnvironmentDefaults = ed
 	}
 
+	if prevCD.ManagedValidation() || app.Spec.CD.ManagedValidation() {
+		defaults := make(map[string]domain.EnvironmentOverride, len(app.Spec.EnvironmentDefaults))
+		for k, v := range app.Spec.EnvironmentDefaults {
+			defaults[k] = v
+		}
+		app.Spec.EnvironmentDefaults = defaults
+	}
+	if prevCD.ManagedValidation() && !app.Spec.CD.ManagedValidation() {
+		ov := app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv]
+		disabled := false
+		ov.Deploy = &disabled
+		app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv] = ov
+	} else if app.Spec.CD.ManagedValidation() {
+		if app.Spec.EnvironmentDefaults == nil {
+			app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
+		}
+		ov := app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv]
+		ov.Deploy = nil
+		app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv] = ov
+	}
 	validationEnvs, err := ah.appStore.ListAppEnvironments(r.Context(), projectName, appName)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "could not read deployment environments"})
@@ -932,7 +980,15 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				found = true
 			}
 		}
-		if !found {
+		if !found && app.Spec.CD.ManagedValidation() {
+			base := domain.BaseEnvironment(validationEnvs, name)
+			if base == nil {
+				writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "release validation requires a base environment"})
+				return
+			}
+			addedValidationEnv = &domain.AppEnvironment{AppName: app.Name, ProjectName: app.ProjectName, EnvName: name, EnvType: domain.AppEnvStaging, Order: base.Order + 1, BaseEnv: base.EnvName, Namespace: domain.ValidationIdentity(app.ProjectName, app.Name)}
+			validationEnvs = append(validationEnvs, addedValidationEnv)
+		} else if !found {
 			for _, env := range ah.stableEnvsFromOrg(r.Context(), app) {
 				if env.EnvName == name {
 					addedValidationEnv = env
@@ -946,7 +1002,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
 		return
 	}
-	if (prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode) && ah.kargoPipelineReader != nil {
+	if (prevCD.ReleaseValidationManaged != app.Spec.CD.ReleaseValidationManaged || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode) && ah.kargoPipelineReader != nil {
 		stages, err := ah.kargoPipelineReader.ListAppStageStatuses(r.Context(), projectName, appName)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "could not verify pipeline is idle"})
@@ -1016,6 +1072,11 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			ah.ensureKargoProjectCreds(ctx, projectName)
 		}
 
+		if prevCD.ManagedValidation() && !app.Spec.CD.ManagedValidation() {
+			if err := ah.appStore.DeleteAppEnvironment(ctx, projectName, appName, domain.ManagedValidationEnv); err != nil {
+				return http.StatusInternalServerError, nil, fmt.Errorf("remove disabled validation instance: %w", err)
+			}
+		}
 		saved, _ := ah.appStore.GetApp(ctx, projectName, appName)
 		savedEnvs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
 		return http.StatusOK, updateAppResponse{App: appToDetailDTO(saved, savedEnvs)}, nil
@@ -1030,7 +1091,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			status := http.StatusConflict
 			var result any
 			err := controller.WithValidationLease(ctx, projectName, appName, prevCD.ReleaseValidationEnvironment, func(ctx context.Context, run *domain.ValidationRun) error {
-				changed := prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment
+				changed := prevCD.ReleaseValidationManaged != app.Spec.CD.ReleaseValidationManaged || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment
 				if changed && run.Phase != "idle" {
 					return fmt.Errorf("wait for validation cleanup to finish before changing lifecycle or validation environment")
 				}
@@ -2777,6 +2838,10 @@ func (ah *appHandler) resolveEnvNamespaces(ctx context.Context, app *domain.App,
 	}
 
 	for _, env := range envs {
+		if app.Spec.CD.ManagedValidation() && env.EnvName == domain.ManagedValidationEnv {
+			env.Namespace = domain.ValidationIdentity(app.ProjectName, app.Name)
+			continue
+		}
 		ns, resolveErr := domain.ResolveNamespace(domain.NamespaceResolveInput{
 			AppName:           app.Name,
 			EnvName:           env.EnvName,
@@ -4303,6 +4368,13 @@ func (ah *appHandler) appDeployClusterRefs(ctx context.Context, projectName, app
 	if err != nil || org == nil {
 		return nil
 	}
+	if ah.appStore != nil && appName != "" {
+		if app, err := ah.appOnce(ctx, projectName, appName); err == nil && app.Spec.CD.ManagedValidation() && envName == domain.ManagedValidationEnv {
+			if env, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, envName); err == nil && env.BaseEnv != "" {
+				envName = env.BaseEnv
+			}
+		}
+	}
 	var deployTargets, clusterRefs []string
 	for _, e := range org.Environments {
 		if e.Name == envName {
@@ -4374,7 +4446,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	// workload cluster from the base env, else routing falls back to the local
 	// cluster and the preview always reads as 0/0 "not deployed".
 	routeEnv := env.EnvName
-	if env.EnvType == domain.AppEnvPreview && env.BaseEnv != "" {
+	if env.BaseEnv != "" {
 		routeEnv = env.BaseEnv
 	}
 	clients, unreachable, routed := ah.workloadClustersForEnv(ctx, env.ProjectName, appName, routeEnv)
@@ -4661,7 +4733,7 @@ func (ah *appHandler) argoAppNamesForEnv(ctx context.Context, projectName, appNa
 	for _, c := range clusters {
 		out = append(out, argoClusterApp{
 			cluster: c,
-			name:    gitops.RenderArgoAppName(pattern, projectName, appName, envName, c),
+			name:    gitops.RenderArgoAppName(ah.validationNamePattern(ctx, projectName, appName, envName, pattern), projectName, appName, envName, c),
 		})
 	}
 	return out
@@ -4936,6 +5008,9 @@ func cdConfigFromDTO(dto *CDConfigDTO) domain.CDConfig {
 		return domain.CDConfig{}
 	}
 	cd := domain.CDConfig{Managed: dto.Managed, AutoPromote: dto.AutoPromote, Verification: dto.Verification}
+	if dto.ReleaseValidationManaged != nil {
+		cd.ReleaseValidationManaged = *dto.ReleaseValidationManaged
+	}
 	if dto.ReleaseValidationMode != nil {
 		cd.ReleaseValidationMode = *dto.ReleaseValidationMode
 	}
@@ -5080,7 +5155,7 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 		RawValues:           app.Spec.RawValues,
 		EnvRawValues:        envRawValuesDTO(app.Spec.EnvironmentDefaults),
 		EnvTemplateVersions: envTemplateVersionsDTO(app.Spec.EnvironmentDefaults),
-		CD:                  CDConfigDTO{ReleaseValidationMode: &app.Spec.CD.ReleaseValidationMode, PromotionSources: promotionSources, ReleaseValidationEnvironment: &app.Spec.CD.ReleaseValidationEnvironment, Managed: app.Spec.CD.Managed, AutoPromote: app.Spec.CD.AutoPromote, ImagesConfigured: app.Spec.CD.ImagesConfigured, Verification: app.Spec.CD.Verification},
+		CD:                  CDConfigDTO{ReleaseValidationManaged: &app.Spec.CD.ReleaseValidationManaged, ReleaseValidationMode: &app.Spec.CD.ReleaseValidationMode, PromotionSources: promotionSources, ReleaseValidationEnvironment: &app.Spec.CD.ReleaseValidationEnvironment, Managed: app.Spec.CD.Managed, AutoPromote: app.Spec.CD.AutoPromote, ImagesConfigured: app.Spec.CD.ImagesConfigured, Verification: app.Spec.CD.Verification},
 		Images:              appImageBindingsToDTO(app.Spec.Images),
 		DeliveryMode:        string(app.Spec.DeliveryMode),
 		PreviewsEnabled:     app.Spec.PreviewsEnabled,
@@ -5304,15 +5379,16 @@ func (ah *appHandler) resolveComponentSpecs(ctx context.Context, dtos []Componen
 			return nil, nil, fmt.Errorf("components[%d]: %w", i, err)
 		}
 		cs := domain.ComponentSpec{
-			Name:           c.Name,
-			Type:           ct,
-			Enabled:        c.Enabled,
-			ExposeMode:     mode,
-			Values:         c.Values,
-			InheritAppVars: c.InheritAppVars,
-			Images:         componentImagesFromDTO(c.Images),
-			Stateful:       c.Stateful,
-			PreviewEnabled: c.PreviewEnabled,
+			Name:                        c.Name,
+			Type:                        ct,
+			Enabled:                     c.Enabled,
+			ExposeMode:                  mode,
+			Values:                      c.Values,
+			InheritAppVars:              c.InheritAppVars,
+			Images:                      componentImagesFromDTO(c.Images),
+			Stateful:                    c.Stateful,
+			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
+			PreviewEnabled:              c.PreviewEnabled,
 		}
 		for _, e := range c.EnvVars {
 			cs.EnvVars = append(cs.EnvVars, domain.ComponentEnvVar{
@@ -5549,17 +5625,18 @@ func componentDTOs(components []domain.ComponentSpec, envDefaults map[string]dom
 	dtos := make([]ComponentSummaryDTO, 0, len(components))
 	for _, c := range components {
 		dto := ComponentSummaryDTO{
-			Name:             c.Name,
-			Type:             string(c.Type),
-			Enabled:          c.Enabled,
-			ExposeMode:       string(c.ExposeMode),
-			Values:           c.Values,
-			EnvValues:        envValsByComp[c.Name],
-			EnvEnvVars:       envVarsByComp[c.Name],
-			InheritAppVars:   c.InheritAppVars,
-			Stateful:         c.Stateful,
-			EnabledInPreview: c.EnabledInPreview(),
-			PreviewEnabled:   c.PreviewEnabled,
+			Name:                        c.Name,
+			Type:                        string(c.Type),
+			Enabled:                     c.Enabled,
+			ExposeMode:                  string(c.ExposeMode),
+			Values:                      c.Values,
+			EnvValues:                   envValsByComp[c.Name],
+			EnvEnvVars:                  envVarsByComp[c.Name],
+			InheritAppVars:              c.InheritAppVars,
+			Stateful:                    c.Stateful,
+			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
+			EnabledInPreview:            c.EnabledInPreview(),
+			PreviewEnabled:              c.PreviewEnabled,
 		}
 		if c.Template != nil {
 			dto.Template = c.Template.Name

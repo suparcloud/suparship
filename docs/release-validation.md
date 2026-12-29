@@ -28,7 +28,57 @@ A failed check blocks that release. Pinning or suspending validation prevents ne
 builds from being validated; previously verified releases remain eligible under
 the normal promotion rules.
 
-## Setup
+## Managed validation (recommended)
+
+Enable **Use a separate release validation environment** in the app's delivery
+settings. New configurations use an app-owned validation instance; no organization
+environment or duplicate cluster registration is needed. Its default lifecycle is
+**Ephemeral**. Existing registered-environment configurations retain their previous
+routing and persistent default.
+
+The instance inherits the base environment's deployment targets, routing profiles,
+template and stack overlays, app values, configuration variables and secret scopes.
+`environmentDefaults.release-validation` adds validation-specific Helm values and
+variables; the app's release-validation secret scope adds secret overrides in the
+base environment's backend vault. Preview overrides are not included. This is live
+inheritance at publication time, not a frozen copy: the next run picks up source
+configuration changes. Base pins, image tags and suspension controls are not copied;
+Kargo chooses the release candidate's image.
+
+Its namespace is `{projectApp}-release-validation`, with an existing project prefix
+folded into the app name: project `voiceai`, app `voiceai-lk-sh` produces
+`voiceai-lk-sh-release-validation`. Long namespace identities receive a stable hash.
+Application names include validation and the destination cluster, preserving the
+identities of existing staging and production Applications. Namespaced chart
+resources can retain their normal short names because the namespace isolates them.
+
+Charts that expose HTTP should enable their HTTPRoute using the inherited Gateway
+parent and `((platform.routingHost))` hostname, rather than a literal staging host.
+The validation hostname includes the deduplicated project/app identity and
+`release-validation`; component routes also include their component identity.
+HTTPRoutes and Services belong to the disposable chart Application. Cleanup removes
+them with workloads, while the namespace, platform ConfigMaps, ExternalSecrets,
+backend override item and verification history remain. The platform does not invent
+service names or rewrite arbitrary third-party chart route schemas.
+
+The ExternalSecret reads base scope items plus the validation override item and
+materializes a separate Kubernetes Secret in the validation namespace. Source items
+are never modified or deleted by validation. Shared credentials still reach the same
+external databases, queues and accounts; supply isolated credentials when needed.
+Stateful components retain their data policy by default. Explicitly allow temporary
+data only in ephemeral release validation and supply validation-only values that
+disable persistent storage. Staging, production and persistent validation retain
+their existing values and storage protection. Configure checks
+for the validation source explicitly; staging checks are not silently copied.
+
+API example:
+
+```json
+{"cd":{"managed":true,"autoPromote":true,"releaseValidationManaged":true,"releaseValidationMode":"ephemeral"}}
+```
+
+## Registered environment setup (legacy / advanced)
+
 
 1. Create a non-production environment in Settings → Environments and bind it to
    a registered cluster. Keep staging first in the configured order and retain a
@@ -136,9 +186,11 @@ The lifecycle is:
 - The validator must have a distinct namespace from the app’s other environments.
 - All chart-managed resources in this environment must be disposable. Keep
   databases, queues with durable state, and other persistent data outside it.
-  Apps with declared stateful components are rejected; use persistent mode for
-  those apps. Arbitrary external charts can contain additional stateful resources,
-  so they must be configured appropriately before opting in.
+  Each declared stateful component requires `releaseValidationDataPolicy: disposable`
+  and validation-only values using temporary storage such as `emptyDir`. The actual
+  rendered chart is checked before publication: PVCs, volume claim templates and
+  external storage mounts are rejected. Use persistent validation for durable data.
+  This policy never changes pruning or values in stable environments.
 - The environment uses its own values and secrets, as in persistent mode. Staging
   overrides are not inherited. External-service registrations and state are not
   automatically created or cleaned up.
@@ -166,3 +218,18 @@ check references. Alerts that read Kargo directly should account for the durable
 `suparship.io/validation-run` lifecycle annotation; idle capacity is not a failed
 release. Verification evidence remains in Freight status and is not fabricated or
 cleared to conceal the missing workload.
+
+### Temporary Redis during validation
+
+Keep the component marked `stateful: true`. In delivery settings, select
+**Dispose of redis data only in ephemeral release validation** and provide the
+chart's validation-only persistence overrides, for example `persistence.enabled:
+false` when supported by that chart. Charts using explicit volumes can instead
+mount an `emptyDir`. Stable environment values remain unchanged.
+
+The component policy is stored as `releaseValidationDataPolicy: disposable`; it
+has effect only when the selected environment uses ephemeral validation. It is
+not a general disposable flag. Persistent validation and stable environments keep
+stateful Application pruning disabled. Each ephemeral run receives fresh temporary
+data; successful checks remove its workloads and failed runs retain them for one
+hour. The policy does not clean external database contents or shared credentials.

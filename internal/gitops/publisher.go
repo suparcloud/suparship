@@ -313,17 +313,20 @@ func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv)
 			// Platform-owned ApplicationSet that ships per-app ConfigMap +
 			// ExternalSecret from _app-resources/ to this env's workload cluster,
 			// decoupled from the app's chart Application.
-			platformAppSet := BuildPlatformAppSet(env, p.cfg.ArgoCDRepoURL, AppSetOptions{
-				SyncAutomated:      p.cfg.SyncAutomated,
-				SubPath:            p.cfg.SubPath,
-				ArgoAppNamePattern: p.cfg.ResourceNaming.EffectiveArgoAppName(),
-			})
-			platformBytes, err := yaml.Marshal(platformAppSet)
-			if err != nil {
-				return fmt.Errorf("marshal platform appset for env %s: %w", env.EnvName, err)
-			}
-			if err := p.writeFile(filepath.Join(infraDir, env.EnvName+"-platform-appset.yaml"), platformBytes); err != nil {
-				return err
+			if !env.ManagedValidation {
+				platformAppSet := BuildPlatformAppSet(env, p.cfg.ArgoCDRepoURL, AppSetOptions{
+					SyncAutomated:      p.cfg.SyncAutomated,
+					SubPath:            p.cfg.SubPath,
+					ArgoAppNamePattern: p.cfg.ResourceNaming.EffectiveArgoAppName(),
+				})
+				platformBytes, err := yaml.Marshal(platformAppSet)
+				if err != nil {
+					return fmt.Errorf("marshal platform appset for env %s: %w", env.EnvName, err)
+				}
+				if err := p.writeFile(filepath.Join(infraDir, env.EnvName+"-platform-appset.yaml"), platformBytes); err != nil {
+					return err
+				}
+
 			}
 
 			// Authorize every destination cluster the env fans out to (one in
@@ -653,6 +656,14 @@ func (p *Publisher) PublishApp(ctx context.Context, app *domain.App, envs []AppP
 // PublishApp so the batch publisher (PublishApps) can write many apps into one
 // clone and commit once.
 func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	for _, env := range envs {
+		if env.BaseEnv != "" && !app.Spec.CD.ManagedValidation() {
+			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Composed apps (>=1 component carries its own Template) render as one
 	// multi-source Application per (app, cluster) — a separate tree with its own
 	// per-env App-of-Apps. Handled entirely by writeComposedAppTree; the
@@ -687,10 +698,6 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 	} else {
 		deployEnvs = p.promotedDeployEnvs(repoDir, app, envs, deployEnvs)
 	}
-	if err := p.publishAppFiles(repoDir, app, deployEnvs); err != nil {
-		return err
-	}
-
 	// External-mode templates have no local chart bytes — Argo's
 	// repo-server pulls fresh from the Helm registry. Skip the
 	// gitops-repo chart copy so we don't bloat history with bytes
@@ -717,6 +724,10 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 				}
 			}
 		}
+	}
+
+	if err := p.publishAppFiles(ctx, repoDir, app, deployEnvs); err != nil {
+		return err
 	}
 
 	// Write Kargo Warehouse + Stage CRs for all bound stable envs so the
@@ -772,7 +783,7 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 		}
 	}
 
-	if err := p.publishComposedAppFiles(repoDir, app, deployEnvs); err != nil {
+	if err := p.publishComposedAppFiles(ctx, repoDir, app, deployEnvs); err != nil {
 		return err
 	}
 
@@ -910,7 +921,7 @@ func componentConfigProjection(appName string, c domain.ComponentSpec, appVars m
 // behind that component's platform.configMapName) into the app's _app-resources
 // tree, alongside the app-wide env-configmap, so the platform ApplicationSet ships it.
 func (p *Publisher) writeComponentConfigMap(repoDir string, env AppPublishEnv, app *domain.App, component, name, namespace string, vars map[string]string) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	content := BuildAppConfigMapYAML(name, namespace, vars, p.cfg.Branding)
 	return p.writeFile(filepath.Join(resDir, "component-"+component+"-configmap.yaml"), []byte(content))
 }
@@ -941,7 +952,9 @@ func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.
 	return BuildComponentExternalSecret(WorkloadExternalSecretParams{
 		App:             app.Name,
 		Namespace:       namespace,
-		Env:             env.EnvName,
+		Env:             secretSourceEnv(env),
+		Validation:      env.BaseEnv != "",
+		ValidationKeys:  env.ValidationKeys,
 		Project:         app.ProjectName,
 		Stack:           app.Spec.Stack,
 		Cluster:         env.ClusterRef,
@@ -956,7 +969,7 @@ func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.
 // writeComponentExternalSecret writes the given per-component ExternalSecret into
 // the app's platform-owned _app-resources tree.
 func (p *Publisher) writeComponentExternalSecret(repoDir string, env AppPublishEnv, app *domain.App, component string, esCfg *ESOExternalSecretConfig) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	content := BuildExternalSecretYAML(*esCfg)
 	return p.writeFile(filepath.Join(resDir, "component-"+component+"-externalsecret.yaml"), []byte(content))
 }
@@ -968,7 +981,7 @@ func (p *Publisher) writeComponentExternalSecret(repoDir string, env AppPublishE
 // leaves no orphaned ConfigMap/ExternalSecret behind (the app-wide env-configmap /
 // external-secret files use different names, so they're untouched).
 func (p *Publisher) pruneComponentProjections(repoDir string, env AppPublishEnv, app *domain.App) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	for _, pat := range []string{"component-*-configmap.yaml", "component-*-externalsecret.yaml"} {
 		matches, err := filepath.Glob(filepath.Join(resDir, pat))
 		if err != nil {
@@ -983,7 +996,7 @@ func (p *Publisher) pruneComponentProjections(repoDir string, env AppPublishEnv,
 	return nil
 }
 
-func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, envs []AppPublishEnv) error {
+func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -1006,17 +1019,20 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		// Env-scoped template pins: everything below renders THIS env's effective
 		// template versions (chart source paths in the Application), so an
 		// upgraded staging runs the new chart while production keeps its own.
-		app := domain.AppForEnvTemplateVersions(app, env.EnvName)
+		app := domain.AppForEnvTemplateVersions(ValidationApp(app, env.BaseEnv), env.EnvName)
 		dormant, err := p.validationDormant(repoDir, app, env)
 		if err != nil {
 			return err
 		}
-		if dormant {
+		// Even while idle, render disposable stateful components for preflight.
+		// Their Application inputs are removed again before this transaction commits.
+		if dormant && len(app.Spec.StatefulComponents()) == 0 {
 			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
 				return err
 			}
 			continue
 		}
+
 		pending, err := p.promotionPending(repoDir, app, env)
 		if err != nil {
 			return err
@@ -1261,13 +1277,16 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 				if err := p.writeFile(valuesAbs, hvBytes); err != nil {
 					return err
 				}
+				if err := p.checkDisposableValidation(ctx, repoDir, app, env, c, valuesAbs); err != nil {
+					return err
+				}
 				componentValues[c.Name] = p.envAppRelPath(AppMetadataChartTypeInline, env, compValueParts(target.Name, c.Name)...)
 			}
 
 			composedOpts := ComposedBuildOptions{
 				RepoURL:         p.cfg.ArgoCDRepoURL,
 				SubPath:         p.cfg.SubPath,
-				AppName:         RenderArgoAppName(namePattern, app.ProjectName, app.Name, env.EnvName, targetName),
+				AppName:         RenderArgoAppName(validationPattern(app, env.EnvName, namePattern), app.ProjectName, app.Name, env.EnvName, targetName),
 				EnvName:         env.EnvName,
 				ClusterName:     targetName,
 				ClusterServer:   server,
@@ -1325,6 +1344,11 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 			return fmt.Errorf("writing platform resources for env %s: %w", env.EnvName, err)
 		}
 
+		if dormant {
+			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
+				return err
+			}
+		}
 		touchedEnvs[env.EnvName] = true
 		slog.Debug("gitops: wrote composed app files", "env", env.EnvName, "app", app.Name,
 			"components", len(app.Spec.ComposedComponents()), "clusters", len(targets))
@@ -1383,7 +1407,7 @@ func (p *Publisher) publishComposedAppEnv(ctx context.Context, repoDir string, a
 			return fmt.Errorf("sync chart for component %s (%s@%s): %w", c.Name, c.Template.Name, c.Template.Version, err)
 		}
 	}
-	return p.publishComposedAppFiles(repoDir, app, []AppPublishEnv{env})
+	return p.publishComposedAppFiles(ctx, repoDir, app, []AppPublishEnv{env})
 }
 
 // publishEnvFiles writes ONE env's tree for an app into an already-cloned repo,
@@ -1397,7 +1421,7 @@ func (p *Publisher) publishEnvFiles(ctx context.Context, repoDir string, app *do
 	if app.Spec.IsComposed() {
 		return p.publishComposedAppEnv(ctx, repoDir, app, env)
 	}
-	return p.publishAppFiles(repoDir, app, []AppPublishEnv{env})
+	return p.publishAppFiles(ctx, repoDir, app, []AppPublishEnv{env})
 }
 
 // AppEnvPublish pairs an app with one resolved env to publish. It is the unit of
@@ -1476,7 +1500,7 @@ func (p *Publisher) PublishApps(ctx context.Context, bundles []AppPublishBundle)
 // env carries a StoreName (1Password-backed envs).
 // Unbound environments are skipped with a warning log.
 // This is the inner loop extracted from PublishApp for testability.
-func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppPublishEnv) error {
+func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -1496,17 +1520,18 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 
 		// Env-scoped template pins: app.yaml's ChartPath below must point at THIS
 		// env's effective template version.
-		app := domain.AppForEnvTemplateVersions(app, env.EnvName)
+		app := domain.AppForEnvTemplateVersions(ValidationApp(app, env.BaseEnv), env.EnvName)
 		dormant, err := p.validationDormant(repoDir, app, env)
 		if err != nil {
 			return err
 		}
-		if dormant {
+		if dormant && !hasDisposableValidation(app, env.EnvName) {
 			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
 				return err
 			}
 			continue
 		}
+
 		pending, err := p.promotionPending(repoDir, app, env)
 		if err != nil {
 			return err
@@ -1724,10 +1749,15 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 					return err
 				}
 
+				for _, component := range app.Spec.Components {
+					if err := p.checkDisposableValidation(ctx, repoDir, app, env, component, valuesAbs); err != nil {
+						return err
+					}
+				}
 				// app.yaml for this (app, cluster): fully-rendered Application name
 				// so existing names are unchanged, plus destination + values path.
 				meta := baseMeta
-				meta.AppName = RenderArgoAppName(namePattern, app.ProjectName, app.Name, env.EnvName, targetName)
+				meta.AppName = RenderArgoAppName(validationPattern(app, env.EnvName, namePattern), app.ProjectName, app.Name, env.EnvName, targetName)
 				meta.ClusterName = targetName
 				meta.ClusterServer = server
 				meta.ValuesPath = p.envAppRelPath(chartMode, env, valueParts...)
@@ -1783,6 +1813,11 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 			}
 		}
 
+		if dormant {
+			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
+				return err
+			}
+		}
 		slog.Debug("gitops: wrote app files", "env", env.EnvName, "app", app.Name)
 	}
 	return nil
@@ -2059,11 +2094,13 @@ func (p *Publisher) writeAppPlatformResources(
 	env AppPublishEnv,
 	envVars map[string]string,
 ) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	esCfg := BuildAppExternalSecret(WorkloadExternalSecretParams{
 		App:             app.Name,
 		Namespace:       namespace,
-		Env:             env.EnvName,
+		Env:             secretSourceEnv(env),
+		Validation:      env.BaseEnv != "",
+		ValidationKeys:  env.ValidationKeys,
 		Project:         app.ProjectName,
 		Stack:           app.Spec.Stack,
 		Cluster:         env.ClusterRef,
@@ -2075,6 +2112,11 @@ func (p *Publisher) writeAppPlatformResources(
 	meta := PlatformAppMeta{Name: app.Name, Project: app.ProjectName, Namespace: namespace}
 	if err := p.writePlatformDir(resDir, secrets.AppConfigMapName(app.Name), namespace, envVars, esCfg, meta); err != nil {
 		return err
+	}
+	if env.BaseEnv != "" {
+		if err := p.writeValidationPlatformApplications(repoDir, app, env); err != nil {
+			return err
+		}
 	}
 	// Migration: remove platform manifests that older publishers wrote into the
 	// app's own (chart) directory.
@@ -2550,7 +2592,7 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 			GitOpsRepoInsecure:    p.cfg.InsecureRegistry,
 			Branding:              p.cfg.Branding,
 			SubPath:               p.cfg.SubPath,
-			ArgoAppNamePattern:    p.cfg.ResourceNaming.EffectiveArgoAppName(),
+			ArgoAppNamePattern:    validationPattern(app, env.EnvName, p.cfg.ResourceNaming.EffectiveArgoAppName()),
 			Clusters:              env.Clusters,
 			Composed:              composed,
 			SyncAutomated:         p.cfg.SyncAutomated,
@@ -2673,7 +2715,9 @@ type ComponentPlatformValues struct {
 
 // AppPublishEnv carries per-environment publish context for PublishApp.
 type AppPublishEnv struct {
-	PrepareOnly bool
+	BaseEnv        string
+	ValidationKeys []string
+	PrepareOnly    bool
 	// AutoPromote opts this app's pipeline into auto-promotion to prod (the
 	// effective value of CDConfig.AutoPromote ORed with its stack's setting).
 	// App-wide, carried on every env; the Kargo policy builder enables auto
@@ -3420,9 +3464,12 @@ func (p *Publisher) UnpublishApp(ctx context.Context, projectName, appName strin
 // for white-box testing without git.
 func (p *Publisher) unpublishAppFiles(repoDir, projectName, appName string) (bool, error) {
 	var u unpublishHelper
+	if err := p.removeManagedPlatformApplications(repoDir, projectName, appName, &u); err != nil {
+		return u.removed, err
+	}
 
 	// envs/{env}/{project}/{app} and _app-resources/{env}/{project}/{app}.
-	for _, base := range []string{"envs", "_app-resources"} {
+	for _, base := range []string{"envs", "_app-resources", "_validation-resources"} {
 		baseDir := p.outputDir(repoDir, base)
 		entries, err := os.ReadDir(baseDir)
 		if err != nil {
@@ -3559,7 +3606,7 @@ func (p *Publisher) RemoveAppEnv(ctx context.Context, projectName, appName, envN
 // No git ops — the caller commits. Other envs and other apps are untouched.
 func (p *Publisher) removeAppEnvFiles(repoDir, projectName, appName, envName string) (bool, error) {
 	var u unpublishHelper
-	for _, base := range []string{"envs", "_app-resources"} {
+	for _, base := range []string{"envs", "_app-resources", "_validation-resources"} {
 		if err := u.rm(p.outputDir(repoDir, base, envName, projectName, appName)); err != nil {
 			return false, err
 		}
@@ -3614,7 +3661,7 @@ func kargoManifestLabel(path, key string) string {
 // platform-owned tree rather than a legacy env directory.
 func isReservedTopLevelDir(name string) bool {
 	switch name {
-	case "previews", "envs", "charts", "_infra", "_app-resources", "_secret-stores", "_platform":
+	case "previews", "envs", "charts", "_infra", "_app-resources", "_validation-resources", "_secret-stores", "_platform":
 		return true
 	}
 	return false
@@ -3635,11 +3682,14 @@ func isReservedTopLevelDir(name string) bool {
 func (p *Publisher) UnpublishProjectApps(ctx context.Context, projectName string) error {
 	return p.withClonedRepo(ctx, func(repoDir string) error {
 		var u unpublishHelper
+		if err := p.removeManagedPlatformApplications(repoDir, projectName, "", &u); err != nil {
+			return err
+		}
 
 		// envs/{env}/{project} and _app-resources/{env}/{project} — for
 		// _app-resources the "previews" entry also nests by project, so it is
 		// intentionally NOT skipped here.
-		for _, base := range []string{"envs", "_app-resources"} {
+		for _, base := range []string{"envs", "_app-resources", "_validation-resources"} {
 			baseDir := p.outputDir(repoDir, base)
 			entries, err := os.ReadDir(baseDir)
 			if err != nil {
