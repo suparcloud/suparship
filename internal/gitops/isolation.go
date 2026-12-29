@@ -50,7 +50,7 @@ func splitApplication(a *Application) ([]Application, error) {
 		}
 		app := a.Metadata.Labels["suparship.io/app"]
 		service, ok := strings.CutPrefix(src.Helm.ReleaseName, app+"-")
-		name := a.Metadata.Name + "-" + service
+		name := ServiceAppName(a.Metadata.Name, a.Metadata.Labels[labelCluster], service)
 		if !ok || seen[name] || service == "platform" || len(validation.IsDNS1123Label(service)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 			return nil, fmt.Errorf("invalid or reserved service %q", service)
 		}
@@ -294,10 +294,16 @@ func (p *Publisher) transformGroups(dir, scope, name string, reverse bool, h *Ha
 				return errors.New("invalid service sources")
 			}
 			parent := *children[0]
-			parent.Metadata.Name = strings.TrimSuffix(parent.Metadata.Name, "-"+parent.Metadata.Labels[serviceLabel])
+			cluster, service := parent.Metadata.Labels[labelCluster], parent.Metadata.Labels[serviceLabel]
+			prefix, ordered := strings.CutSuffix(parent.Metadata.Name, "-"+service+"-"+cluster)
+			if ordered {
+				parent.Metadata.Name = prefix + "-" + cluster
+			} else {
+				parent.Metadata.Name = strings.TrimSuffix(parent.Metadata.Name, "-"+service)
+			}
 			parent.Spec.Sources = parent.Spec.Sources[:1:1]
 			for i, c := range children {
-				if len(c.Spec.Sources) != 2 || c.Metadata.Annotations[orderKey] != strconv.Itoa(i) || c.Metadata.Name != parent.Metadata.Name+"-"+c.Metadata.Labels[serviceLabel] {
+				if len(c.Spec.Sources) != 2 || c.Metadata.Annotations[orderKey] != strconv.Itoa(i) {
 					return errors.New("inconsistent service Applications")
 				}
 				parent.Spec.Sources = append(parent.Spec.Sources, c.Spec.Sources[1])
@@ -308,6 +314,9 @@ func (p *Publisher) transformGroups(dir, scope, name string, reverse bool, h *Ha
 				return err
 			}
 			for i, c := range children {
+				if !ordered {
+					expected[i].Metadata.Name = parent.Metadata.Name + "-" + c.Metadata.Labels[serviceLabel]
+				}
 				if !reflect.DeepEqual(*c, expected[i]) {
 					return errors.New("divergent service Applications cannot be combined")
 				}

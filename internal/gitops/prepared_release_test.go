@@ -144,3 +144,28 @@ func TestStatefulApplicationAuthorizesKargoAndPreservesDataPolicy(t *testing.T) 
 		t.Fatal("prepared database auto-syncs")
 	}
 }
+
+func TestReleaseServiceNamesAcrossClusters(t *testing.T) {
+	app := &domain.App{ProjectName: "shop", Name: "shop"}
+	app.Spec.ServiceApplications = true
+	app.Spec.Components = []domain.ComponentSpec{{Name: "web-api"}}
+	opts := KargoBuildOptions{Clusters: []ClusterTarget{{Name: "us-east"}, {Name: "west"}}}
+	check := func(want ...string) {
+		t.Helper()
+		got := releaseArgoUpdateApps(app, domain.AppEnvironment{EnvName: "prod"}, opts)
+		if len(got) != len(want) {
+			t.Fatalf("targets %v, want %v", got, want)
+		}
+		for i, name := range want {
+			if got[i]["name"] != name {
+				t.Fatalf("target %d: got %v, want %s", i, got[i], name)
+			}
+		}
+	}
+	check("shop-web-api-us-east", "shop-web-api-west")
+	app.Spec.Components = append(app.Spec.Components, domain.ComponentSpec{Name: "worker"})
+	opts.Composed, opts.Isolated = true, true
+	check("shop-web-api-us-east", "shop-worker-us-east", "shop-web-api-west", "shop-worker-west")
+	opts.ArgoAppNamePattern = "{cluster}-{app}"
+	check("us-east-shop-web-api", "us-east-shop-worker", "west-shop-web-api", "west-shop-worker")
+}

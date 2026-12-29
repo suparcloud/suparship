@@ -76,6 +76,14 @@ results](read-model.md) for limits, retry behavior and the benchmark fixture.
 
 #### Delivery and templates
 
+**Service Application names change in generator v0.5.0.** When the rendered
+base name ends in the cluster, the service now comes immediately before it.
+For example, `shop-us-east-web` becomes `shop-web-us-east`. Helm release names
+stay the same. The generator upgrade republishes manifests and Kargo targets.
+Argo CD can delete and recreate renamed Applications. Before upgrading, review
+pruning and deletion finalizers for affected Applications and update any
+automation that refers to the old names. Verify sync and health after rollout.
+
 - **Verified-release promotion (generator v0.4.0).** Previously verified releases
   can advance while staging is pinned. Downstream automatic promotion now waits
   for live Kargo scheduler handoff. Upgrade chart permissions with the server and

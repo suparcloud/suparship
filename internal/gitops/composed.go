@@ -212,7 +212,7 @@ func BuildComponentApplication(app *domain.App, c domain.ComponentSpec, opts Com
 		APIVersion: argoAPIVersion,
 		Kind:       argoKind,
 		Metadata: ObjectMeta{
-			Name:        opts.AppName + "-" + c.Name,
+			Name:        ServiceAppName(opts.AppName, opts.ClusterName, c.Name),
 			Annotations: annotations,
 			Namespace:   argoNS,
 			Labels: map[string]string{

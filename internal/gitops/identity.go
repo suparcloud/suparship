@@ -79,7 +79,8 @@ func (p *Publisher) applyIdentity(dir, scope, name, target string, reverse bool,
 			if !ok || len(validation.IsDNS1123Label(svc)) > 0 {
 				return fmt.Errorf("unexpected release in %s", path)
 			}
-			suffix := "-" + cluster + "-" + svc
+			oldSuffix := "-" + cluster + "-" + svc
+			suffix := "-" + svc + "-" + cluster
 			// The organization may omit the source scope and qualify a
 			// validation target by environment when it shares a cluster.
 			current := a.Metadata.Name
@@ -91,15 +92,26 @@ func (p *Publisher) applyIdentity(dir, scope, name, target string, reverse bool,
 			if owned {
 				legacy = a.Metadata.Annotations[originalName]
 				if legacy == "" {
-					legacy = scope + "-" + name + suffix
+					legacy = scope + "-" + name + oldSuffix
+					if strings.HasSuffix(current, suffix) {
+						legacy = scope + "-" + name + suffix
+					}
 				}
 			}
-			if strings.HasSuffix(legacy, "-"+l["suparship.io/env"]+suffix) && legacy != name+suffix && legacy != scope+"-"+name+suffix {
-				suffix = "-" + l["suparship.io/env"] + suffix
+			// Accept both generations of names and restore the exact original on rollback.
+			matches := func(tail string) bool { return legacy == scope+"-"+name+tail || legacy == name+tail }
+			qualifier := ""
+			if !matches(suffix) && !matches(oldSuffix) {
+				qualifier = "-" + l["suparship.io/env"]
+				if !matches(qualifier+suffix) && !matches(qualifier+oldSuffix) {
+					return fmt.Errorf("unexpected Application %s", current)
+				}
 			}
-			native := target + suffix
-			if (legacy != scope+"-"+name+suffix && legacy != name+suffix) || (owned && current != native) ||
-				len(validation.IsDNS1123Subdomain(native)) != 0 {
+			native := target + qualifier + suffix
+			if owned && current == target+qualifier+oldSuffix {
+				native = current
+			}
+			if (owned && current != native) || len(validation.IsDNS1123Subdomain(native)) != 0 {
 				return fmt.Errorf("unexpected Application %s", current)
 			}
 			from, to, project := legacy, native, target

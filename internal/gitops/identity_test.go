@@ -32,14 +32,14 @@ func TestProjectIdentityRoundTrip(t *testing.T) {
 		if err := p.applyIdentity(root, "demo", "notes", "renamed", reverse, h); err != nil {
 			t.Fatal(err)
 		}
-		expected, prefix := "renamed", "renamed-east-"
+		expected, prefix, suffix := "renamed", "renamed-", "-east"
 		if reverse {
-			expected, prefix = "demo", "demo-notes-east-"
+			expected, prefix, suffix = "demo", "demo-notes-east-", ""
 		}
 		for _, svc := range []string{"web", "db"} {
 			var a Application
 			data, err := os.ReadFile(filepath.Join(base, svc+"-application.yaml"))
-			if err != nil || yaml.Unmarshal(data, &a) != nil || a.Metadata.Name != prefix+svc || a.Spec.Project != expected || a.Spec.Sources[1].Helm.ReleaseName != "notes-"+svc || h.New[prefix+svc] != "staging-composed" {
+			if err != nil || yaml.Unmarshal(data, &a) != nil || a.Metadata.Name != prefix+svc+suffix || a.Spec.Project != expected || a.Spec.Sources[1].Helm.ReleaseName != "notes-"+svc || h.New[prefix+svc+suffix] != "staging-composed" {
 				t.Fatal(svc, a, err)
 			}
 		}

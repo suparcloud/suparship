@@ -54,8 +54,13 @@ func TestServiceApplicationHandoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := string(read(stage))
-		if len(h.New)+len(h.Old) != 3 || strings.Count(b, "uses: copy") != len(h.New) || strings.Count(b, "name: demo-notes-east") != len(h.New) {
+		if len(h.New)+len(h.Old) != 3 || strings.Count(b, "uses: copy") != len(h.New) || strings.Count(b, "name: demo-notes-") != len(h.New) {
 			t.Fatal(b)
+		}
+		for name := range h.New {
+			if !strings.Contains(b, "name: "+name+"}") {
+				t.Fatalf("missing Kargo target %s in %s", name, b)
+			}
 		}
 		if !reverse && (!strings.Contains(b, "east-api-application.yaml") || !strings.Contains(b, "east/api-application.yaml")) {
 			t.Fatal(b)

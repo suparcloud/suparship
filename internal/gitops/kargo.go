@@ -581,25 +581,6 @@ func buildComposedPromotionTemplate(app *domain.App, env domain.AppEnvironment, 
 	return &PromotionTemplate{Spec: PromotionTemplateSpec{Steps: activatePreparedRelease(steps, app, env, opts)}}
 }
 
-// argoUpdateApps renders the argocd-update step's app list: one ArgoCD
-// Application per destination cluster, named via the org ResourceNaming pattern.
-// An env with no resolvable clusters falls back to a single in-cluster entry,
-// mirroring the AppSet builder's naming.
-func argoUpdateApps(pattern, projectName, appName, envName string, clusters []ClusterTarget) []map[string]any {
-	cs := clusters
-	if len(cs) == 0 {
-		cs = []ClusterTarget{{Name: fallbackClusterName}}
-	}
-	apps := make([]map[string]any, 0, len(cs))
-	for _, c := range cs {
-		apps = append(apps, map[string]any{
-			"name":      RenderArgoAppName(pattern, projectName, appName, envName, c.Name),
-			"namespace": defaultArgoCDNS,
-		})
-	}
-	return apps
-}
-
 // ── Kargo Project CR ───────────────────────────────────────────────────────────
 
 // KargoProject is a minimal, serialisable representation of a Kargo Project CR.

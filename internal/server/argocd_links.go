@@ -155,12 +155,16 @@ func (ah *appHandler) argoLinks(ctx context.Context, base string, app *domain.Ap
 		if len(shared) > 0 || !app.Spec.IsComposed() {
 			name := target.name
 			if !preview {
-				name += app.Spec.ServiceApplicationSuffix()
+				name = gitops.ServiceAppName(name, target.cluster, app.Spec.StandaloneServiceName())
 			}
 			add(name, shared)
 		}
 		for _, c := range dedicated {
-			add(target.name+"-"+c, []string{c})
+			name := target.name + "-" + c
+			if !preview {
+				name = gitops.ServiceAppName(target.name, target.cluster, c)
+			}
+			add(name, []string{c})
 		}
 	}
 	return links

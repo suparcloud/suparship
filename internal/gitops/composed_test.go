@@ -2999,7 +2999,7 @@ func TestWorkspaceApplicationsPerService(t *testing.T) {
 		if err := yaml.Unmarshal(raw, &manifest); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(manifest.Metadata.Name, "-eks-"+name) || len(manifest.Spec.Sources) != 2 || manifest.Spec.Destination.Server != "https://eks" {
+		if manifest.Metadata.Name != "demo-bigly-"+name+"-eks" || len(manifest.Spec.Sources) != 2 || manifest.Spec.Destination.Server != "https://eks" {
 			t.Fatalf("unexpected service Application %s", manifest.Metadata.Name)
 		}
 	}

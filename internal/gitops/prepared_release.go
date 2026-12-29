@@ -95,27 +95,28 @@ func activatePreparedRelease(steps []PromotionStep, app *domain.App, env domain.
 
 // Include every workload Application in sync and health verification.
 func releaseArgoUpdateApps(app *domain.App, env domain.AppEnvironment, opts KargoBuildOptions) []map[string]any {
-	apps := argoUpdateApps(opts.ArgoAppNamePattern, app.ProjectName, app.Name, env.EnvName, opts.Clusters)
-
-	if suffix := app.Spec.ServiceApplicationSuffix(); suffix != "" {
-		for _, target := range apps {
-			target["name"] = fmt.Sprint(target["name"]) + suffix
-		}
+	clusters := opts.Clusters
+	if len(clusters) == 0 {
+		clusters = []ClusterTarget{{Name: fallbackClusterName}}
 	}
-	if opts.Composed {
-		expanded := []map[string]any{}
-		for _, a := range apps {
-			if !opts.Isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
-				expanded = append(expanded, a)
-			}
-			for _, c := range app.Spec.ComposedComponents() {
-				if !opts.Isolated && !c.Stateful {
-					continue
-				}
-				expanded = append(expanded, map[string]any{"name": fmt.Sprint(a["name"]) + "-" + c.Name, "namespace": defaultArgoCDNS})
+	var apps []map[string]any
+	for _, cluster := range clusters {
+		base := RenderArgoAppName(opts.ArgoAppNamePattern, app.ProjectName, app.Name, env.EnvName, cluster.Name)
+		add := func(service string) {
+			apps = append(apps, map[string]any{"name": ServiceAppName(base, cluster.Name, service), "namespace": defaultArgoCDNS})
+		}
+		if !opts.Composed {
+			add(app.Spec.StandaloneServiceName())
+			continue
+		}
+		if !opts.Isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+			add("")
+		}
+		for _, c := range app.Spec.ComposedComponents() {
+			if opts.Isolated || c.Stateful {
+				add(c.Name)
 			}
 		}
-		apps = expanded
 	}
 	return apps
 }

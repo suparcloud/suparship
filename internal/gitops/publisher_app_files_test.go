@@ -301,7 +301,7 @@ func TestStandaloneWorkspaceServiceTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := readAppMeta(t, filepath.Join(dir, "envs", "staging", "crm-v2", "crm-v2", "_targets", "eks", "app.yaml"))
-	if meta.AppName != gitops.RenderArgoAppName("", app.ProjectName, app.Name, "staging", "eks")+"-web" || meta.ClusterServer != "https://eks" {
+	if meta.AppName != "crm-v2-web-eks" || meta.ClusterServer != "https://eks" {
 		t.Fatalf("wrong application %s on %s", meta.AppName, meta.ClusterServer)
 	}
 }

@@ -23,7 +23,7 @@ func TestArgoLinks(t *testing.T) {
 	app.Spec.Components = []domain.ComponentSpec{{Name: "web"}, {Name: "worker"}, {Name: "cache", Stateful: true}}
 	env := &domain.AppEnvironment{EnvName: "prod"}
 	links := func() []argoLink { return ah.argoLinks(context.Background(), "https://example.org/argo/", app, env) }
-	if got := links(); len(got) != 4 || got[0].URL != "https://example.org/argo/applications/argocd/demo-hello-prod-east" || len(got[0].Components) != 2 || !got[1].Dedicated || got[3].Name != "demo-hello-prod-west-cache" {
+	if got := links(); len(got) != 4 || got[0].URL != "https://example.org/argo/applications/argocd/demo-hello-prod-east" || len(got[0].Components) != 2 || !got[1].Dedicated || got[3].Name != "demo-hello-prod-cache-west" {
 		t.Fatalf("mixed: %+v", got)
 	}
 	env = appTestPreviewEnv()

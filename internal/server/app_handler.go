@@ -4938,7 +4938,7 @@ func (ah *appHandler) appWorkloadInstances(ctx context.Context, project, appName
 }
 
 // appStatefulComponents returns the names of a COMPOSED app's stateful components
-// (each of which renders as its own {argoAppName}-{component} ArgoCD Application).
+// (each of which renders as its own per-cluster ArgoCD Application).
 // Nil for single-source apps or when the app record can't be read.
 func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appName string, envs ...string) []string {
 	if ah.appStore == nil {
@@ -5255,15 +5255,15 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 	}
 	apps := ah.argoAppNamesForEnv(ctx, env.ProjectName, appName, env.EnvName)
 	// A composed app's stateful components each render as their OWN ArgoCD
-	// Application named {argoAppName}-{component} (BuildComponentApplication), so a
+	// Application named per cluster (BuildComponentApplication), so a
 	// failed/degraded database sync would otherwise produce no diagnostic. Read
 	// each alongside the main app + platform companion.
 	statefulComps := ah.appStatefulComponents(ctx, env.ProjectName, appName, env.EnvName)
 	includeMain := true
-	standaloneSuffix := ""
+	standaloneService := ""
 	if ah.appStore != nil {
 		if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil {
-			standaloneSuffix = app.Spec.ServiceApplicationSuffix()
+			standaloneService = app.Spec.StandaloneServiceName()
 			if app.Spec.IsComposed() && (app.Spec.ServiceApplications || env.EnvName == app.Spec.CD.ReleaseValidationEnvironment) {
 				selected := domain.AppForReleaseValidation(app, env.EnvName)
 				includeMain = !app.Spec.ServiceApplications && len(selected.Spec.ComposedComponents()) > len(selected.Spec.StatefulComponents())
@@ -5282,11 +5282,11 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 			cluster = ca.cluster
 		}
 		targets := []struct{ app, source string }{
-			{ca.name + standaloneSuffix, "argocd"},
+			{gitops.ServiceAppName(ca.name, ca.cluster, standaloneService), "argocd"},
 			{ca.name + "-platform", "external-secrets"},
 		}
 		for _, comp := range statefulComps {
-			targets = append(targets, struct{ app, source string }{ca.name + "-" + comp, "argocd"})
+			targets = append(targets, struct{ app, source string }{gitops.ServiceAppName(ca.name, ca.cluster, comp), "argocd"})
 		}
 		for _, t := range targets {
 			if !includeMain && t.app == ca.name {

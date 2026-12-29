@@ -1208,11 +1208,11 @@ func AppForReleaseValidation(app *App, env string) *App {
 	return &out
 }
 
-// ServiceApplicationSuffix keeps standalone Application names consistent
+// StandaloneServiceName keeps standalone Application names consistent
 // with the split renderer when the project gains a second service.
-func (s AppSpec) ServiceApplicationSuffix() string {
+func (s AppSpec) StandaloneServiceName() string {
 	if s.ServiceApplications && !s.IsComposed() && len(s.Components) == 1 {
-		return "-" + s.Components[0].Name
+		return s.Components[0].Name
 	}
 	return ""
 }

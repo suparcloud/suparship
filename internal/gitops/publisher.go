@@ -2046,7 +2046,7 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 				// app.yaml for this (app, cluster): fully-rendered Application name
 				// so existing names are unchanged, plus destination + values path.
 				meta := baseMeta
-				meta.AppName = RenderArgoAppName(validationPattern(app, env.EnvName, namePattern), app.ProjectName, app.Name, env.EnvName, targetName) + app.Spec.ServiceApplicationSuffix()
+				meta.AppName = ServiceAppName(RenderArgoAppName(validationPattern(app, env.EnvName, namePattern), app.ProjectName, app.Name, env.EnvName, targetName), targetName, app.Spec.StandaloneServiceName())
 				meta.ClusterName = targetName
 				meta.ClusterServer = server
 				meta.ValuesPath = p.envAppRelPath(chartMode, env, valueParts...)
