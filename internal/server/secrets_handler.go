@@ -36,6 +36,7 @@ type SecretKeyDTO struct {
 
 // SecretKeysResponse is the JSON body for GET .../secrets.
 type SecretKeysResponse struct {
+	CanReveal  bool           `json:"canReveal,omitempty"`
 	Keys       []SecretKeyDTO `json:"keys"`
 	SecretName string         `json:"secretName"`
 	Version    string         `json:"version,omitempty"`
@@ -90,6 +91,7 @@ type sealClientPool interface {
 type secretsHandler struct {
 	orgStore        rbac.OrgStore
 	appStore        domain.AppStore
+	canReveal       func(*http.Request) bool
 	vault           secrets.VaultStore
 	auditor         secrets.SecretAuditor
 	logger          *slog.Logger
@@ -985,7 +987,9 @@ func (h *secretsHandler) handleListSecrets(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list secrets: " + err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, secretKeysResponseFromEntries(entries, secrets.ItemName(scope, tier, app)))
+	response := secretKeysResponseFromEntries(entries, secrets.ItemName(scope, tier, app))
+	response.CanReveal = r.PathValue("app") != "" && h.canReveal != nil && h.canReveal(r)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h *secretsHandler) handleUpsertSecrets(w http.ResponseWriter, r *http.Request) {
@@ -1243,4 +1247,30 @@ func keysOf(m map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// handleRevealSecret is registered only behind project-admin authorization.
+func (h *secretsHandler) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Key == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "a secret key is required"})
+		return
+	}
+	scope := h.scopeForRequest(r)
+	tier, app := tierAndApp(r)
+	value, found, err := secrets.ReadValue(r.Context(), h.vault, scope, tier, app, req.Key)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "secret value is unavailable"})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "secret key not found"})
+		return
+	}
+	h.audit(r, secrets.AuditActionReveal, scope, tier, app, []string{req.Key})
+	writeJSON(w, http.StatusOK, map[string]string{"value": string(value)})
 }

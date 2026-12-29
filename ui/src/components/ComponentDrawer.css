@@ -1,0 +1,8 @@
+.component-inspector { background: #f7f9f8; border-color:#d8e4e5; }
+.component-inspector header { background:#f7f9f8; padding:23px 24px 20px; border-color:#d8e4e5; }
+.inspector-kicker { display:block; font-size:10px; letter-spacing:1.6px; color:#657e83; font-weight:650; margin-bottom:10px; }
+.component-inspector header h2 { color:#18363e; font-size:20px; }
+.inspector-content { background:#f7f9f8; }
+.component-inspector .cm-editor { background:#f8fbfb; color:#244850; }
+.component-inspector .cm-gutters { background:#eff5f4; border-color:#d8e4e5; }
+.inspector-kicker { text-transform:uppercase; }

@@ -21,6 +21,7 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, options?: RequestInit, attempt = 0): Promise<T> {
   const method = options?.method ?? "GET";
+  const sensitive = path.includes("/secrets/");
   const url = `${BASE_URL}${path}`;
 
   // Multipart bodies must NOT carry an explicit Content-Type — the browser
@@ -29,7 +30,7 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
   const isFormData =
     typeof FormData !== "undefined" && options?.body instanceof FormData;
 
-  if (DEBUG) {
+  if (DEBUG && !sensitive) {
     const body = options?.body;
     if (isFormData) {
       console.debug(`[api] --> ${method} ${url}`, "[FormData]");
@@ -60,7 +61,7 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
   if (method !== "GET" && res.ok) lastMutation = Date.now();
   const elapsed = Math.round(performance.now() - start);
 
-  if (DEBUG) {
+  if (DEBUG && !sensitive) {
     console.debug(`[api] <-- ${res.status} ${method} ${url} (${elapsed}ms)`);
   }
 
@@ -76,7 +77,7 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
     let message = res.statusText;
     try {
       const body = (await res.json()) as { error?: string };
-      if (DEBUG) console.debug(`[api] error body`, body);
+      if (DEBUG && !sensitive) console.debug(`[api] error body`, body);
       message = body.error ?? message;
     } catch {
       message = await res.text().catch(() => res.statusText);
@@ -89,7 +90,7 @@ async function request<T>(path: string, options?: RequestInit, attempt = 0): Pro
   }
 
   const data = await res.json();
-  if (DEBUG) console.debug(`[api] response`, data);
+  if (DEBUG && !sensitive) console.debug(`[api] response`, data);
   return data as T;
 }
 

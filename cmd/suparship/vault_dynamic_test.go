@@ -353,3 +353,18 @@ func TestPlatformCredentialsFollowSelectedBackendAndFailClosed(t *testing.T) {
 		t.Fatal("fallback store was modified", err)
 	}
 }
+
+func TestRevealFailsClosedForUnavailableConfiguredBackend(t *testing.T) {
+	ctx := context.Background()
+	k8s := secrets.NewMemVaultStore()
+	scope := secrets.EnvScope("staging").WithProject("api")
+	if err := k8s.Upsert(ctx, scope, secrets.TierApp, "backend", map[string][]byte{"TOKEN": []byte("stale")}); err != nil {
+		t.Fatal(err)
+	}
+	org := &fakeOrgStore{org: &rbac.Org{SecretBackend: secrets.BackendConfig{Type: secrets.Backend1Password, OnePassword: &secrets.OnePasswordConfig{}}}}
+	d := newDynamicVaultStore(org, k8s, func(context.Context, string) (onepassword.SAClient, error) { return nil, errors.New("unavailable") }, func(context.Context) (string, error) { return "", errors.New("unavailable") }, slog.Default())
+	value, found, err := d.ReadValue(ctx, scope, secrets.TierApp, "backend", "TOKEN")
+	if err == nil || found || value != nil {
+		t.Fatal("reveal must not fall back to stale Kubernetes secrets")
+	}
+}

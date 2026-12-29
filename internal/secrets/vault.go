@@ -171,10 +171,10 @@ type LegacyItemMigrator interface {
 
 // ItemExporter reads an item's full contents — the ONLY value-returning read
 // for general items, and deliberately a separate interface: VaultStore stays
-// value-blind (ListKeys returns names only), and nothing behind an HTTP
-// handler ever holds this type directly. The migration CLI uses it to copy
-// items between backends; the platform credential adapter uses it to authenticate
-// control-plane integrations. Values stay inside the process and are never logged.
+// value-blind (ListKeys returns names only). HTTP handlers use only the narrow
+// single-key ReadValue adapter behind explicit project authorization. The migration
+// CLI uses export to copy items between backends; the platform credential adapter
+// uses it to authenticate control-plane integrations. Values are never logged.
 //
 // Like LegacyItemMigrator, it is implemented by the concrete stores and
 // consumed via a type assertion on the raw backing store — a backend that

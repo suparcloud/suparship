@@ -7,6 +7,7 @@ export interface SecretKeyEntry {
 }
 
 export interface SecretKeysResponse {
+  canReveal?: boolean;
   keys: SecretKeyEntry[];
   secretName: string;
 }
@@ -419,4 +420,8 @@ export function getResolvedSecrets(
   return api.get<ResolvedSecretsResponse>(
     `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}/envs/${encodeURIComponent(env)}/secrets/resolved`,
   );
+}
+
+export function revealAppSecret(project: string, app: string, scope: string, key: string): Promise<{value: string}> {
+ return api.post(`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}/secrets/${scope}/reveal`, {key});
 }

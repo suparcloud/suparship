@@ -324,6 +324,21 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/secrets/env/{env}/{key}", manageProject(sh.handleDeleteSecret))
 
 		// ── App-tier secrets (project devs) across the 3 scopes ──
+		sh.canReveal = func(r *http.Request) bool {
+			if tok := tokenFromContext(r.Context()); tok != nil {
+				return tok.Project == r.PathValue("project") && rbac.RoleLevel(rbac.Role(tok.Role)) >= rbac.RoleLevel(rbac.RoleProjectAdmin)
+			}
+			sess := sessionFromContext(r.Context())
+			if sess == nil {
+				return false
+			}
+			allowed, err := rh.authorizer().Authorize(r.Context(), rbac.Identity{Username: sess.Username, Groups: sess.Groups}, r.PathValue("project"), rbac.RoleProjectAdmin)
+			return err == nil && allowed
+		}
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/global/reveal", manageProject(sh.handleRevealSecret))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/reveal", manageProject(sh.handleRevealSecret))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/cluster/{cluster}/reveal", manageProject(sh.handleRevealSecret))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/preview/reveal", manageProject(sh.handleRevealSecret))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/secrets/global", viewProject(sh.handleListSecrets))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/global", devProject(sh.handleUpsertSecrets))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/secrets/global/{key}", devProject(sh.handleDeleteSecret))

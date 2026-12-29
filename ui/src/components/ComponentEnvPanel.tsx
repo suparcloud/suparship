@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   getResolvedEnvConfig,
@@ -71,6 +71,7 @@ export function ComponentEnvPanel({
   saveLabel?: string;
   saving?: boolean;
 }) {
+  const dirty = useRef(false);
   const [rows, setRows] = useState<ChecklistRow[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
   const [inheritedOpen, setInheritedOpen] = useState(false);
@@ -139,6 +140,7 @@ export function ComponentEnvPanel({
   // Seed the edit state from the stored value on mount and when the key list
   // arrives (curated seeding needs the keys to mark exclusions).
   useEffect(() => {
+    if (dirty.current) return;
     const inc: Record<string, boolean> = {};
     const ren: Record<string, string> = {};
     const stale: ComponentEnvVar[] = [];
@@ -214,7 +216,7 @@ export function ComponentEnvPanel({
     "rounded border border-gray-300 px-2 py-1 font-mono text-xs focus:border-indigo-400 focus:outline-none";
 
   return (
-    <div className="mt-2 space-y-4 rounded-lg border border-gray-200 bg-white p-3">
+    <div onChangeCapture={() => {dirty.current = true;}} className="mt-2 space-y-4 rounded-lg border border-gray-200 bg-white p-3">
       <section>
         <h3 className="text-xs font-medium uppercase tracking-wider text-gray-400">
           Component variables
@@ -262,7 +264,7 @@ export function ComponentEnvPanel({
                 }
               />
               <button
-                onClick={() => setLiterals((cur) => cur.filter((_, j) => j !== i))}
+                onClick={() => {dirty.current = true; setLiterals((cur) => cur.filter((_, j) => j !== i));}}
                 className="rounded px-1.5 py-0.5 text-xs text-red-600 hover:bg-red-50"
               >
                 ✕
@@ -270,7 +272,7 @@ export function ComponentEnvPanel({
             </div>
           ))}
           <button
-            onClick={() => setLiterals((cur) => [...cur, { name: "", value: "" }])}
+            onClick={() => {dirty.current = true; setLiterals((cur) => [...cur, { name: "", value: "" }]);}}
             className="rounded-md border border-dashed border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-500 hover:bg-gray-50"
           >
             + Add variable
