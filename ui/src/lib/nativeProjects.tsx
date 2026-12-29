@@ -11,6 +11,8 @@ export interface NativeService {
 }
 
 export interface NativeProject {
+  canManage: boolean;
+  canDevelop: boolean;
   id: string;
   name: string;
   displayName?: string;

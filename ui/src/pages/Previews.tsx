@@ -1,3 +1,4 @@
+import { DeploymentViews } from "../components/DeploymentViews";
 import { useCallback, useEffect, useState } from "react";
 
 import { listPreviewGroups } from "../lib/previews";
@@ -134,6 +135,7 @@ function PageHeader({ count }: { count: number }) {
           ? "Ephemeral preview environments — one per pull request."
           : `${count} preview ${count === 1 ? "PR" : "PRs"}`}
       </p>
+      <div className="mt-6"><DeploymentViews /></div>
     </div>
   );
 }

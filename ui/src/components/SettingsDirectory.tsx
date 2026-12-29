@@ -181,7 +181,7 @@ export function SettingsDirectory() {
     }))
     .filter((g) => g.links.length);
   return (
-    <div className="mx-auto max-w-6xl space-y-6 text-slate-900">
+    <div className="w-full space-y-6 text-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">

@@ -829,6 +829,11 @@ export function ProjectSettings() {
     setEditEnv(env);
   }
 
+  if (catalog.mode === "loading") return <p>Loading permissions…</p>;
+  if (catalog.mode === "error") return <p role="alert">{catalog.message}</p>;
+  if (catalog.projects.some(p => (p.id === project || p.sourceProject === project) && !p.canManage))
+    return <p role="alert">Project administrator access is required to change settings.</p>;
+
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl space-y-4">

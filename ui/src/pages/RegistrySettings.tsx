@@ -116,14 +116,14 @@ export function RegistrySettings() {
       }}>Add registry</button></div>
       <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
         {filter.input}
-        <table className="w-full text-left text-sm">
+        <table className="mobile-records w-full text-left text-sm">
           <thead className="border-b border-gray-200 bg-gray-50 text-xs uppercase tracking-wide text-gray-500"><tr><th className="p-4">Registry</th><th className="p-4">Provider</th><th className="p-4">Environments</th><th className="p-4">Status</th><th className="p-4"><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{saved.map((config, index) => <tr hidden={!filter.matches(config.name,config.url,config.provider,...(config.environments??[]))} key={config.id} className="border-b border-gray-100 last:border-0">
-            <td className="p-4"><div className="font-medium text-gray-900">{config.name || config.url}</div>{config.name && <div className="mt-1 text-gray-500">{config.url}</div>}</td>
-            <td className="p-4 text-gray-600">{config.provider === "ecr" ? "Amazon ECR" : config.provider === "acr" ? "Azure ACR" : "Generic registry"}</td>
-            <td className="p-4 text-gray-600">{config.environments?.join(", ") || "All environments"}</td>
-            <td className="p-4"><span className={`rounded-full px-2 py-1 text-xs ${config.enabled ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-gray-500"}`}>{config.enabled ? "Enabled" : "Disabled"}</span></td>
-            <td className="p-4 text-right"><button type="button" disabled={saving || editing !== null} className="rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50" aria-label={`Edit ${config.name || config.url}`} onClick={() => setEditing(index)}>Edit</button></td>
+            <td data-label="Registry" className="p-4"><div className="font-medium text-gray-900">{config.name || config.url}</div>{config.name && <div className="mt-1 text-gray-500">{config.url}</div>}</td>
+            <td data-label="Provider" className="p-4 text-gray-600">{config.provider === "ecr" ? "Amazon ECR" : config.provider === "acr" ? "Azure ACR" : "Generic registry"}</td>
+            <td data-label="Environments" className="p-4 text-gray-600">{config.environments?.join(", ") || "All environments"}</td>
+            <td data-label="Status" className="p-4"><span className={`rounded-full px-2 py-1 text-xs ${config.enabled ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-gray-500"}`}>{config.enabled ? "Enabled" : "Disabled"}</span></td>
+            <td data-label="" className="p-4 text-right"><button type="button" disabled={saving || editing !== null} className="rounded-lg border border-gray-200 px-3 py-1.5 disabled:opacity-50" aria-label={`Edit ${config.name || config.url}`} onClick={() => setEditing(index)}>Edit</button></td>
           </tr>)}</tbody>
         </table>
         {!saved.length && <p className="p-6 text-sm text-gray-500">No private registries configured.</p>}

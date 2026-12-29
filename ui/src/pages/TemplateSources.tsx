@@ -467,7 +467,7 @@ export function TemplateSources() {
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <table className="min-w-full divide-y divide-gray-200 text-sm">
+          <table className="mobile-records min-w-full divide-y divide-gray-200 text-sm">
             <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
               <tr>
                 <th className="px-4 py-3 text-left">Name</th>
@@ -482,7 +482,7 @@ export function TemplateSources() {
                 const state = sourceState.get(repo.name);
                 return (
                   <tr key={repo.name}>
-                    <td className="px-4 py-3 align-top font-medium text-gray-900">
+                    <td data-label="Name" className="px-4 py-3 align-top font-medium text-gray-900">
                       {repo.name}
                       {builder && state && (
                         <details className="mt-3">
@@ -516,7 +516,7 @@ export function TemplateSources() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 align-top text-gray-700">
+                    <td data-label="Repository" className="px-4 py-3 align-top text-gray-700">
                       <div className="font-mono text-xs">{repo.repoURL}</div>
                       <div className="mt-1 text-xs text-gray-400">
                         {usesChart(repo.type) ? (
@@ -544,13 +544,13 @@ export function TemplateSources() {
                         ) : null}
                       </div>
                     </td>
-                    <td className="px-4 py-3 align-top text-gray-600">
+                    <td data-label="Last sync" className="px-4 py-3 align-top text-gray-600">
                       {formatTimestamp(state?.lastSynced)}
                     </td>
-                    <td className="px-4 py-3 align-top text-gray-600">
+                    <td data-label="Templates" className="px-4 py-3 align-top text-gray-600">
                       {state?.count ?? 0}
                     </td>
-                    <td className="px-4 py-3 align-top text-right">
+                    <td data-label="" className="px-4 py-3 align-top text-right">
                       <button
                         type="button"
                         onClick={() => handleSyncOne(repo.name)}

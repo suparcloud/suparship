@@ -346,7 +346,7 @@ export function TeamSettings() {
           </div>
         ) : (
           <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
-            <table className="min-w-full divide-y divide-gray-100 text-sm">
+            <table className="mobile-records min-w-full divide-y divide-gray-100 text-sm">
               <thead className="bg-gray-50 text-left text-xs font-medium uppercase tracking-wider text-gray-500">
                 <tr>
                   <th className="px-5 py-2.5">Project</th>
@@ -361,15 +361,15 @@ export function TeamSettings() {
                     key={`${rb.project}|${rb.team ?? rb.group}|${rb.role}|${i}`}
                     className="hover:bg-gray-50"
                   >
-                    <td className="px-5 py-3 font-mono text-xs text-gray-700">{rb.project}</td>
-                    <td className="px-5 py-3">
+                    <td data-label="Project" className="px-5 py-3 font-mono text-xs text-gray-700">{rb.project}</td>
+                    <td data-label="Subject" className="px-5 py-3">
                       <span className="text-gray-900">{rb.team ?? rb.group}</span>
                       <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500">
                         {rb.team ? "team" : "group"}
                       </span>
                     </td>
-                    <td className="px-5 py-3 text-gray-700">{rb.role}</td>
-                    <td className="px-5 py-3 text-right">
+                    <td data-label="Role" className="px-5 py-3 text-gray-700">{rb.role}</td>
+                    <td data-label="" className="px-5 py-3 text-right">
                       <button
                         onClick={() => removeBinding(rb)}
                         className="text-xs text-red-500 hover:text-red-700"

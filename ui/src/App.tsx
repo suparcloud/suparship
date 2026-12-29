@@ -1,6 +1,8 @@
+import { consumeSSO } from "./lib/loginDestination";
+import { Unavailable } from "./components/Unavailable";
 import { AssistantPage } from "./components/Assistant";
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import { AppShell } from "./components/AppShell";
@@ -44,70 +46,76 @@ function RouteFallback() {
   );
 }
 
-export function App() {
-  return (
-    <BrowserRouter>
-      <AuthProvider>
-        <Toaster position="top-right" richColors closeButton />
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route path="/invite/:token" element={<InviteAccept />} />
+const ssoDestination = consumeSSO();
+if (window.location.pathname === "/" && ssoDestination !== "/") {
+  window.history.replaceState(window.history.state, "", ssoDestination);
+}
 
-            <Route element={<AuthGuard />}>
-              <Route path="/onboarding" element={<Onboarding />} />
-              <Route element={<AppShell />}>
-                <Route index element={<Dashboard />} />
-                <Route path="/deployments" element={<Activity />} />
-                <Route path="/approvals" element={<Activity />} />
-                <Route path="/legacy-projects" element={<Navigate to="/" replace />} />
-                <Route path="/assistant" element={<AssistantPage />} />
-                <Route
-                  path="/projects/:project"
-                  element={<ProjectDetail />}
-                />
-                <Route path="/projects/:project/services" element={<ProjectDetail />} />
-                <Route
-                  path="/projects/:project/settings"
-                  element={<ProjectSettings />}
-                />
-                <Route
-                  path="/projects/:project/stacks/:stack"
-                  element={<ProjectDetail />}
-                />
-                <Route
-                  path="/projects/:project/apps/:app"
-                  element={<ProjectDetail />}
-                />
-                <Route
-                  path="/projects/:project/apps/new"
-                  element={<NewService />}
-                />
-                <Route
-                  path="/projects/:project/services/new"
-                  element={<NewService />}
-                />
-                <Route
-                  path="/projects/:project/services/:service"
-                  element={<ServiceDetail />}
-                />
-                <Route path="/templates" element={<Templates />} />
-                <Route path="/templates/import" element={<TemplateImport />} />
-                <Route path="/templates/sources" element={<TemplateSources />} />
-                <Route path="/templates/:name" element={<TemplateDetail />} />
-                <Route path="/previews" element={<Previews />} />
-                <Route path="/settings/org" element={<OrgSettings />} />
-                <Route path="/settings/teams" element={<TeamSettings />} />
-                <Route path="/settings/auth" element={<AuthSettings />} />
-                <Route path="/settings/clusters" element={<ClusterSettings />} />
-                <Route path="/settings/gitops" element={<GitOpsSettings />} />
-                <Route path="/settings/registry" element={<RegistrySettings />} />
-                <Route path="/settings/platform" element={<PlatformSettings />} />
-              </Route>
-            </Route>
-          </Routes>
-        </Suspense>
-      </AuthProvider>
-    </BrowserRouter>
-  );
+const router = createBrowserRouter(createRoutesFromElements(
+  <Route element={
+    <AuthProvider>
+      <Toaster position="top-right" richColors closeButton />
+      <Suspense fallback={<RouteFallback />}><Outlet /></Suspense>
+    </AuthProvider>
+  }>
+    <Route path="/login" element={<Login />} />
+    <Route path="/invite/:token" element={<InviteAccept />} />
+
+    <Route element={<AuthGuard />}>
+      <Route path="/onboarding" element={<Onboarding />} />
+      <Route element={<AppShell />}>
+        <Route path="*" element={<Unavailable />} />
+        <Route index element={<Dashboard />} />
+        <Route path="/deployments" element={<Activity />} />
+        <Route path="/approvals" element={<Activity />} />
+        <Route path="/legacy-projects" element={<Navigate to="/" replace />} />
+        <Route path="/assistant" element={<AssistantPage />} />
+        <Route
+          path="/projects/:project"
+          element={<ProjectDetail />}
+        />
+        <Route path="/projects/:project/services" element={<ProjectDetail />} />
+        <Route
+          path="/projects/:project/settings"
+          element={<ProjectSettings />}
+        />
+        <Route
+          path="/projects/:project/stacks/:stack"
+          element={<ProjectDetail />}
+        />
+        <Route
+          path="/projects/:project/apps/:app"
+          element={<ProjectDetail />}
+        />
+        <Route
+          path="/projects/:project/apps/new"
+          element={<NewService />}
+        />
+        <Route
+          path="/projects/:project/services/new"
+          element={<NewService />}
+        />
+        <Route
+          path="/projects/:project/services/:service"
+          element={<ServiceDetail />}
+        />
+        <Route path="/templates" element={<Templates />} />
+        <Route path="/templates/import" element={<TemplateImport />} />
+        <Route path="/templates/sources" element={<TemplateSources />} />
+        <Route path="/templates/:name" element={<TemplateDetail />} />
+        <Route path="/previews" element={<Previews />} />
+        <Route path="/settings/org" element={<OrgSettings />} />
+        <Route path="/settings/teams" element={<TeamSettings />} />
+        <Route path="/settings/auth" element={<AuthSettings />} />
+        <Route path="/settings/clusters" element={<ClusterSettings />} />
+        <Route path="/settings/gitops" element={<GitOpsSettings />} />
+        <Route path="/settings/registry" element={<RegistrySettings />} />
+        <Route path="/settings/platform" element={<PlatformSettings />} />
+      </Route>
+    </Route>
+  </Route>
+));
+
+export function App() {
+  return <RouterProvider router={router} />;
 }

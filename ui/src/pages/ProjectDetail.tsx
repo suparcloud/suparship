@@ -1,3 +1,4 @@
+import { Unavailable } from "../components/Unavailable";
 import { Navigate, useLocation, useParams } from "react-router-dom";
 import {
   nativeProjectPath,
@@ -15,14 +16,14 @@ export function ProjectDetail() {
     return (
       <CatalogProblem message={catalog.message} refresh={catalog.refresh} />
     );
-  if (stack) return <Navigate replace to="/" />;
+  if (stack) return <Unavailable message="This link doesn’t identify a unique accessible project. Choose a project to continue." />;
   const current = catalog.projects.find((p) => p.id === project);
   if (current && !app) return <NativeProjectDetail project={current} />;
   // Old project names can cover several apps. Never choose an arbitrary one.
   const matches = catalog.projects.filter(
     (p) => p.sourceProject === project && (!app || p.sourceApp === app),
   );
-  if (matches.length !== 1) return <Navigate replace to="/" />;
+  if (matches.length !== 1) return <Unavailable message="This link doesn’t identify a unique accessible project. Choose a project to continue." />;
   const owner = matches[0]!;
   const params = new URLSearchParams(search);
   const component = params.get("component");

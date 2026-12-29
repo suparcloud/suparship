@@ -154,7 +154,8 @@ export function ServiceWorkspace({
   const mapped =
     app && (source ? !!component : (app.components ?? []).length <= 1);
   const envs = mapped ? (app.environments ?? []) : [];
-  const env = envs.find((e) => e.envName === params.get("env")) ?? envs[0];
+  const selection = params.get("env") ?? params.get("environment");
+  const env = selection ? envs.find(e => e.envName === selection) : envs[0];
   const name = env?.envName ?? "";
   const template = source ? component?.template : app?.template?.name;
   const version =
@@ -178,14 +179,15 @@ export function ServiceWorkspace({
   const tab =
     tabs.find((t) => t.toLowerCase() === params.get("tab")) ?? "Overview";
   const runner = useRunner(tab === "Deployments" ? app : undefined);
-  function choose(t: string, n = name) {
+  function choose(t: string, n = name, replace = false) {
     const next = new URLSearchParams(params);
     next.delete("editor");
     next.delete("component");
     next.delete("section");
+    next.delete("environment");
     next.set("env", n);
     next.set("tab", t.toLowerCase());
-    change(next, { replace: true });
+    change(next, { replace });
   }
   const editorTarget =
     source ||
@@ -228,7 +230,8 @@ export function ServiceWorkspace({
   }, [params, name, canInspect, overview, env]);
   const isOverview = tab === "Overview";
   const deployments = tab === "Deployments";
-  const editors = app && env && <>
+  if (mapped && selection && !env) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(project)}>Back to project</Link></p>;
+  const editors = project.canManage && app && env && <>
           {canInspect && (
             <ComponentDraftWorkspace data={app} onSaved={reload}>
               <EditorVisibility.Provider value={!editingCluster && !compare}>
@@ -267,11 +270,11 @@ export function ServiceWorkspace({
                 title={service.name}
                 context="Service configuration"
                 description="Edit service defaults and environment overrides."
-                onClose={() => choose(tab)}
+                onClose={() => choose(tab, name, true)}
               >
-                <button className={button} onClick={() => setCompare(true)}>
+                {project.canManage && <button className={button} onClick={() => setCompare(true)}>
                   Compare environments
-                </button>
+                </button>}
                 <AppValuesEditor
                   identity={{project: project.name, service: service.name}}
                   data={app}
@@ -339,13 +342,12 @@ export function ServiceWorkspace({
               <RefreshCw size={17} />
             </button>
           )}
-          {mapped && legacy && (tab !== "Settings" || !env) && deleteButton}
           {mapped && legacy && env && (
             <>
               <button className={button} onClick={() => choose("Deployments")}>
-                Manage deployment
+                {project.canManage ? "Manage deployment" : "View deployments"}
               </button>
-              {env.envType !== "preview" && (
+              {project.canManage && env.envType !== "preview" && (
                 <><Link className={button} to={canInspect ? configure("env") : projectTab("variables")}>
                   {canInspect ? "Variables & secrets" : "Project variables & secrets"}
                 </Link>
@@ -499,7 +501,7 @@ export function ServiceWorkspace({
               <section className={panel}>
                 <h2 className={heading}>Runtime · {name}</h2>
                 <p>Target clusters · {clusters.join(", ") || "Not reported"}</p>
-                {env.envType !== "preview" &&
+                {project.canManage && env.envType !== "preview" &&
                   (clusters.length > 1 ||
                     org.some(
                       (o) => o.name === name && o.deployMode === "all",
@@ -603,7 +605,7 @@ export function ServiceWorkspace({
                   component={editorTarget}
                 />
               )}
-              {deployments && env.envType === "preview" && (
+              {project.canManage && deployments && env.envType === "preview" && (
                 <PinControls
                   project={app.project}
                   app={app.name}
@@ -615,6 +617,7 @@ export function ServiceWorkspace({
               )}
               {deployments && env.envType !== "preview" ? (
                 <>
+                  {project.canManage && <>
                   <p className="rounded-xl bg-blue-50 p-4 text-blue-900">
                     These deployment actions affect the entire project,
                     including sibling services.
@@ -634,8 +637,9 @@ export function ServiceWorkspace({
                       onChanged={reload}
                     />
                   )}
+                  </>}
                   <DeploymentsTab
-                    hideRollback={runner.status?.enrolled !== false}
+                    hideRollback={!project.canManage || runner.status?.enrolled !== false}
                     clusterScope={releaseScope(env)}
                     key={name + revision}
                     project={project.sourceProject!}
@@ -709,7 +713,7 @@ export function ServiceWorkspace({
                     {url} ↗
                   </a>
                 ))}
-              {env.envType !== "preview" && (
+              {project.canManage && env.envType !== "preview" && (
                 <Link
                   to={configure(
                     service.stateful || !canInspect ? "values" : "settings",
@@ -732,17 +736,16 @@ export function ServiceWorkspace({
               </div>
               <p>Service ID · {service.id}</p>
               <div className="flex flex-wrap gap-3">
-                {env.envType !== "preview" && (
+                {project.canManage && env.envType !== "preview" && (
                   <Link to={configure("settings")} className={primary}>
                     Edit service settings
                   </Link>
                 )}
-                {deleteButton}
-                <button className={button} onClick={() => setCompare(true)}>
+                {project.canManage && <button className={button} onClick={() => setCompare(true)}>
                   Compare environments
-                </button>
+                </button>}
               </div>
-              {env.envType !== "preview" && org.filter(o => o.name === name && (o.clusterRefs?.length ?? 0) > 1).map(o =>
+              {project.canManage && env.envType !== "preview" && org.filter(o => o.name === name && (o.clusterRefs?.length ?? 0) > 1).map(o =>
                 <TargetSettings key={name} app={app} env={o} reload={reload} />
               )}
               <details className="border-t border-slate-200 pt-4">
@@ -800,6 +803,10 @@ export function ServiceWorkspace({
               <Link className="block text-blue-700" to={projectTab("settings")}>
                 Project settings →
               </Link>
+              {project.canManage && <div className="flex items-center justify-between border-t border-red-100 pt-4">
+                <h3 className="font-semibold text-red-700">Danger zone</h3>
+                {deleteButton}
+              </div>}
             </section>
           )}
         </>

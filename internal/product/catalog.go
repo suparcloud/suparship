@@ -9,6 +9,8 @@ import (
 // CatalogProject and CatalogService omit charts, configuration, secret
 // references and grants. The caller must authorize the source scopes first.
 type CatalogProject struct {
+	CanDevelop    bool             `json:"canDevelop"`
+	CanManage     bool             `json:"canManage"`
 	ID            string           `json:"id"`
 	Name          string           `json:"name"`
 	DisplayName   string           `json:"displayName,omitempty"`

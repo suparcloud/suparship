@@ -3,8 +3,6 @@ import {
   LayoutGrid,
   Boxes,
   Bot,
-  GitBranch,
-  Layers,
   Rocket,
   ListChecks,
   GitFork,
@@ -15,14 +13,12 @@ import { directoryPath } from "./SettingsDirectory";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { useAuth } from "../lib/AuthContext";
-import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 
 const workspaceNav = [
   { to: "/", label: "Projects", icon: LayoutGrid },
   { to: "/deployments", label: "Deployments", icon: Rocket },
   { to: "/approvals", label: "Approvals", icon: ListChecks },
   { to: "/templates", label: "Templates", icon: Boxes },
-  { to: "/previews", label: "Previews", icon: GitBranch },
 ];
 function OrganizationBadge({ admin }: { admin: boolean }) {
   const [name, setName] = useState("");
@@ -60,7 +56,6 @@ export function Sidebar() {
       ? "bg-blue-50 text-blue-700"
       : "text-slate-600 hover:bg-slate-50");
   const { user } = useAuth();
-  const catalog = useNativeProjects();
   // Org-level Settings are an org_admin/platform area; the read APIs behind
   // them are org_admin-gated, so hide the section for non-admins (they'd only
   // hit 403s). Developers use environments/profiles via the app flows.
@@ -78,7 +73,10 @@ export function Sidebar() {
             key={item.to}
             to={item.to}
             end={item.to === "/"}
-            className={style}
+            className={({isActive}) => style({isActive: isActive ||
+              (item.to === "/" && location.pathname.startsWith("/projects/")) ||
+              (item.to === "/deployments" && location.pathname === "/previews")
+            })}
           >
             <item.icon size={17} />
             {item.label}
@@ -107,44 +105,6 @@ export function Sidebar() {
             </NavLink>
           </>
         )}
-        {catalog.mode === "native" && catalog.projects.length > 0 && (
-          <>
-            <div className="mb-1 mt-5 px-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
-              Projects
-            </div>
-            {catalog.projects.map((project, index) => (
-              <NavLink
-                key={project.id}
-                to={nativeProjectPath(project)}
-                className={style}
-              >
-                <Layers
-                  size={16}
-                  className={"ws-project ws-tone-" + (index % 3)}
-                />
-                <div
-                  className="min-w-0 truncate"
-                  title={project.displayName || project.name}
-                >
-                  {project.displayName || project.name}
-                  {catalog.projects.filter(
-                    (item) =>
-                      (item.displayName || item.name) ===
-                      (project.displayName || project.name),
-                  ).length > 1 && (
-                    <span className="block truncate text-xs font-normal text-gray-500">
-                      {project.displayName &&
-                      project.displayName !== project.name
-                        ? project.name
-                        : project.sourceProject}
-                    </span>
-                  )}
-                </div>
-              </NavLink>
-            ))}
-          </>
-        )}
-
         <NavLink
           className={style}
           style={{ marginTop: "auto" }}

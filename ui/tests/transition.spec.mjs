@@ -329,6 +329,16 @@ test("all settings destinations render without writes", async ({ page }) => {
   });
   await page.goto(base + "?tab=overview");
   await expect(page.locator("main section a")).toHaveCount(17);
+  for (const width of [1920, 390]) {
+    await page.setViewportSize({width, height: 1000});
+    const gap = await page.locator("main").evaluate(main => {
+      const style = getComputedStyle(main);
+      const contentWidth = main.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return contentWidth - main.querySelector("section").parentElement.getBoundingClientRect().width;
+    });
+    expect(Math.abs(gap)).toBeLessThan(2);
+    if (process.env.DIFF_SHOTS) await page.screenshot({path: process.env.DIFF_SHOTS + "/org-width-" + width + ".png", fullPage:true});
+  }
   const links = await page
     .locator("main section a")
     .evaluateAll((links) =>
@@ -372,6 +382,11 @@ test("all settings destinations render without writes", async ({ page }) => {
       path: test.info().outputPath("phone-" + index + ".png"),
       animations: "disabled",
     });
+    const records = page.locator("table.mobile-records");
+    if (await records.count()) {
+      expect(await records.evaluate(el => el.scrollWidth <= el.parentElement.clientWidth + 2)).toBe(true);
+      if (process.env.DIFF_SHOTS) await records.screenshot({path:process.env.DIFF_SHOTS+"/settings-"+index+".png"});
+    }
     const overflow = await page
       .locator("main")
       .evaluate((el) => el.scrollWidth - el.clientWidth);

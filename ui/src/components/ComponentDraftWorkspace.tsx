@@ -1,4 +1,5 @@
 import { effectiveComponentEnvVars } from "../lib/componentEnv";
+import { DraftGuard } from "./DraftGuard";
 import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { toast } from "sonner";
 import { useRef, useLayoutEffect, createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
@@ -126,6 +127,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     finally {setBusy(false);}
   }
   return <ComponentDraftContext.Provider value={context}>
+    {count > 0 && <DraftGuard />}
     <div ref={container} className="draft-workspace"><fieldset disabled={busy || reviewing} className="min-w-0">{children}</fieldset></div>
     {visible && requestedEnv && <p role="status" className="p-3 text-sm text-teal-800">Review request queued for {requestedEnv}. Active values are unchanged. <a className="underline" href={project ? nativeProjectPath(project) + "?tab=deployments&action=reviews&environment=" + encodeURIComponent(requestedEnv) : `/projects/${encodeURIComponent(data.project)}/apps/${encodeURIComponent(data.name)}?tab=reviews&environment=${encodeURIComponent(requestedEnv)}`}>View change request</a></p>}
     {visible && !count && error && <p role="status" className="p-3 text-sm text-amber-800">{error}</p>}

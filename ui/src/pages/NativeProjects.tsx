@@ -1,5 +1,6 @@
 import { ProjectWorkspace } from "./ProjectWorkspace";
 import { ServiceWorkspace } from "./ServiceWorkspace";
+import { Unavailable } from "../components/Unavailable";
 import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import {
   nativeProjectPath,
@@ -48,7 +49,7 @@ export function NativeProjectDetail({ project }: { project: NativeProject }) {
         <p className="text-sm text-gray-600">
           This project has no services yet.
         </p>
-        <div className="flex flex-wrap gap-3">
+        {project.canManage && <div className="flex flex-wrap gap-3">
           <Link
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
             to={path + "/services/new?workspace=1"}
@@ -61,7 +62,7 @@ export function NativeProjectDetail({ project }: { project: NativeProject }) {
           >
             Project settings
           </Link>
-        </div>
+        </div>}
       </section>
     );
   }
@@ -97,7 +98,7 @@ export function NativeServiceRoute() {
       );
     if (matches.length === 1)
       return <Navigate replace to={{ pathname: matches[0], search, hash }} />;
-    return <Navigate replace to="/" />;
+    return <Unavailable message="This link doesn’t identify a unique accessible project. Choose a project to continue." />;
   }
   const nativeService =
     nativeProject.services.find((item) => item.id === service) ??

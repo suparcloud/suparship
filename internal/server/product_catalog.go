@@ -39,19 +39,38 @@ func (rh *rbacHandler) visibleProjects(w http.ResponseWriter, r *http.Request) (
 	}
 	projects := []catalogProject{}
 	for scope, displayName := range scopes {
+		var canManage, canDevelop bool
 		if tok := tokenFromContext(ctx); tok != nil {
+			canDevelop = rbac.RoleLevel(rbac.Role(tok.Role)) >= rbac.RoleLevel(rbac.RoleDeveloper)
+			canManage = rbac.RoleLevel(rbac.Role(tok.Role)) >= rbac.RoleLevel(rbac.RoleProjectAdmin)
 			if tok.Project != scope || rbac.RoleLevel(rbac.Role(tok.Role)) < rbac.RoleLevel(rbac.RoleViewer) {
 				continue
 			}
 		} else {
 			sess := sessionFromContext(ctx)
-			ok, err := rh.authorizer().Authorize(ctx, rbac.Identity{Username: sess.Username, Groups: sess.Groups}, scope, rbac.RoleViewer)
+			identity := rbac.Identity{Username: sess.Username, Groups: sess.Groups}
+			ok, err := rh.authorizer().Authorize(ctx, identity, scope, rbac.RoleViewer)
 			if err != nil {
 				unavailable()
 				return nil, false
 			}
 			if !ok {
 				continue
+			}
+			allowed, err := rh.authorizer().Authorize(ctx, identity, scope, rbac.RoleProjectAdmin)
+			if err != nil {
+				unavailable()
+				return nil, false
+			}
+			canManage = allowed
+			canDevelop = canManage
+			if !canManage {
+				allowed, err = rh.authorizer().Authorize(ctx, identity, scope, rbac.RoleDeveloper)
+				if err != nil {
+					unavailable()
+					return nil, false
+				}
+				canDevelop = allowed
 			}
 		}
 		input := product.LegacyImportInput{Organization: org}
@@ -74,6 +93,7 @@ func (rh *rbacHandler) visibleProjects(w http.ResponseWriter, r *http.Request) (
 		// RBAC bindings alone do not establish a project.
 		if rh.projectStore != nil && len(input.Apps) == 0 {
 			projects = append(projects, catalogProject{
+				CanManage: canManage, CanDevelop: canDevelop,
 				ID: product.LegacyProjectID(scope, ""), Name: scope, DisplayName: displayName,
 				SourceProject: scope, Services: []product.CatalogService{},
 			})
@@ -90,7 +110,11 @@ func (rh *rbacHandler) visibleProjects(w http.ResponseWriter, r *http.Request) (
 			unavailable()
 			return nil, false
 		}
-		projects = append(projects, product.Catalog(plan)...)
+		for _, entry := range product.Catalog(plan) {
+			entry.CanManage = canManage
+			entry.CanDevelop = canDevelop
+			projects = append(projects, entry)
+		}
 	}
 	return projects, true
 }

@@ -5,11 +5,11 @@ const otherID = "project-" + "b".repeat(32);
 const apiID = "svc-" + "a".repeat(40);
 const workerID = "svc-" + "b".repeat(40);
 const catalog = {projects:[
-  {id:projectID,name:"shipnotes",sourceProject:"demo",sourceApp:"shipnotes",services:[
+  {id:projectID,name:"shipnotes",canManage: true, canDevelop:true, sourceProject:"demo",sourceApp:"shipnotes",services:[
     {id:apiID,name:"api",kind:"web",stateful:false,enabled:true,sourceComponent:"api"},
     {id:workerID,name:"worker",kind:"worker",stateful:true,enabled:false,sourceComponent:"worker"},
   ]},
-  {id:otherID,name:"shipnotes",sourceProject:"another",sourceApp:"shipnotes",services:[]},
+  {id:otherID,name:"shipnotes",canManage: true, canDevelop:true, sourceProject:"another",sourceApp:"shipnotes",services:[]},
 ]};
 const environment = {
   envName:"staging",envType:"staging",order:1,namespace:"demo-staging",urls:[],deploy:true,isBase:true,
@@ -574,7 +574,7 @@ test("project preview can be created and deleted from the workspace", async ({pa
 test("empty project links to first service and settings using its stored name", async ({page}) => {
   await mock(page);
   await page.route("**/api/v2/projects", route => route.fulfill({json: {projects: [
-    {id: projectID, name: "demo", displayName: "Demo project", sourceProject: "demo", services: []},
+    {id: projectID, name: "demo", displayName: "Demo project", canManage: true, canDevelop:true, sourceProject: "demo", services: []},
   ]}}));
   await page.goto("http://127.0.0.1:5188/");
   const main = page.locator("main");
@@ -587,7 +587,7 @@ test("empty project links to first service and settings using its stored name", 
 test("leaving first service setup keeps the new project visible without reloading", async ({page}) => {
   await mock(page);
   let created = false;
-  const project = {id: projectID, name: "fresh", sourceProject: "fresh", services: []};
+  const project = {id: projectID, name: "fresh", canManage: true, canDevelop:true, sourceProject: "fresh", services: []};
   await page.route("**/api/v2/projects", route => route.fulfill({json: {projects: created ? [project] : []}}));
   await page.route("**/api/v1/projects", route => {
     if (route.request().method() === "POST") {
@@ -617,7 +617,7 @@ test("first service uses its project as the backing app and its own service name
     vault.push(route.request().postDataJSON());
     return route.fulfill({json:{publishPending:false}});
   });
-  const fresh = {id:projectID,name:"demo",sourceProject:"demo",services:[]};
+  const fresh = {id:projectID,name:"demo",canManage: true, canDevelop:true, sourceProject:"demo",services:[]};
   await page.route("**/api/v2/projects",route=>route.fulfill({json:{projects:[created ?
     {...fresh,sourceApp:"demo",services:[{id:workerID,name:"queue",sourceComponent:"queue",kind:"worker"}]} : fresh]}}));
   await page.route("**/api/v1/projects/demo/apps",route=>{
@@ -1101,4 +1101,157 @@ test("service preview works without an environment peer review scope",async ({pa
   expect(drafts).toEqual([{component:"api",valuesBefore:{},values:{replicaCount:3}}]);
   expect(writes).toEqual([]);
   if(process.env.DIFF_SHOTS)await review.screenshot({path:process.env.DIFF_SHOTS+"/preview-only.png"});
+});
+
+test("sidebar navigation, project switcher and deployment previews", async ({page})=>{
+  await mock(page);
+  await page.route("**/api/v1/auth/me",r=>r.fulfill({json:{username:"Alex",role:"org_admin"}}));
+  await page.route("**/api/v1/org",r=>r.fulfill({json:{displayName:"BiglySales"}}));
+  await page.route("**/preview-groups",r=>r.fulfill({json:{previews:[]}}));
+  await page.setViewportSize({width:1300,height:800});
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID);
+  const sidebar=page.locator("[data-navigation] aside");
+  await expect(sidebar.getByText("Projects",{exact:true})).toHaveCount(1);
+  await expect(sidebar.getByText(/shipnotes|Previews/)).toHaveCount(0);
+  await expect(page.getByRole("heading",{name:"shipnotes",exact:true}).first()).toBeVisible();
+  const switcher=page.getByRole("button",{name:"Switch project"});
+  await switcher.click();
+  const input=page.getByRole("searchbox",{name:"Find a project"});
+  await expect(input).toBeFocused();
+  const shot=async name=>{if(process.env.DIFF_SHOTS)await page.screenshot({path:process.env.DIFF_SHOTS+"/"+name+".png"})};
+  await shot("switcher");
+  await input.fill("another");
+  await expect(page.locator(".project-switcher a")).toHaveCount(1);
+  await input.press("Escape");
+  await expect(switcher).toBeFocused();
+  await sidebar.getByText("Deployments").click();
+  await page.getByRole("navigation",{name:"Deployment views"}).getByText("Previews").click();
+  await expect(page.getByText("No preview environments")).toBeVisible();
+  await shot("deployment-previews");
+  await page.goBack();
+  await page.goBack();
+  await page.setViewportSize({width:390,height:780});
+  await switcher.click();
+  await expect(input).toBeInViewport();
+  await shot("switch-mobile");
+  await input.fill("another");
+  await page.locator(".project-switcher a").click();
+  await expect(page).toHaveURL(new RegExp(otherID+"$"));
+});
+
+const baseURL = "http://127.0.0.1:5188";
+const projectURL = baseURL + "/projects/" + projectID;
+const serviceURL = projectURL + "/services/" + apiID;
+
+test("production survives legacy links, history and project configuration", async ({page}) => {
+  await mock(page);
+  const production = {...environment, envName:"production", envType:"prod", isBase:false};
+  await page.route("**/projects/demo/apps/shipnotes", route => route.fulfill({json:{app:{...app,environments:[environment, production]}}}));
+  await page.goto(baseURL+"/projects/demo/apps/shipnotes?component=api&environment=production");
+  await expect(page.getByLabel("Service environment").locator('[aria-pressed=true]')).toContainText("production");
+  const tabs = page.getByLabel("Service sections");
+  await tabs.getByText("Logs").click();
+  await tabs.getByText("Metrics").click();
+  await page.goBack();
+  await expect(page).toHaveURL(/tab=logs/);
+  await expect(page.locator("main select").first()).toHaveValue("production");
+  await page.setViewportSize({width:390,height:844});
+  const crumb = page.getByLabel("Breadcrumb").getByText("shipnotes",{exact:true});
+  await expect(crumb).toBeVisible();
+  if(process.env.DIFF_SHOTS) await page.screenshot({path:process.env.DIFF_SHOTS+"/service-phone.png"});
+  await crumb.click();
+  await page.getByLabel("Project sections").getByText("Settings").click();
+  await page.getByLabel("Project sections").getByText("Overview").click();
+  await page.getByLabel("Configure api").click();
+  await expect(page).toHaveURL(/env=production/);
+  await expect(page.locator(".service-inspector:visible").first()).toContainText("production");
+  await page.goto(serviceURL+"?env=retired");
+  await expect(page.getByRole("alert")).toContainText("retired");
+  await expect(page.getByText("Configure Service")).toHaveCount(0);
+});
+
+test("closed service drawer retains the draft when navigation is cancelled", async ({page}) => {
+  await mock(page);
+  await page.goto(projectURL);
+  const drawer = page.locator(".service-inspector:visible").first();
+  await page.getByLabel("Configure api").click();
+  await drawer.getByText("Values",{exact:true}).click();
+  await drawer.locator(".cm-content").first().fill("replicaCount: 17");
+  await drawer.getByLabel("Close service configuration").click();
+  const leave = page.locator("[data-navigation]").getByText("Deployments");
+  const prompts = [];
+  page.on("dialog", async dialog => {
+    prompts.push(dialog.message());
+    if(prompts.length === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await leave.click();
+  expect(prompts[0]).toContain("unsaved service changes");
+  await page.getByLabel("Configure api").click();
+  await drawer.getByText("Values",{exact:true}).click();
+  await expect(drawer.locator(".cm-content").first()).toContainText("replicaCount: 17");
+  await drawer.getByLabel("Close service configuration").click();
+  await leave.click();
+  await expect(page).toHaveURL(baseURL+"/deployments");
+  expect(prompts).toHaveLength(2);
+});
+
+test("failed approval reads never imply an empty inbox and can retry", async ({page}) => {
+  await mock(page);
+  await page.route("**/api/v2/projects", r => r.fulfill({json:{projects:[catalog.projects[0]]}}));
+  let failed = true;
+  await page.route("**/change-requests", r => r.fulfill(failed ? {status:503,json:{error:"offline"}} : {json:{requests:[]}}));
+  await page.goto(baseURL+"/approvals");
+  await expect(page.getByRole("alert")).toContainText("Could not load approvals");
+  await expect(page.getByText("No pending changes to display")).toHaveCount(0);
+  if(process.env.DIFF_SHOTS) await page.screenshot({path:process.env.DIFF_SHOTS+"/approvals-retry.png"});
+  failed = false;
+  await page.getByRole("button",{name:"Retry"}).click();
+  await expect(page.getByText("No pending changes to display")).toBeVisible();
+});
+
+test("read-only catalog hides project and service mutations and missing routes recover", async ({page}) => {
+  await mock(page);
+  await page.route("**/api/v2/projects", r => r.fulfill({json:{projects:[{...catalog.projects[0],canManage:false,canDevelop:false}]}}));
+  await page.goto(projectURL);
+  await expect(page.getByText("Services · 2")).toBeVisible();
+  await expect(page.getByLabel("Configure api")).toHaveCount(0);
+  await page.goto(serviceURL+"?tab=settings&component=api");
+  await expect(page.getByText("Service details",{exact:true})).toBeVisible();
+  await expect(page.getByText(/Delete service|Configure Service|Edit service settings/)).toHaveCount(0);
+  await expect(page.locator(".service-inspector:visible")).toHaveCount(0);
+  for (const path of ["/unknown","/projects/gone"]) {
+    await page.goto(baseURL+path);
+    await page.getByText("Back to projects",{exact:true}).click();
+    await expect(page).toHaveURL(baseURL+"/");
+  }
+});
+
+test("password login restores the exact service link", async ({page}) => {
+  await mock(page);
+  await page.route("**/auth/me", r => r.fulfill({status:401,json:{error:"expired"}}));
+  await page.route("**/auth/login", r => r.fulfill({json:{username:"Alex",role:"viewer"}}));
+  const url = serviceURL+"?env=staging&tab=logs#activity";
+  await page.goto(url);
+  await page.locator('input[type=password]').fill("example");
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await expect(page).toHaveURL(url);
+});
+
+test("SSO callback restores the service once in the same tab", async ({page}) => {
+  await mock(page);
+  let signedIn = false;
+  await page.route("**/auth/me", r => signedIn ? r.fallback() : r.fulfill({status:401,json:{error:"expired"}}));
+  await page.route("**/auth/providers", r => r.fulfill({json:{oidc:{enabled:true,loginURL:"/mock-sso"}}}));
+  await page.route("**/mock-sso", r => {
+    signedIn = true;
+    return r.fulfill({status:302, headers:{location:"/"}});
+  });
+  const url = serviceURL+"?env=staging&tab=logs";
+  await page.goto(url);
+  await page.getByText("Sign in with SSO").click();
+  await expect(page).toHaveURL(url);
+  await expect(page.getByText("api-only log")).toBeVisible();
+  await page.goto(baseURL+"/");
+  await expect(page.locator("main a.pw-card")).toHaveCount(2);
 });
