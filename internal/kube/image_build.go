@@ -17,7 +17,11 @@ import (
 // patterns and component image repositories. Kargo remains responsible for
 // selecting Freight and executing the configured promotion/verification policy.
 func (s *KargoStore) NotifyImageBuild(ctx context.Context, project, app, repository, tag string) (bool, error) {
-	resource := s.dynamic.Resource(kargoWarehouseGVR).Namespace(kargoNamespaceForProject(project))
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return false, routeErr
+	}
+	resource := s.dynamic.Resource(kargoWarehouseGVR).Namespace(deliveryNS)
 	warehouse, err := resource.Get(ctx, app, metav1.GetOptions{})
 	if err != nil {
 		return false, fmt.Errorf("get image Warehouse: %w", err)

@@ -5,38 +5,40 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/kube"
 	"github.com/suparcloud/suparship/internal/product"
 	"github.com/suparcloud/suparship/internal/rbac"
 )
 
 type catalogProject = product.CatalogProject
 
-func (rh *rbacHandler) handleProductCatalog(w http.ResponseWriter, r *http.Request) {
+func (rh *rbacHandler) visibleProjects(w http.ResponseWriter, r *http.Request) ([]catalogProject, bool) {
 	ctx := r.Context()
 	unavailable := func() { writeJSON(w, 503, errorResponse{Error: "project inventory unavailable"}) }
 	w.Header().Set("Cache-Control", "private, no-store")
 	org, err := rh.orgStore.GetOrg(ctx)
 	if err != nil || org == nil {
 		unavailable()
-		return
+		return nil, false
 	}
-	scopes := map[string]bool{}
+	scopes := map[string]string{}
 	if rh.projectStore == nil {
 		for _, n := range collectProjects(org.RoleBindings) {
-			scopes[n] = true
+			scopes[n] = ""
 		}
 	} else {
 		list, err := rh.projectStore.List(ctx)
 		if err != nil {
 			unavailable()
-			return
+			return nil, false
 		}
 		for _, p := range list {
-			scopes[p.Metadata.Name] = true
+			scopes[p.Metadata.Name] = p.Spec.DisplayName
 		}
 	}
 	projects := []catalogProject{}
-	for scope := range scopes {
+	for scope, displayName := range scopes {
 		if tok := tokenFromContext(ctx); tok != nil {
 			if tok.Project != scope || rbac.RoleLevel(rbac.Role(tok.Role)) < rbac.RoleLevel(rbac.RoleViewer) {
 				continue
@@ -46,7 +48,7 @@ func (rh *rbacHandler) handleProductCatalog(w http.ResponseWriter, r *http.Reque
 			ok, err := rh.authorizer().Authorize(ctx, rbac.Identity{Username: sess.Username, Groups: sess.Groups}, scope, rbac.RoleViewer)
 			if err != nil {
 				unavailable()
-				return
+				return nil, false
 			}
 			if !ok {
 				continue
@@ -57,23 +59,68 @@ func (rh *rbacHandler) handleProductCatalog(w http.ResponseWriter, r *http.Reque
 			input, err = product.LoadLegacyScopeCatalog(ctx, rh.kubeClient, scope)
 		} else {
 			input.Apps, err = rh.appHandler.appStore.ListApps(ctx, scope)
+			// The local runtime allocates the app bucket on the first write.
+			var missing *domain.NotFoundError
+			if rh.projectStore != nil && errors.As(err, &missing) {
+				err = nil
+			}
 		}
 		if err != nil {
 			unavailable()
-			return
+			return nil, false
+		}
+		// The import plan projects one catalog entry per app. Keep a stored
+		// project discoverable until the first app replaces this empty entry.
+		// RBAC bindings alone do not establish a project.
+		if rh.projectStore != nil && len(input.Apps) == 0 {
+			projects = append(projects, catalogProject{
+				ID: product.LegacyProjectID(scope, ""), Name: scope, DisplayName: displayName,
+				SourceProject: scope, Services: []product.CatalogService{},
+			})
+			continue
 		}
 		for _, a := range input.Apps {
 			if a == nil || a.ProjectName != scope {
 				unavailable()
-				return
+				return nil, false
 			}
 		}
 		plan, err := product.PlanLegacyImport(input)
 		if err != nil {
 			unavailable()
-			return
+			return nil, false
 		}
 		projects = append(projects, product.Catalog(plan)...)
+	}
+	return projects, true
+}
+
+// Resolve the stable ID only within the caller's visible inventory. The
+// source scope remains the authorization boundary for project tokens.
+func (rh *rbacHandler) projectPreviews(role rbac.Role, next http.HandlerFunc) http.HandlerFunc {
+	return rh.auth.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		projects, ok := rh.visibleProjects(w, r)
+		if !ok {
+			return
+		}
+		id := r.PathValue("projectID")
+		for _, p := range projects {
+			if p.ID != id || p.SourceProject == "" || p.SourceApp == "" {
+				continue
+			}
+			r.SetPathValue("project", p.SourceProject)
+			r.SetPathValue("app", p.SourceApp)
+			rh.authorizeProject(role, p.SourceProject, next, w, r.WithContext(kube.WorkspaceWrite(r.Context())))
+			return
+		}
+		writeJSON(w, 404, errorResponse{Error: "project not found"})
+	})
+}
+
+func (rh *rbacHandler) handleProductCatalog(w http.ResponseWriter, r *http.Request) {
+	projects, ok := rh.visibleProjects(w, r)
+	if !ok {
+		return
 	}
 	product.SortCatalog(projects)
 	key := r.PathValue("project")

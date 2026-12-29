@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -685,4 +686,42 @@ func dedupeStrings(s []string) []string {
 		}
 	}
 	return out
+}
+
+// LatestJobRuntime reports the most recently created standalone Job. Older
+// release hooks may still exist after a new migration starts.
+func (p *K8sProvider) LatestJobRuntime(ctx context.Context, namespace, instance string) (*RuntimeInfo, error) {
+	jobs, err := p.client.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{LabelSelector: instanceLabel + "=" + instance})
+	if apierrors.IsForbidden(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var latest *batchv1.Job
+	for i := range jobs.Items {
+		j := &jobs.Items[i]
+		if metav1.GetControllerOf(j) != nil || !p.ownsResource(j) {
+			continue
+		}
+		if latest == nil || j.CreationTimestamp.After(latest.CreationTimestamp.Time) {
+			latest = j
+		}
+	}
+	if latest == nil {
+		return nil, nil
+	}
+	info := &RuntimeInfo{Namespace: namespace, Image: podImage(latest.Spec.Template), Status: StatusProgressing}
+	for _, c := range latest.Status.Conditions {
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch c.Type {
+		case batchv1.JobComplete:
+			info.Status = StatusHealthy
+		case batchv1.JobFailed:
+			info.Status = StatusDegraded
+		}
+	}
+	return info, nil
 }

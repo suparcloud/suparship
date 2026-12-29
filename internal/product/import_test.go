@@ -32,6 +32,14 @@ func TestLegacyImportAccessAndIdentity(t *testing.T) {
 		if p.Slug == "suite" {
 			scope = "other"
 		}
+		if proof := plan.CompareAccess(input, scope, p.ID); proof.Differences != 0 || proof.Identities < 4 {
+			t.Fatalf("unexpected access proof %+v", proof)
+		}
+		altered := plan
+		altered.AccessBindings = nil
+		if altered.CompareAccess(input, scope, p.ID).Differences == 0 {
+			t.Fatal("missing grants were not detected")
+		}
 		for _, identity := range []struct {
 			user   string
 			groups []string
@@ -135,4 +143,22 @@ func (s *testRecordStore) Replace(context.Context, Record) (Record, error) {
 }
 func (s *testRecordStore) Delete(context.Context, string, string, string) error {
 	panic("unexpected delete")
+}
+
+func TestStandaloneServiceRenameKeepsProject(t *testing.T) {
+	app := &domain.App{ProjectName: "crm", Name: "crm", Spec: domain.AppSpec{
+		Template:   domain.AppTemplateRef{Name: "web"},
+		Components: []domain.ComponentSpec{{Name: "api", Template: &domain.AppTemplateRef{Name: "web"}}},
+	}}
+	for _, name := range []string{"api", "crm-v2"} {
+		app.Spec.Components[0].Name = name
+		plan, err := PlanLegacyImport(LegacyImportInput{Organization: &rbac.Org{Name: "demo"}, Apps: []*domain.App{app}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := Catalog(plan)[0]
+		if p.Name != "crm" || p.Services[0].Name != name || p.Services[0].ID != LegacyServiceID("crm", "crm", "") {
+			t.Fatalf("unexpected catalog after rename: %+v", p)
+		}
+	}
 }

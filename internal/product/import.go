@@ -216,7 +216,9 @@ func PlanLegacyImport(input LegacyImportInput) (ImportPlan, error) {
 				template = *component.Template
 			}
 			slug := component.Name
-			if !composed {
+			// Explicit chart-backed services have their own name. Keep the
+			// standalone source alias empty so renames preserve service IDs.
+			if !composed && component.Template == nil {
 				slug = app.Name
 			}
 			service := Service{ID: serviceID, ProjectID: id, Slug: slug, DisplayName: slug, Spec: ServiceSpec{

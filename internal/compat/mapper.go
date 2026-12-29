@@ -43,8 +43,9 @@ import "github.com/suparcloud/suparship/internal/domain"
 //     read-only app views this adapter targets).
 func MapServiceToApp(svc *domain.Service) *domain.App {
 	app := &domain.App{
-		Name:        svc.Name,
-		ProjectName: svc.ProjectName,
+		LegacyService: true,
+		Name:          svc.Name,
+		ProjectName:   svc.ProjectName,
 		Spec: domain.AppSpec{
 			DisplayName: svc.DisplayName,
 			Description: svc.Description,

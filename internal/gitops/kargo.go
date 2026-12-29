@@ -57,6 +57,7 @@ type WarehouseSpec struct {
 // WarehouseSubscription is one artifact source that the Warehouse watches.
 // For MVP only image subscriptions are used; Git subscriptions are future work.
 type WarehouseSubscription struct {
+	Git   *GitSubscription   `yaml:"git,omitempty"`
 	Image *ImageSubscription `yaml:"image,omitempty"`
 }
 
@@ -183,6 +184,9 @@ type KargoImage struct {
 
 // KargoBuildOptions carries the Kargo-specific options used by the builders.
 type KargoBuildOptions struct {
+	NativeProject string
+	Isolated      bool
+	NativeLayout  string
 	SyncAutomated bool
 	ArgoCDRepoURL string
 	ChartMode     AppMetadataChartType
@@ -354,7 +358,7 @@ func BuildKargoStage(app *domain.App, env domain.AppEnvironment, upstreamStages 
 	if opts.Composed {
 		promoTemplate = buildComposedPromotionTemplate(app, env, opts)
 	} else {
-		valuesFilePath := joinSubPath(opts.SubPath, releaseEnvTree(opts), env.EnvName, app.ProjectName, app.Name, "values.yaml")
+		valuesFilePath := joinSubPath(opts.SubPath, append([]string{releaseEnvTree(opts), env.EnvName}, standaloneParts(app, opts.NativeLayout, "")...)...)
 		promoTemplate = buildPromotionTemplate(app, env, opts, valuesFilePath)
 	}
 
@@ -451,7 +455,7 @@ func buildPromotionTemplate(app *domain.App, env domain.AppEnvironment, opts Kar
 			As:   "commit",
 			Config: map[string]any{
 				"path":    "./src",
-				"message": fmt.Sprintf("promote %s/%s to %s", app.ProjectName, app.Name, env.EnvName),
+				"message": promotionMessage(app.ProjectName, app.Name, firstDeliveryName(opts), env.EnvName),
 			},
 		},
 		{
@@ -475,7 +479,7 @@ func buildPromotionTemplate(app *domain.App, env domain.AppEnvironment, opts Kar
 				continue
 			}
 			for _, cluster := range opts.Clusters {
-				expanded = append(expanded, PromotionStep{Uses: "yaml-update", Config: map[string]any{"path": "./src/" + joinSubPath(opts.SubPath, releaseEnvTree(opts), env.EnvName, "_clusters", cluster.Name, app.ProjectName, app.Name, "values.yaml"), "updates": updates}})
+				expanded = append(expanded, PromotionStep{Uses: "yaml-update", Config: map[string]any{"path": "./src/" + joinSubPath(opts.SubPath, append([]string{releaseEnvTree(opts), env.EnvName}, standaloneParts(app, opts.NativeLayout, cluster.Name)...)...), "updates": updates}})
 			}
 		}
 		steps = expanded
@@ -523,10 +527,10 @@ func buildComposedPromotionTemplate(app *domain.App, env domain.AppEnvironment, 
 	clusters := opts.Clusters
 	fanOut := len(clusters) > 1
 	compValuePath := func(cluster, comp string) string {
-		if fanOut {
-			return joinSubPath(opts.SubPath, "envs", env.EnvName, "_clusters", cluster, app.ProjectName, app.Name, "components", comp, "values.yaml")
+		if !fanOut {
+			cluster = ""
 		}
-		return joinSubPath(opts.SubPath, "envs", env.EnvName, app.ProjectName, app.Name, "components", comp, "values.yaml")
+		return joinSubPath(opts.SubPath, append([]string{"envs", env.EnvName}, serviceParts(app, opts.NativeLayout, cluster, comp)...)...)
 	}
 	// One yaml-update per (cluster, component) values file.
 	for _, comp := range order {
@@ -563,7 +567,7 @@ func buildComposedPromotionTemplate(app *domain.App, env domain.AppEnvironment, 
 			As:   "commit",
 			Config: map[string]any{
 				"path":    "./src",
-				"message": fmt.Sprintf("promote %s/%s to %s", app.ProjectName, app.Name, env.EnvName),
+				"message": promotionMessage(app.ProjectName, app.Name, firstDeliveryName(opts), env.EnvName),
 			},
 		},
 		PromotionStep{Uses: "git-push", Config: map[string]any{"path": "./src"}},
@@ -815,4 +819,17 @@ func applyKargoDefaults(opts KargoBuildOptions, app *domain.App) KargoBuildOptio
 		opts.KargoNamespace = KargoNamespaceForProject(app.ProjectName)
 	}
 	return opts
+}
+
+func promotionMessage(scope, app, native, env string) string {
+	if native == "" {
+		native = scope + "/" + app
+	}
+	return fmt.Sprintf("promote %s to %s", native, env)
+}
+func firstDeliveryName(opts KargoBuildOptions) string {
+	if opts.NativeLayout != "" {
+		return opts.NativeLayout
+	}
+	return opts.NativeProject
 }

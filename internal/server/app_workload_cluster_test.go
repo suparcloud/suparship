@@ -8,6 +8,7 @@ import (
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/k8s"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/runtime"
 )
 
 // minimalKubeconfig is just enough for clientcmd to build a REST config + client
@@ -177,6 +178,9 @@ func TestEnrichPreviewRoutesViaBaseEnv(t *testing.T) {
 	}
 	ah.enrichEnvWithLiveStatus(context.Background(), "web", env)
 
+	if rows := appRuntimeStatusDTO(env.Status).Clusters; len(rows) != 1 || rows[0].ClusterRef != "missing" || rows[0].Phase != domain.StatusUnknown {
+		t.Fatalf("missing preview target: %+v", rows)
+	}
 	found := false
 	for _, d := range env.Status.Diagnostics {
 		if d.Cluster == "missing" {
@@ -230,4 +234,24 @@ func names(cs []namedClient) []string {
 		out[i] = c.name
 	}
 	return out
+}
+
+func TestClusterRuntimeObservations(t *testing.T) {
+	instances := []domain.WorkloadInstance{{Component: "api"}, {Component: "worker"}}
+	api := &runtime.RuntimeInfo{Status: runtime.StatusHealthy, Replicas: 2, Available: 2, Image: "app:v1"}
+	east := clusterObservation("east", instances, map[string]*runtime.RuntimeInfo{"api": api, "worker": {Status: runtime.StatusDegraded, Replicas: 1, Image: "worker:v2"}})
+	west := clusterObservation("west", instances[:1], map[string]*runtime.RuntimeInfo{"api": api})
+	dto := appRuntimeStatusDTO(domain.AppRuntimeStatus{Replicas: 5, Available: 4, Clusters: []domain.ClusterRuntimeStatus{east, west}})
+	if dto.Replicas != 5 || dto.Available != 4 || len(dto.Clusters) != 2 {
+		t.Fatalf("aggregate: %+v", dto)
+	}
+	if east.Phase != runtime.StatusDegraded || east.Replicas != 3 || east.Available != 2 || len(east.Components) != 2 || east.Components[1].Tag != "v2" || east.Image != "" {
+		t.Fatalf("east: %+v", east)
+	}
+	if west.Phase != runtime.StatusHealthy || west.Replicas != 2 || west.Tag != "v1" {
+		t.Fatalf("west: %+v", west)
+	}
+	if partial := clusterObservation("partial", instances, map[string]*runtime.RuntimeInfo{"api": api}); partial.Phase != runtime.StatusUnknown {
+		t.Fatalf("partial: %+v", partial)
+	}
 }

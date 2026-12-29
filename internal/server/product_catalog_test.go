@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -63,4 +64,80 @@ func TestProductCatalog(t *testing.T) {
 		}
 	}
 
+}
+
+func TestProjectPreviewLifecycle(t *testing.T) {
+	mux, auth, store := newTestAppPreviewMux(testProject)
+	store.addApp(previewTestAppForProject(testProject))
+	auth.tokenStore = token.NewMemStore()
+	issue := func(scope, role string) string {
+		t.Helper()
+		bearer, _, err := auth.tokenStore.Issue(t.Context(), token.Metadata{Project: scope, Role: role})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bearer
+	}
+	dev, viewer, other := issue(testProject, "developer"), issue(testProject, "viewer"), issue("other", "developer")
+	path := "/api/v2/projects/" + product.LegacyProjectID(testProject, "my-app") + "/previews"
+	call := func(method, url, bearer string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, url, strings.NewReader(`{"name":"pr-42","pullRequest":42,"imageTag":"test"}`))
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s %s: want %d, got %d %s", method, url, status, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	call("POST", path, "", 401)
+	call("POST", path, other, 404)
+	call("POST", path, viewer, 403)
+	call("POST", "/api/v2/projects/my-app/previews", dev, 404)
+	call("POST", path, dev, 201)
+	call("POST", path, dev, 200)
+	call("DELETE", path+"/pr-42", viewer, 403)
+	if !strings.Contains(call("GET", path, viewer, 200), `"name":"pr-42"`) {
+		t.Fatal("missing preview")
+	}
+	call("DELETE", path+"/pr-42", dev, 204)
+	if !strings.Contains(call("GET", path, dev, 200), `"previews":[]`) {
+		t.Fatal("preview still present")
+	}
+}
+
+func TestCatalogShowsStoredProjectUntilFirstApp(t *testing.T) {
+	_, auth, apps, projects := newTestAppCreateMux()
+	rh := rbacHandler{auth: auth, projectStore: projects, orgStore: &staticOrgProvider{org: testRBACOrg()}, appHandler: &appHandler{appStore: apps}}
+	mux := http.NewServeMux()
+	rh.registerRoutes(mux)
+	request := func(user, method, path, body string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.AddCookie(sessionCookieFor(auth, user, ""))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	request("alice", "POST", "/api/v1/projects", `{"name":"api","displayName":"API team"}`, 201)
+	apps.apps["api"] = map[string]*domain.App{}
+	id := product.LegacyProjectID("api", "")
+	const base = "/api/v2/projects"
+	list := request("bob", "GET", base, "", 200)
+	if !strings.Contains(list, id) || !strings.Contains(list, `"displayName":"API team"`) || !strings.Contains(list, `"services":[]`) {
+		t.Fatal(list)
+	}
+	request("bob", "GET", base+"/"+id+"/services", "", 200)
+	request("stranger", "GET", base+"/"+id, "", 404)
+	apps.addApp(&domain.App{Name: "web", ProjectName: "api"})
+	list = request("bob", "GET", base, "", 200)
+	if strings.Contains(list, id) || !strings.Contains(list, product.LegacyProjectID("api", "web")) {
+		t.Fatal(list)
+	}
 }
