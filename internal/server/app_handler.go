@@ -277,6 +277,7 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 			Stateful:                    c.Stateful,
 			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
 			PreviewEnabled:              c.PreviewEnabled,
+			ReleaseValidationEnabled:    c.ReleaseValidationEnabled,
 		}
 		for _, e := range c.EnvVars {
 			cs.EnvVars = append(cs.EnvVars, domain.ComponentEnvVar{
@@ -1092,8 +1093,8 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			var result any
 			err := controller.WithValidationLease(ctx, projectName, appName, prevCD.ReleaseValidationEnvironment, func(ctx context.Context, run *domain.ValidationRun) error {
 				changed := prevCD.ReleaseValidationManaged != app.Spec.CD.ReleaseValidationManaged || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment
-				if changed && run.Phase != "idle" {
-					return fmt.Errorf("wait for validation cleanup to finish before changing lifecycle or validation environment")
+				if (changed || validationSelectionChanged(prevComponents, app.Spec.Components)) && run.Phase != "idle" {
+					return fmt.Errorf("wait for validation cleanup to finish before changing lifecycle, validation environment, or included components")
 				}
 				var err error
 				status, result, err = original(ctx)
@@ -1448,10 +1449,26 @@ func (ah *appHandler) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	if envErr != nil {
 		markProjectionFailure(ctx, envErr)
 	}
+	// Capture configuration before optional live reads. A failed environment list
+	// must never publish a partial authoritative configuration snapshot.
+	if projected, ok := w.(*projectionResponse); ok && envErr == nil {
+		projected.configuration, _ = json.Marshal(AppDetailResponse{App: appToDetailDTO(app, envs)})
+	}
+	diagnosticEnvs := cloneReadEnvironments(envs)
 	envs = cloneReadEnvironments(envs)
-	runBounded(len(envs), appEnrichConcurrency, func(i int) {
-		ah.enrichAndCache(ctx, projectName, appName, envs[i])
+	var freshDiagnostics map[string][]DiagnosticDTO
+	runBounded(2, 2, func(branch int) {
+		if branch == 0 {
+			runBounded(len(envs), appEnrichConcurrency, func(i int) {
+				ah.enrichAndCache(ctx, projectName, appName, envs[i])
+			})
+		} else if _, projected := w.(*projectionResponse); projected {
+			freshDiagnostics = ah.readIndependentDiagnostics(ctx, appName, diagnosticEnvs)
+		}
 	})
+	if projected, ok := w.(*projectionResponse); ok {
+		projected.diagnostics = freshDiagnostics
+	}
 
 	detail := appToDetailDTO(app, envs)
 	// Upgrade hints are detail-only: the picker needs each component's own
@@ -3367,6 +3384,15 @@ func (ah *appHandler) unpinAppEnvSpec(ctx context.Context, projectName, appName,
 	}
 	ov := app.Spec.EnvironmentDefaults[envName]
 	if ov.PinnedFrom == "" {
+		// A failed publication leaves the one-shot restore tag persisted.
+		// Retry that publication instead of treating the unpin as complete.
+		if ov.PinnedImageTag != "" {
+			targetEnv, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, envName)
+			if err != nil {
+				return nil, nil, "", true, err
+			}
+			return app, targetEnv, ov.PinnedImageTag, true, nil
+		}
 		return app, nil, "", false, nil
 	}
 
@@ -4458,6 +4484,45 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	// real status: its component workloads are NOT labelled instance={app}, so the
 	// old single instance={app} query read every composed app as "not deployed".
 	instances := ah.appWorkloadInstances(ctx, env.ProjectName, appName)
+	if ah.appStore != nil {
+		if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil && env.EnvName == app.Spec.CD.ReleaseValidationEnvironment && app.Spec.IsComposed() {
+			enabled := map[string]bool{}
+			for _, c := range app.Spec.Components {
+				enabled[c.Name] = c.EnabledInReleaseValidation()
+			}
+			filtered := make([]domain.WorkloadInstance, 0, len(instances))
+			for _, instance := range instances {
+				if enabled[instance.Component] {
+					filtered = append(filtered, instance)
+				}
+			}
+			instances = filtered
+		}
+	}
+
+	var previewOwners []string
+	if env.EnvType == domain.AppEnvPreview {
+		if ah.appStore != nil {
+			if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil && app.Spec.IsComposed() {
+				enabled := map[string]bool{}
+				for _, c := range app.Spec.ComposedComponents() {
+					enabled[c.Name] = c.Template != nil && c.EnabledInPreview()
+				}
+				filtered := make([]domain.WorkloadInstance, 0, len(instances))
+				for _, wi := range instances {
+					if enabled[wi.Component] {
+						filtered = append(filtered, wi)
+					}
+				}
+				instances = filtered
+			}
+		}
+		owner := appName + "-" + env.EnvName
+		previewOwners = append(previewOwners, owner, owner+"-platform")
+		for _, component := range ah.appStatefulComponents(ctx, env.ProjectName, appName) {
+			previewOwners = append(previewOwners, owner+"-"+component)
+		}
+	}
 
 	// No remote routing (single-cluster / fake mode): query the local provider.
 	if !routed {
@@ -4467,7 +4532,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 		// Prefer label-based app-native discovery when the provider is a real
 		// K8s provider; fakes/tests only implement the name-based interface.
 		if kp, ok := ah.runtimeProvider.(*runtime.K8sProvider); ok {
-			ah.applyComponentRuntimes(env, instances, runtimeByComponent(ctx, kp, env.Namespace, instances))
+			ah.applyComponentRuntimes(env, instances, runtimeByComponent(ctx, kp, env.Namespace, instances, previewOwners...))
 			return
 		}
 		if info, err := ah.runtimeProvider.GetServiceRuntime(ctx, env.Namespace, appName); err == nil {
@@ -4509,7 +4574,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 				return org.EffectiveSecureEndpoints()
 			})
 		}
-		perCluster[i] = runtimeByComponent(ctx, prov, env.Namespace, instances)
+		perCluster[i] = runtimeByComponent(ctx, prov, env.Namespace, instances, previewOwners...)
 	})
 
 	// compAgg: component name → RuntimeInfo aggregated across all reachable clusters.
@@ -4552,7 +4617,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 // read (so status still degrades gracefully to the pre-composed behaviour).
 func (ah *appHandler) appWorkloadInstances(ctx context.Context, project, appName string) []domain.WorkloadInstance {
 	if ah.appStore != nil {
-		if app, err := ah.appStore.GetApp(ctx, project, appName); err == nil && app != nil {
+		if app, err := ah.appOnce(ctx, project, appName); err == nil && app != nil {
 			if wis := app.WorkloadInstances(); len(wis) > 0 {
 				return wis
 			}
@@ -4564,13 +4629,16 @@ func (ah *appHandler) appWorkloadInstances(ctx context.Context, project, appName
 // appStatefulComponents returns the names of a COMPOSED app's stateful components
 // (each of which renders as its own {argoAppName}-{component} ArgoCD Application).
 // Nil for single-source apps or when the app record can't be read.
-func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appName string) []string {
+func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appName string, envs ...string) []string {
 	if ah.appStore == nil {
 		return nil
 	}
-	app, err := ah.appStore.GetApp(ctx, project, appName)
+	app, err := ah.appOnce(ctx, project, appName)
 	if err != nil || app == nil || !app.Spec.IsComposed() {
 		return nil
+	}
+	if len(envs) > 0 {
+		app = domain.AppForReleaseValidation(app, envs[0])
 	}
 	var names []string
 	for _, c := range app.Spec.StatefulComponents() {
@@ -4590,18 +4658,30 @@ func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appNam
 // undeployed. Omitting them keeps them out of the aggregate and the per-component
 // list, so the UI renders their row at the app's phase with "—" replicas. A
 // failed migration still surfaces via the app's ArgoCD sync diagnostics.
-func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace string, instances []domain.WorkloadInstance) map[string]*runtime.RuntimeInfo {
-	out := make(map[string]*runtime.RuntimeInfo, len(instances))
-	for _, wi := range instances {
+func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace string, instances []domain.WorkloadInstance, owners ...string) map[string]*runtime.RuntimeInfo {
+	if len(owners) > 0 {
+		kp = kp.WithApplicationScope(owners...)
+	}
+	infos := make([]*runtime.RuntimeInfo, len(instances))
+	runBounded(len(instances), 4, func(i int) {
+		wi := instances[i]
 		if wi.OneShot {
-			continue
+			return
 		}
-		if info, err := kp.GetAppRuntime(ctx, namespace, wi.Instance, wi.Instance); err == nil {
-			out[wi.Component] = info
-		} else {
+		info, err := kp.GetAppRuntime(ctx, namespace, wi.Instance, wi.Instance)
+		if err != nil {
 			markProjectionFailure(ctx, err)
+			return
+		}
+		infos[i] = info
+	})
+	out := make(map[string]*runtime.RuntimeInfo, len(instances))
+	for i, info := range infos {
+		if info != nil {
+			out[instances[i].Component] = info
 		}
 	}
+
 	return out
 }
 
@@ -4818,7 +4898,14 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 	// Application named {argoAppName}-{component} (BuildComponentApplication), so a
 	// failed/degraded database sync would otherwise produce no diagnostic. Read
 	// each alongside the main app + platform companion.
-	statefulComps := ah.appStatefulComponents(ctx, env.ProjectName, appName)
+	statefulComps := ah.appStatefulComponents(ctx, env.ProjectName, appName, env.EnvName)
+	includeMain := true
+	if ah.appStore != nil {
+		if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil && app.Spec.IsComposed() && env.EnvName == app.Spec.CD.ReleaseValidationEnvironment {
+			selected := domain.AppForReleaseValidation(app, env.EnvName)
+			includeMain = len(selected.Spec.ComposedComponents()) > len(selected.Spec.StatefulComponents())
+		}
+	}
 	// Only tag diagnostics with a cluster when the env actually fans out, to keep
 	// single-cluster output unchanged.
 	multi := len(apps) > 1
@@ -4838,6 +4925,9 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 			targets = append(targets, struct{ app, source string }{ca.name + "-" + comp, "argocd"})
 		}
 		for _, t := range targets {
+			if !includeMain && t.app == ca.name {
+				continue
+			}
 			var diags []domain.Diagnostic
 			if useSnapshot {
 				diags = lookup(t.app, t.source)
@@ -5389,6 +5479,7 @@ func (ah *appHandler) resolveComponentSpecs(ctx context.Context, dtos []Componen
 			Stateful:                    c.Stateful,
 			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
 			PreviewEnabled:              c.PreviewEnabled,
+			ReleaseValidationEnabled:    c.ReleaseValidationEnabled,
 		}
 		for _, e := range c.EnvVars {
 			cs.EnvVars = append(cs.EnvVars, domain.ComponentEnvVar{
@@ -5636,7 +5727,9 @@ func componentDTOs(components []domain.ComponentSpec, envDefaults map[string]dom
 			Stateful:                    c.Stateful,
 			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
 			EnabledInPreview:            c.EnabledInPreview(),
+			EnabledInReleaseValidation:  c.EnabledInReleaseValidation(),
 			PreviewEnabled:              c.PreviewEnabled,
+			ReleaseValidationEnabled:    c.ReleaseValidationEnabled,
 		}
 		if c.Template != nil {
 			dto.Template = c.Template.Name

@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -381,5 +382,116 @@ func TestReadProjectionPeriodicObservationAndRestart(t *testing.T) {
 	refreshView(rebuilt, "/a")
 	if got := projectionGet(next, "/a"); got.Body.String() != `{"value":1}` {
 		t.Fatal("restart rebuild lost source state")
+	}
+}
+
+func TestReadProjectionPinConfigurationSurvivesRuntimeFailure(t *testing.T) {
+	p := manualProjection()
+	pinned, unavailable := false, false
+	h := p.wrap(func(w http.ResponseWriter, r *http.Request) {
+		detail := AppDetailResponse{App: AppDetailDTO{Name: "app", Environments: []AppEnvironmentSummaryDTO{{EnvName: "staging"}}}}
+		if pinned {
+			detail.App.Environments[0].PinnedFrom = "pr-42"
+			detail.App.Environments[0].PinnedTag = "preview-build"
+		}
+		configuration, _ := json.Marshal(detail)
+		w.(*projectionResponse).configuration = configuration
+		if unavailable {
+			markProjectionFailure(r.Context(), context.DeadlineExceeded)
+		} else {
+			detail.App.Environments[0].Status = AppStatusSummaryDTO{Phase: "running", Available: 2}
+			detail.App.Environments[0].Release = &AppReleaseRefDTO{Tag: "main-build"}
+		}
+		writeJSON(w, http.StatusOK, detail)
+	})
+	projectionGet(h, "/app")
+	refreshView(p, "/app")
+	observed := p.entries["/app"].observed
+	pinned, unavailable = true, true
+	p.invalidate()
+	refreshView(p, "/app")
+	got := projectionGet(h, "/app")
+	var detail AppDetailResponse
+	if err := json.Unmarshal(got.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	env := detail.App.Environments[0]
+	if env.PinnedFrom != "pr-42" || env.PinnedTag != "preview-build" {
+		t.Fatalf("saved pin hidden: %+v", env)
+	}
+	if env.Status.Available != 2 || env.Release.Tag != "main-build" {
+		t.Fatalf("previous runtime observation lost: %+v", env)
+	}
+	if got.Header().Get("X-Read-State") != "stale" || !p.entries["/app"].observed.Equal(observed) {
+		t.Fatal("stale runtime presented as fresh")
+	}
+	// Unpin must also become visible during the same outage.
+	pinned = false
+	p.invalidate()
+	refreshView(p, "/app")
+	got = projectionGet(h, "/app")
+	if strings.Contains(got.Body.String(), "pinnedFrom") {
+		t.Fatal("unpin hidden by failed runtime read")
+	}
+}
+
+func TestFreshDeliveryDiagnosticsReplaceStaleErrorsDuringRuntimeOutage(t *testing.T) {
+	current := AppDetailResponse{App: AppDetailDTO{Environments: []AppEnvironmentSummaryDTO{{EnvName: "staging"}}}}
+	old := current
+	old.App.Environments = []AppEnvironmentSummaryDTO{{EnvName: "staging", Status: AppStatusSummaryDTO{Available: 3, Diagnostics: []DiagnosticDTO{{Source: "argocd", Title: "SyncError"}, {Source: "runtime", Title: "Cluster unavailable"}}}}}
+	configuration, _ := json.Marshal(current)
+	previous, _ := json.Marshal(old)
+	for _, tc := range []struct {
+		name        string
+		diagnostics map[string][]DiagnosticDTO
+		want        int
+	}{
+		{"failed diagnostic read retains old error", nil, 2},
+		{"successful empty diagnostic read clears resolved error", map[string][]DiagnosticDTO{"staging": nil}, 1},
+		{"new error replaces previous error", map[string][]DiagnosticDTO{"staging": {{Source: "argocd", Title: "New failure"}}}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got AppDetailResponse
+			if err := json.Unmarshal(appConfigurationWithPreviousRuntime(configuration, previous, tc.diagnostics), &got); err != nil {
+				t.Fatal(err)
+			}
+			status := got.App.Environments[0].Status
+			if status.Available != 3 || len(status.Diagnostics) != tc.want {
+				t.Fatalf("incorrect merged runtime: %+v", status)
+			}
+			if _, fresh := tc.diagnostics["staging"]; fresh {
+				for _, d := range status.Diagnostics {
+					if d.Title == "SyncError" {
+						t.Fatal("resolved error retained")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestColdAppFailureDoesNotPublishPartialRuntimeAsHealthy(t *testing.T) {
+	p := manualProjection()
+	h := p.wrap(func(w http.ResponseWriter, r *http.Request) {
+		config := AppDetailResponse{App: AppDetailDTO{Environments: []AppEnvironmentSummaryDTO{{EnvName: "staging", PinnedFrom: "pr-42"}}}}
+		w.(*projectionResponse).configuration, _ = json.Marshal(config)
+		config.App.Environments[0].Status = AppStatusSummaryDTO{Phase: "running", Available: 1}
+		config.App.Environments[0].Release = &AppReleaseRefDTO{Tag: "9.0.2"}
+		markProjectionFailure(r.Context(), context.DeadlineExceeded)
+		writeJSON(w, http.StatusOK, config)
+	})
+	projectionGet(h, "/app")
+	refreshView(p, "/app")
+	got := projectionGet(h, "/app")
+	var detail AppDetailResponse
+	if err := json.Unmarshal(got.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	env := detail.App.Environments[0]
+	if env.Status.Phase != "unknown" || env.Release != nil || env.PinnedFrom != "pr-42" {
+		t.Fatalf("misleading partial runtime: %+v", env)
+	}
+	if got.Header().Get("X-Read-State") != "stale" {
+		t.Fatal("partial read marked fresh")
 	}
 }

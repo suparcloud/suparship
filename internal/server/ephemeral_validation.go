@@ -52,6 +52,15 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 			return nil
 		}
 		app = latest
+		// Kargo commits activation after preparation. Wake the owning parent while
+		// waiting/running so that commit does not wait for Argo's multi-minute poll.
+		if validationNeedsRefresh(run.Phase) {
+			if refresher, ok := publisher.(interface {
+				RefreshValidation(context.Context, *domain.App, *domain.AppEnvironment)
+			}); ok {
+				refresher.RefreshValidation(ctx, app, env)
+			}
+		}
 		ready, err := controller.DownstreamSchedulerReady(ctx, app.ProjectName, app.Name, envName)
 		if err != nil {
 			return err
@@ -63,13 +72,14 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 		if err != nil {
 			return err
 		}
+		validationApp := domain.AppForReleaseValidation(app, envName)
 		names := []string{}
 		for _, a := range ah.argoAppNamesForEnv(ctx, app.ProjectName, app.Name, envName) {
-			if !app.Spec.IsComposed() || len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+			if !app.Spec.IsComposed() || len(validationApp.Spec.ComposedComponents()) > len(validationApp.Spec.StatefulComponents()) {
 				names = append(names, a.name)
 			}
 			if app.Spec.IsComposed() {
-				for _, c := range app.Spec.StatefulComponents() {
+				for _, c := range validationApp.Spec.StatefulComponents() {
 					names = append(names, a.name+"-"+c.Name)
 				}
 			}
@@ -132,6 +142,12 @@ func advanceValidationRun(ctx context.Context, run *domain.ValidationRun, obs do
 			run.Phase = "cleaning"
 		}
 	case "idle":
+		// Migrate previously deleted validation Applications once, preserving the
+		// release cursor. Never re-run a verified release merely to repair health.
+		if run.CleanupVersion < 1 {
+			run.Phase = "cleaning"
+			return nil
+		}
 		if a.paused {
 			return nil
 		}
@@ -183,6 +199,10 @@ func advanceValidationRun(ctx context.Context, run *domain.ValidationRun, obs do
 		}
 		run.Phase = "deleting"
 	case "deleting":
+		// Reassert dormant Git state so interrupted or older cleanup can recover.
+		if err := a.workloads(false); err != nil {
+			return err
+		}
 		gone, err := a.ready(false)
 		if err != nil {
 			return err
@@ -190,6 +210,7 @@ func advanceValidationRun(ctx context.Context, run *domain.ValidationRun, obs do
 		if !gone {
 			return nil
 		}
+		run.CleanupVersion = 1
 		run.Phase = "idle"
 		run.Freight = ""
 		run.StartedAt = time.Time{}
@@ -220,4 +241,8 @@ func (ah *appHandler) runEphemeralValidationOnce(ctx context.Context) {
 			ah.reconcileEphemeralValidation(ctx, app)
 		}
 	}
+}
+
+func validationNeedsRefresh(phase string) bool {
+	return phase == "waiting" || phase == "running"
 }

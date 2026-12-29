@@ -372,7 +372,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		registryStore = registry.NewStore(client)
 		// Build the per-cluster client pool so sealing certs can be fetched
 		// directly from each registered cluster's kubeseal controller.
-		clusterPool = k8s.NewClusterClientPool(kubeDeps.ClusterStore)
+		clusterPool = k8s.NewClusterClientPool(kubeDeps.ClusterStore, k8s.WithRateLimit(kubeQPS, kubeBurst))
 		// A registered cluster whose API server is the in-cluster URL IS the
 		// cluster suparship runs in (the dev-loop seed registers staging/prod
 		// this way, with no kubeconfig Secret) — serve it with our own clients
@@ -838,6 +838,26 @@ func (a *gitOpsPublisherAdapter) refreshApps(ctx context.Context, project string
 	if err := a.argoRefresher.RefreshApps(ctx, project, appNames); err != nil {
 		slog.Warn("argocd refresh failed; falling back to poll", "project", project, "apps", appNames, "err", err)
 	}
+}
+
+// RefreshValidation wakes the manifest owner as well as existing workloads.
+// Refreshing a child alone cannot discover a changed Application spec in Git.
+func (a *gitOpsPublisherAdapter) RefreshValidation(ctx context.Context, app *domain.App, env *domain.AppEnvironment) {
+	if a.argoRefresher == nil {
+		return
+	}
+	if app.Spec.IsComposed() {
+		if named, ok := a.argoRefresher.(interface {
+			RefreshAppsByName(context.Context, []string) error
+		}); ok {
+			if err := named.RefreshAppsByName(ctx, []string{env.EnvName + "-composed"}); err != nil {
+				slog.Warn("validation parent refresh failed; falling back to poll", "env", env.EnvName, "err", err)
+			}
+		}
+	} else if err := a.argoRefresher.RefreshAppSets(ctx, []string{env.EnvName, env.EnvName + "-external"}); err != nil {
+		slog.Warn("validation ApplicationSet refresh failed; falling back to poll", "env", env.EnvName, "err", err)
+	}
+	a.refreshApps(ctx, app.ProjectName, app.Name)
 }
 
 // resolveTemplate resolves a template by name live (cluster overrides built-in)
@@ -3166,7 +3186,7 @@ func (a *gitOpsPublisherAdapter) SetValidationWorkloads(ctx context.Context, app
 	if err = a.inner.SetValidationWorkloads(ctx, app, pub, active); err != nil {
 		return err
 	}
-	a.refreshApps(ctx, app.ProjectName, app.Name)
+	a.RefreshValidation(ctx, app, env)
 	return nil
 }
 

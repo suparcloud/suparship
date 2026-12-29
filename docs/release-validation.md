@@ -179,8 +179,10 @@ The lifecycle is:
   configure bounded timeouts for custom checks. Preparation that cannot reach
   activation within 30 minutes becomes a failed run and receives the same debug
   retention. Cleanup failures retry.
-- Cleanup removes the workload Applications through GitOps and Argo CD cascading
-  deletion. It retains namespace, platform configuration/secret resources, values
+- Cleanup points the workload Applications at an empty Git directory. Argo CD
+  prunes their disposable resources with `allowEmpty: true`; the lightweight
+  Application objects remain for Kargo health checks. It retains namespace,
+  platform configuration/secret resources, values
   in Git, Kargo Stage, and release/verification history. This is ephemeral workload
   capacity, not a fresh namespace per build or a full environment reset.
 - The validator must have a distinct namespace from the app’s other environments.
@@ -205,19 +207,23 @@ The lifecycle is:
   separate validation also requires `releaseValidationMode: "persistent"` and
   returns to the configured ordered route.
 
-ApplicationSet and Argo CD reconciliation still take time. Deletion must finish
+ApplicationSet and Argo CD reconciliation still take time. Workload pruning must finish
 before the next run provisions, so ephemeral mode trades release latency for lower
 idle compute usage. It does not eliminate control-plane or external-service costs.
 
 ### Monitoring idle capacity
 
-Suparship reports the intentionally absent validator as **Idle** and does not show
-it as a deployment in progress. Raw Kargo Stage health can report an unhealthy or
-missing Application after cleanup because it retains the last promotion's health
-check references. Alerts that read Kargo directly should account for the durable
-`suparship.io/validation-run` lifecycle annotation; idle capacity is not a failed
-release. Verification evidence remains in Freight status and is not fabricated or
-cleared to conceal the missing workload.
+Suparship reports the validator as **Idle** after Argo CD has reconciled the empty
+source, finished syncing, and reports no remaining managed resources. Kargo can
+continue checking the retained Applications instead of reporting missing objects.
+No application compute is retained; namespace, platform resources and Application
+metadata remain. Verification evidence stays in Freight status.
+
+On upgrade, previously idle runs pass through cleanup once to restore missing
+Application shells from saved manifests. The release cursor is preserved, so this
+does not revalidate or repromote an old build. The next run restores prepared,
+non-auto-syncing Applications before Kargo activates its selected Freight. Cleanup
+never changes stable environment Applications or their storage policy.
 
 ### Temporary Redis during validation
 
@@ -233,3 +239,101 @@ not a general disposable flag. Persistent validation and stable environments kee
 stateful Application pruning disabled. Each ephemeral run receives fresh temporary
 data; successful checks remove its workloads and failed runs retain them for one
 hour. The policy does not clean external database contents or shared credentials.
+
+## Operator: end failed-run retention early
+
+After correcting a provisioning or verification failure, an operator can skip the
+remaining one-hour debugging window. This removes retained validation workloads;
+collect any needed logs first. It does not unpin staging, approve Freight, or bypass
+verification or production promotion policy. There is currently no UI retry button.
+
+Use the tooling cluster that hosts Kargo. The following example targets
+`voiceai/voiceai-lk-sh`; replace the context, namespace, and Stage for your app.
+It changes only `failed` to `cleaning`, preserving the Freight cursor and other
+run fields. It refuses to act while the controller holds a lifecycle lease and
+uses a resource-version test to reject concurrent changes. If either guard fails,
+inspect the current state and retry later; do not remove the lease or force the patch.
+
+```bash
+python3 - <<'PY'
+import json
+import subprocess
+
+context = "shared-aks-01-southcentralus"
+namespace = "kargo-voiceai"
+stage = "voiceai-lk-sh-release-validation"
+base = ["kubectl", "--context", context, "--request-timeout=15s", "-n", namespace]
+obj = json.loads(subprocess.check_output(base + ["get", "stage", stage, "-o", "json"]))
+annotations = obj["metadata"]["annotations"]
+run = json.loads(annotations["suparship.io/validation-run"])
+if run.get("phase") != "failed":
+    raise SystemExit("Run is not failed; inspect its current phase instead.")
+if annotations.get("suparship.io/validation-lease"):
+    raise SystemExit("Controller lease present; retry after it is released.")
+run["phase"] = "cleaning"
+patch = [
+    {"op": "test", "path": "/metadata/resourceVersion",
+     "value": obj["metadata"]["resourceVersion"]},
+    {"op": "replace", "path": "/metadata/annotations/suparship.io~1validation-run",
+     "value": json.dumps(run, separators=(",", ":"))},
+]
+subprocess.run(base + ["patch", "stage", stage, "--type=json", "-p", json.dumps(patch)], check=True)
+PY
+```
+
+Inspect progress:
+
+```bash
+kubectl --context shared-aks-01-southcentralus -n kargo-voiceai \
+  get stage voiceai-lk-sh-release-validation -o json \
+  | jq '.metadata.annotations["suparship.io/validation-run"] | fromjson'
+```
+
+Expected phases are `cleaning → deleting → idle → provisioning → waiting → running`.
+The controller selects the newest queued Freight **after the saved cursor**, not
+necessarily the failed build. Without newer Freight it remains idle; this procedure
+is not a same-build retry. Do not reset the cursor manually. Successful verification
+allows normal downstream promotion and triggers validation cleanup. Confirm the
+actual production image and successful Kargo Promotion before declaring delivery
+complete. If provisioning fails again, inspect its error and effective validation
+values rather than repeatedly clearing the retention window.
+
+### Choose which components run in validation
+
+In **Manage components**, use **Include in release validation** and then **Save
+components**. All components are included by default, including databases, workers,
+and jobs. This setting is independent of **Include in previews**.
+
+Set `releaseValidationEnabled: false` on a component to omit it from the selected
+release-validation environment. Staging, production, and preview inclusion keep
+their existing settings. Kargo only updates and checks the included validation
+components; production still deploys its complete component set.
+
+At least one component must be included when release validation is enabled.
+Included components must work without excluded dependencies, or have validation
+values pointing to an external dependency. Excluding a retained database does not
+require marking it disposable. Included stateful components in ephemeral mode
+still require the validation-only disposable policy and temporary storage.
+
+Wait for an ephemeral validator to be **Idle** before changing component selection.
+The UI labels excluded components and omits them from validation runtime totals.
+
+### Reconciliation latency
+
+Suparship generates Kargo Warehouses with `spec.interval: 1m0s`, instead of
+inheriting Kargo's five-minute discovery interval. This increases registry polling
+frequency; registry throttling and discovery duration can still delay new Freight.
+
+After validation preparation or cleanup is published, Suparship requests a refresh
+of the owning composed parent Application or single-chart ApplicationSets, then
+refreshes existing workload Applications. While validation is waiting or running,
+the 15-second lifecycle loop repeats this scoped refresh so Kargo's activation
+commit does not have to wait for Argo CD's normal reconciliation timer. Idle and
+failed-retention runs do not receive these periodic refreshes.
+
+These are reconciliation requests, not forced promotions: health, acceptance
+checks and scheduler handoff remain required. One-minute discovery is not a
+one-minute deployment guarantee; image pulls, startup, tests and controller load
+still contribute. Existing Warehouses receive the new interval when their app's
+GitOps configuration is republished and applied. The running Suparship service
+must be upgraded to use the new refresh behavior.

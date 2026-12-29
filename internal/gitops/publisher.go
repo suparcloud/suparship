@@ -657,6 +657,9 @@ func (p *Publisher) PublishApp(ctx context.Context, app *domain.App, envs []AppP
 // clone and commit once.
 func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if env.BaseEnv != "" && !app.Spec.CD.ManagedValidation() {
 			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
 				return err
@@ -717,7 +720,7 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 		// the app-wide pin — sync each distinct one too (syncChart dedups an
 		// already-present immutable version).
 		for _, env := range deployEnvs {
-			envApp := domain.AppForEnvTemplateVersions(app, env.EnvName)
+			envApp := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(app, env.EnvName), env.EnvName)
 			if v := envApp.Spec.Template.Version; v != app.Spec.Template.Version {
 				if err := p.syncChart(ctx, repoDir, app.Spec.Template.Name, v); err != nil {
 					return fmt.Errorf("sync chart for template %s@%s (env %s): %w", app.Spec.Template.Name, v, env.EnvName, err)
@@ -772,7 +775,7 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 	// Env-scoped template pins: sync any per-env component versions that differ
 	// from the app-wide pins (syncChart dedups already-present versions).
 	for _, env := range deployEnvs {
-		envApp := domain.AppForEnvTemplateVersions(app, env.EnvName)
+		envApp := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(app, env.EnvName), env.EnvName)
 		if envApp == app {
 			continue
 		}
@@ -812,6 +815,9 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 // call unconditionally — a no-op for an app that was never single.
 func (p *Publisher) pruneSingleSourceArtifacts(repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		dir := p.appEnvDir(repoDir, env, app.ProjectName, app.Name)
 		for _, f := range []string{"values.yaml", "app.yaml"} {
 			if err := os.Remove(filepath.Join(dir, f)); err != nil && !os.IsNotExist(err) {
@@ -835,6 +841,9 @@ func (p *Publisher) pruneSingleSourceArtifacts(repoDir string, app *domain.App, 
 // no-op for an app that was never composed.
 func (p *Publisher) pruneComposedArtifacts(repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if err := os.RemoveAll(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components")); err != nil {
 			return fmt.Errorf("prune composed components (env %s): %w", env.EnvName, err)
 		}
@@ -1005,6 +1014,9 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 
 	touchedEnvs := make(map[string]bool)
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if !env.Bound {
 			slog.Warn("gitops: skipping composed publish for unbound env — assign a cluster via Settings > Environments",
 				"app", app.Name, "env", env.EnvName)
@@ -1019,7 +1031,7 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		// Env-scoped template pins: everything below renders THIS env's effective
 		// template versions (chart source paths in the Application), so an
 		// upgraded staging runs the new chart while production keeps its own.
-		app := domain.AppForEnvTemplateVersions(ValidationApp(app, env.BaseEnv), env.EnvName)
+		app := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(ValidationApp(app, env.BaseEnv), env.EnvName), env.EnvName)
 		dormant, err := p.validationDormant(repoDir, app, env)
 		if err != nil {
 			return err
@@ -1369,6 +1381,11 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		if err := p.writeFile(p.outputDir(repoDir, "_infra", envName+"-composed-appset.yaml"), rootBytes); err != nil {
 			return err
 		}
+		if app.Spec.CD.EphemeralValidation() && envName == app.Spec.CD.ReleaseValidationEnvironment {
+			if err := p.ensureValidationCleanupRoot(repoDir, envName); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1401,7 +1418,7 @@ func (p *Publisher) PublishAppEnv(ctx context.Context, app *domain.App, env AppP
 func (p *Publisher) publishComposedAppEnv(ctx context.Context, repoDir string, app *domain.App, env AppPublishEnv) error {
 	// Sync THIS env's effective chart versions (env-scoped template pins) so a
 	// promotion into an env that pins a different version finds its bytes.
-	envApp := domain.AppForEnvTemplateVersions(app, env.EnvName)
+	envApp := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(app, env.EnvName), env.EnvName)
 	for _, c := range envApp.Spec.ComposedComponents() {
 		if err := p.syncChart(ctx, repoDir, c.Template.Name, c.Template.Version); err != nil {
 			return fmt.Errorf("sync chart for component %s (%s@%s): %w", c.Name, c.Template.Name, c.Template.Version, err)
@@ -1481,7 +1498,8 @@ func (p *Publisher) PublishApps(ctx context.Context, bundles []AppPublishBundle)
 				}
 				infraDone[b.App.ProjectName] = true
 			}
-			if err := p.writeAppTree(ctx, repoDir, b.App, b.Envs); err != nil {
+			envs := focusedWorkloadEnvs(b.Envs, b.FocusEnvs)
+			if err := p.writeAppTree(ctx, repoDir, b.App, envs); err != nil {
 				return err
 			}
 			for i := range b.FocusEnvs {
@@ -1512,6 +1530,9 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 	chartMode, chartRef := p.resolveTemplateChartMode(app.Spec.Template.Name)
 
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if !env.Bound {
 			slog.Warn("gitops: skipping publish for unbound env — assign a cluster via Settings > Environments",
 				"app", app.Name, "env", env.EnvName)
@@ -1520,12 +1541,12 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 
 		// Env-scoped template pins: app.yaml's ChartPath below must point at THIS
 		// env's effective template version.
-		app := domain.AppForEnvTemplateVersions(ValidationApp(app, env.BaseEnv), env.EnvName)
+		app := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(ValidationApp(app, env.BaseEnv), env.EnvName), env.EnvName)
 		dormant, err := p.validationDormant(repoDir, app, env)
 		if err != nil {
 			return err
 		}
-		if dormant && !hasDisposableValidation(app, env.EnvName) {
+		if dormant && !hasDisposableValidation(app, env.EnvName) && !env.PrepareOnly {
 			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
 				return err
 			}
@@ -2715,6 +2736,10 @@ type ComponentPlatformValues struct {
 
 // AppPublishEnv carries per-environment publish context for PublishApp.
 type AppPublishEnv struct {
+	// SkipWorkloads retains this environment in pipeline generation without
+	// rendering or changing its workloads during a targeted pin/unpin/rollback.
+	SkipWorkloads bool
+
 	BaseEnv        string
 	ValidationKeys []string
 	PrepareOnly    bool
@@ -4366,4 +4391,22 @@ func (p *Publisher) git(ctx context.Context, dir string, args ...string) error {
 		return fmt.Errorf("git %s: %w\n%s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// Keep the entire environment chain for Kargo while restricting workload writes.
+func focusedWorkloadEnvs(envs, focus []AppPublishEnv) []AppPublishEnv {
+	if len(focus) == 0 {
+		return envs
+	}
+	out := append([]AppPublishEnv(nil), envs...)
+	for i := range out {
+		out[i].SkipWorkloads = true
+		for _, target := range focus {
+			if target.EnvName == out[i].EnvName {
+				out[i].SkipWorkloads = false
+				break
+			}
+		}
+	}
+	return out
 }

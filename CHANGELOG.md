@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- Reduce generated Kargo Warehouse discovery polling to one minute and refresh
+  validation manifest owners during preparation, activation and cleanup, avoiding
+  multi-minute Argo CD polling waits without bypassing release checks.
+
+- Add per-component release-validation inclusion, enabled by default and independent
+  of previews. Excluded components are omitted from validation workloads, Kargo
+  updates, health checks and runtime totals without changing stable environments.
+
+- Retain empty Argo CD Applications after ephemeral validation cleanup so Kargo
+  health checks remain valid. Wait for workload pruning before reusing capacity,
+  and migrate previously idle validators without replaying verified releases.
+
+- Limit batched pin, unpin, and rollback workload publication to the target
+  environment, keeping unrelated validation storage checks from blocking stable
+  releases while preserving the complete Kargo pipeline configuration.
+
+- Scope preview runtime discovery to its Argo CD Applications so previews sharing
+  Helm labels cannot mix images, replicas, health, or endpoints. Skip components
+  excluded from previews when aggregating their runtime status.
+
+- Repair stuck ephemeral validation cleanup by keeping its composed manifest
+  directory tracked and enabling empty-state pruning on its parent Application.
+  Cleanup retries repair older dormant configurations before waiting for deletion.
+
+- Apply the configured Kubernetes read budget to remote workload clients, avoiding
+  default client throttling that prevents composed app status from refreshing.
+- Show unknown runtime status after an incomplete initial app read, instead of
+  reporting missing workloads or a dependency image as the app release.
+
+- Refresh delivery diagnostics independently of workload reads so resolved Argo CD
+  failures disappear even while runtime status is stale. Read composed component
+  runtime status with bounded concurrency and reuse app lookups.
+
+- Show saved app configuration, including preview pins and unpins, when runtime
+  refreshes fail. Retain the previous runtime observation and mark it stale.
+
 ### Temporary data in release validation
 
 - Allow explicit per-component temporary data policies only in ephemeral release

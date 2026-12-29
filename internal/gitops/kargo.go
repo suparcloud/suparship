@@ -46,6 +46,8 @@ type KargoWarehouse struct {
 
 // WarehouseSpec configures the artifact subscriptions for a Kargo Warehouse.
 type WarehouseSpec struct {
+	// Interval bounds discovery latency instead of inheriting Kargo's five-minute default.
+	Interval string `yaml:"interval,omitempty"`
 	// FreightCreationPolicy controls how Freight objects are created:
 	//   "Automatic" — one Freight per new image tag (default).
 	FreightCreationPolicy string                  `yaml:"freightCreationPolicy,omitempty"`
@@ -286,6 +288,7 @@ func BuildKargoWarehouse(app *domain.App, opts KargoBuildOptions) *KargoWarehous
 		},
 		Spec: WarehouseSpec{
 			FreightCreationPolicy: "Automatic",
+			Interval:              "1m0s",
 			Subscriptions:         subs,
 		},
 	}
@@ -301,6 +304,20 @@ func BuildKargoWarehouse(app *domain.App, opts KargoBuildOptions) *KargoWarehous
 // output.
 func BuildKargoStage(app *domain.App, env domain.AppEnvironment, upstreamStages []string, opts KargoBuildOptions) *KargoStage {
 	opts = applyKargoDefaults(opts, app)
+	if env.EnvName == app.Spec.CD.ReleaseValidationEnvironment && app.Spec.IsComposed() {
+		app = domain.AppForReleaseValidation(app, env.EnvName)
+		included := map[string]bool{}
+		for _, c := range app.Spec.Components {
+			included[c.Name] = true
+		}
+		images := make([]KargoImage, 0, len(opts.Images))
+		for _, img := range opts.Images {
+			if included[img.Name] {
+				images = append(images, img)
+			}
+		}
+		opts.Images = images
+	}
 
 	stageName := KargoStageName(app.Name, env.EnvName)
 
