@@ -4,8 +4,8 @@ import { api, ApiError } from "../lib/api";
 import { reviewBase, reviewValues, type ReviewAvailability } from "../lib/changeReviews";
 import type { ComponentDraftEntry } from "./ComponentDraftWorkspace";
 
-export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer, setPeer, impact, setImpact, onSave, onCancel, invalid, onApplied, onRequested }: {
-  project: string; app: string; drafts: ComponentDraftEntry[]; busy: boolean;
+export function ValuesReviewRequest({ startPreview, project, app, drafts, busy, setBusy, peer, setPeer, impact, setImpact, onSave, onCancel, invalid, onApplied, onRequested }: {
+  startPreview: boolean; project: string; app: string; drafts: ComponentDraftEntry[]; busy: boolean;
   peer:boolean; setPeer:(value:boolean)=>void; impact:boolean; setImpact:(value:boolean)=>void;
   onSave:()=>Promise<void>; onCancel:()=>void; invalid:boolean; onApplied: () => Promise<void>; setBusy: (busy: boolean) => void; onRequested: (environment: string) => void;
 }) {
@@ -13,7 +13,7 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [title, setTitle] = useState("");
-  type Preview = { id?:string; head:string; checkedAt:string; desiredDiff:string; diff:string; ready:boolean };
+  type Preview = { argoApplication?:string; id?:string; head:string; checkedAt:string; desiredDiff:string; diff:string; ready:boolean };
   const [preview,setPreview] = useState<Preview>();
   const [operation,setOperation] = useState("");
   const [retry, setRetry] = useState(0);
@@ -23,8 +23,12 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
   const environment = environments.length===1 ? environments[0]! : "";
   const combined = drafts.length>1 && !!environment && drafts.every(d=>!d.appLevel && d.scopes[environment] && !d.scopes[environment]?.error);
   const change = scopes.length === 1 ? scopes[0]![1] : undefined;
-  const component = draft?.appLevel ? "" : draft?.component ?? "";
+  // Standalone values can have either a legacy app scope or a named service scope.
+  const service = draft?.component ?? "";
+  const appLevel = !!draft?.appLevel;
+  const component = appLevel && !availability?.scope.component ? "" : service;
   const base = reviewBase(project, app, environment);
+  const previewPath = base + "/services/" + encodeURIComponent(service) + "/preview";
   const link = `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}?tab=reviews&environment=${encodeURIComponent(environment)}`;
   let values: Record<string, unknown> = {};
   let unsupported = !combined && (!draft || !change) ? "Review requests and ArgoCD previews require one environment at a time." : "";
@@ -36,20 +40,26 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
     let cancelled = false;
     setImpact(false); setPreview(undefined); setAvailability(null); setReason(""); setError("");
     if (unsupported && !combined) return;
-    api.get<ReviewAvailability>(base).then(next => {
+    api.get<ReviewAvailability>(base).catch(async error => {
+      if (cancelled || combined || !service || !(error instanceof ApiError) || error.status !== 404) throw error;
+      const target = await api.get<ReviewAvailability>(previewPath);
+      if (!target?.previewOnly || target.scope?.component !== service) throw error;
+      return target;
+    }).then(next => {
       if (cancelled) return;
       setAvailability(next);
-      if (combined ? !next.scope.component : (next.scope.component ?? "") !== component) setReason("Peer review is configured for a different component in this environment.");
+      if (next.previewOnly) setPeer(false);
+      else if (combined ? !next.scope.component : next.scope.component ? next.scope.component !== service : !appLevel) setReason("Peer review is configured for a different component in this environment.");
       else if (!next.canEdit) setReason("You need edit access to preview changes or request a review.");
       else if (next.requireApproval && !next.identity.login) setReason("Link your GitHub account in Change reviews, then check availability again. Your draft stays here.");
       else if (next.requests.some(r => ["open", "preparing"].includes(r.state))) setReason("This environment already has an open request. Close it before creating another.");
     }).catch(e => {
       if (!cancelled) setReason(e instanceof ApiError && e.status === 404
-        ? "ArgoCD preview is unavailable. Peer reviews are not enabled for this app and environment. Enable reviews in app settings after an administrator configures the organization integration. Direct save is still available."
+        ? "ArgoCD preview is unavailable. Peer reviews are not enabled for this app and environment. Check Project settings → Environments & delivery and the organization review integration. Direct save is still available."
         : e instanceof Error ? e.message : "Could not check review availability.");
     });
     return () => { cancelled = true; };
-  }, [base, component, unsupported, combined, retry, setImpact]);
+  }, [base, service, appLevel, unsupported, combined, retry, setImpact, setPeer, previewPath]);
 
   // Release temporary refs when the user returns to editing, saves directly
   // or requests a PR. The worker also expires previews after a disconnected tab.
@@ -70,7 +80,7 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
     });
   }
   async function submit() {
-    if ((!change && !combined) || unsupported || reason || !availability) return;
+    if ((!change && !combined) || unsupported || reason || !availability || availability.previewOnly) return;
     setBusy(true); setError("");
     try {
       await api.post(base, combined ? {title:title.trim(),components:components()} : { title: title.trim(), values, valuesBefore: change!.before, component });
@@ -81,6 +91,14 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
   const blocked = unsupported || reason;
   const siblings = !!availability?.scope.component && (combined || (!!draft && !draft.appLevel && availability.scope.component!==component));
   const canPreview = !unsupported && availability?.canEdit && (siblings || ((availability.scope.component ?? "") === component));
+  // Consume the drawer shortcut once, after the scope and permissions are known.
+  const previewPending = useRef(startPreview);
+  useEffect(() => {
+    if (!previewPending.current || !canPreview || busy) return;
+    previewPending.current = false;
+    void compare();
+  }, [canPreview, busy]);
+
   async function compare(apply=false) {
     if (!canPreview || (!change && !combined)) return;
     setBusy(true); setError(""); setOperation(apply ? "Rechecking the revision and deployment diff…" : "Rendering Kubernetes resources with ArgoCD. This can take a few minutes…");
@@ -92,7 +110,9 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
         await onApplied();
       } else {
         setPreview(undefined);
-        const result = await api.post<Preview>(base, siblings ? {
+        const result = availability.previewOnly
+          ? await api.post<Preview>(previewPath, {component, values, valuesBefore:change!.before})
+          : await api.post<Preview>(base, siblings ? {
           preview:true, components:components()
         } : {preview:true,title:title.trim() || `Update ${component || app} in ${environment}`,values,valuesBefore:change!.before,component});
         setPreview(result); setImpact(true);
@@ -101,13 +121,14 @@ export function ValuesReviewRequest({ project, app, drafts, busy, setBusy, peer,
     finally {setBusy(false);setOperation("");}
   }
   return <section aria-label="Peer review option" className="contents">
+    {impact && preview?.argoApplication && <p className="mb-3 break-all text-sm text-slate-600">ArgoCD Application · <code>{preview.argoApplication}</code></p>}
     {impact && preview && <ArgoDiff desired={preview.desiredDiff} live={preview.diff}/>}
-    {preview && siblings && !peer && <p className="text-sm text-slate-600">Apply changes saves these drafts directly after checking for conflicting edits.</p>}
+    {preview && !preview.id && !peer && <p className="text-sm text-slate-600">Apply changes saves these drafts directly after checking for conflicting edits.</p>}
 
     {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
-    <label className="flex items-center gap-2 text-sm font-medium">
+    {!availability?.previewOnly && <label className="flex items-center gap-2 text-sm font-medium">
       <input type="checkbox" checked={peer} disabled={busy} onChange={e=>setPeer(e.target.checked)}/>Request peer review
-    </label>
+    </label>}
     {peer && <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
       {blocked ? canPreview && <p className="text-amber-800">{blocked}</p>
         : !availability ? <p role="status">Checking review availability…</p>

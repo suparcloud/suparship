@@ -23,7 +23,7 @@ async function setup(page) {
             id: "demo",
             name: "Demo",
             services: [],
-            sourceProject: "org",
+            canManage: true, sourceProject: "org",
             sourceApp: "demo",
           },
         ],
@@ -163,6 +163,12 @@ test("catalog, source management and mobile layout", async ({ page }) => {
     page.getByText("Edit in builder", { exact: false }),
   ).toBeVisible();
   await page.getByText("External sources", { exact: true }).click();
+  await page.setViewportSize({width:390,height:844});
+  const sources = page.locator("table.mobile-records");
+  await expect(sources).toBeVisible();
+  expect(await sources.evaluate(el => el.scrollWidth <= el.parentElement.clientWidth + 2)).toBe(true);
+  if(process.env.DIFF_SHOTS) await sources.screenshot({path:process.env.DIFF_SHOTS+"/template-sources.png"});
+  await page.setViewportSize({width:1440,height:1000});
   await page.getByText("Templates (1)").click();
   await page.getByText("web →").click();
   await expect(button(page, "Override metadata")).toBeVisible();

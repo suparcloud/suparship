@@ -1,4 +1,5 @@
 import { effectiveComponentEnvVars } from "../lib/componentEnv";
+import { DraftGuard } from "./DraftGuard";
 import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { toast } from "sonner";
 import { useRef, useLayoutEffect, createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
@@ -22,6 +23,7 @@ export const ComponentDraftContext = createContext<{
   savedVersion: number;
   locked: boolean;
   review: () => void;
+  preview?: () => void;
   canReview: boolean;
   count:number;
   summary:string;
@@ -55,18 +57,21 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   const invalid = drafts.some(d=>Object.values(d.scopes).some(s=>s.error));
   const envs = [...new Set(drafts.flatMap(d=>Object.keys(d.scopes)))];
   const includesVariables = drafts.some(d=>d.variables);
-  function submit(forceReview = false) {
+  const [startPreview, setStartPreview] = useState(false);
+  function submit(forceReview = false, preview = false) {
     if (!count || invalid || busy || reviewing) return;
     setError(""); setRequestedEnv("");
     if (!includesVariables && !optIn && !forceReview) { void save(); return; }
-    setPeer(false); setImpact(false); setReviewing(true);
+    setStartPreview(preview); setPeer(false); setImpact(false); setReviewing(true);
   }
   const [savedVersion, setSavedVersion] = useState(0);
   function discard(){
     if(!window.confirm("Discard all pending changes?"))return;
     drafts.forEach(d=>d.discard()); setEntries({});setError("");
   }
-  const context = {count,summary: invalid?"Fix invalid fields":count ? "Unsaved changes · "+envs.join(", ") : "No unsaved changes",discard,report, savedVersion, review: () => submit(true), canReview: !!count && !invalid && !busy && !reviewing, locked:busy || reviewing};
+  const context = {count,summary: invalid?"Fix invalid fields":count ? "Unsaved changes · "+envs.join(", ") : "No unsaved changes",discard,report, savedVersion, review: () => submit(true),
+    preview: !includesVariables && envs.length === 1 && envs[0] !== "preview" ? () => submit(true, true) : undefined,
+    canReview: !!count && !invalid && !busy && !reviewing, locked:busy || reviewing};
   const bar = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const showBar = visible && count > 0 && !reviewing;
@@ -122,6 +127,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     finally {setBusy(false);}
   }
   return <ComponentDraftContext.Provider value={context}>
+    {count > 0 && <DraftGuard />}
     <div ref={container} className="draft-workspace"><fieldset disabled={busy || reviewing} className="min-w-0">{children}</fieldset></div>
     {visible && requestedEnv && <p role="status" className="p-3 text-sm text-teal-800">Review request queued for {requestedEnv}. Active values are unchanged. <a className="underline" href={project ? nativeProjectPath(project) + "?tab=deployments&action=reviews&environment=" + encodeURIComponent(requestedEnv) : `/projects/${encodeURIComponent(data.project)}/apps/${encodeURIComponent(data.name)}?tab=reviews&environment=${encodeURIComponent(requestedEnv)}`}>View change request</a></p>}
     {visible && !count && error && <p role="status" className="p-3 text-sm text-amber-800">{error}</p>}
@@ -158,14 +164,14 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
       }}>
       <section role="dialog" aria-modal="true" aria-label={reviewTitle} className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
         <h2 className="text-xl font-semibold">{reviewTitle}</h2>
-        <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. {includesVariables?"Variable changes require direct publication.":"A peer review leaves active values unchanged."}</p>
+        <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. {includesVariables && "ArgoCD diff supports values only. Review variable changes separately to preview values."}</p>
         {!impact && Object.entries(entries).map(([key,d])=><div key={key}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
           <h3 className="mb-3 font-semibold">{d.component} · {env}{d.variables?" · Variables":""}</h3>
           <ValuesDiff before={change.before} after={change.after}/>
         </section>)}</div>)}
         {includesVariables ? <div className="service-review"><button autoFocus disabled={busy} onClick={()=>setReviewing(false)}>Keep editing</button>
           <button className="rounded-lg bg-blue-600 px-4 py-2 text-white" disabled={busy || invalid} onClick={()=>void save()}>{busy?"Publishing…":"Publish changes"}</button></div> :
-        <ValuesReviewRequest peer={peer} setPeer={setPeer} impact={impact} setImpact={setImpact} onSave={save} onCancel={()=>setReviewing(false)} invalid={invalid} onApplied={finishSave} project={data.project} app={data.name} drafts={drafts} busy={busy} setBusy={setBusy} onRequested={env => {
+        <ValuesReviewRequest startPreview={startPreview} peer={peer} setPeer={setPeer} impact={impact} setImpact={setImpact} onSave={save} onCancel={()=>setReviewing(false)} invalid={invalid} onApplied={finishSave} project={data.project} app={data.name} drafts={drafts} busy={busy} setBusy={setBusy} onRequested={env => {
           toast.success(`Review requested for ${env}. Active values are unchanged.`);
           drafts.forEach(d => d.discard());
           setEntries({}); setReviewing(false); setError(""); setRequestedEnv(env);
@@ -182,5 +188,6 @@ export function ServiceDraftFooter(){
  if(!workspace)return null;
  return <footer className="service-review"><span className="flex-1">{workspace.summary}</span>
  <button type="button" disabled={workspace.locked||!workspace.count} onClick={workspace.discard} className="rounded-lg border border-slate-200 px-4 py-2 disabled:opacity-50">Discard</button>
+ {workspace.preview && <button type="button" disabled={!workspace.canReview} onClick={workspace.preview} className="rounded-lg border border-blue-200 px-3 py-2 font-semibold text-blue-700 disabled:opacity-50">Preview ArgoCD diff</button>}
  <button type="button" disabled={!workspace.canReview} onClick={workspace.review} className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">Review changes →</button></footer>
 }

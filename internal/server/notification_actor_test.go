@@ -120,12 +120,10 @@ func TestPromotionActorMatchesPromotionBeforeFreightChanges(t *testing.T) {
 	}
 }
 
-func TestSlackActorIsLiteralInSummaryAndReplies(t *testing.T) {
-	for _, summary := range []bool{true, false} {
-		payload := slackPayload(&domain.App{ProjectName: "demo", Name: "api"}, cdNotification{Actor: "alice@example.com", Kind: "failure"}, "C1", summary)
-		raw, _ := json.Marshal(payload["blocks"])
-		if !strings.Contains(string(raw), "alice@example.com") || !strings.Contains(payload["text"].(string), "Initiated by: alice@example.com") {
-			t.Fatal("actor missing from visible or fallback text")
-		}
+func TestSlackActorIsLiteralInCompactMessage(t *testing.T) {
+	payload := slackPayload(&domain.App{ProjectName: "demo", Name: "api"}, cdNotification{Actor: "alice@example.com", Kind: "failure"}, "C1")
+	raw, _ := json.Marshal(payload["blocks"])
+	if !strings.Contains(string(raw), "alice@example.com") || !strings.Contains(payload["text"].(string), "Initiated by: alice@example.com") {
+		t.Fatal("actor missing from visible or fallback text")
 	}
 }

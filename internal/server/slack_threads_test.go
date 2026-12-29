@@ -184,26 +184,33 @@ func TestSlackSummaryRetryDoesNotDuplicateReply(t *testing.T) {
 	}
 }
 
-func TestSlackPayloadUsesLogoAndLiteralBoundedText(t *testing.T) {
+func TestSlackPayloadUsesCompactLiteralBoundedText(t *testing.T) {
 	event := cdNotification{Kind: "failure", Environment: "production", Message: strings.Repeat("💥", 4000) + " <!channel>", URLs: []string{"javascript:alert(1)", "https://ship.example/app"}}
-	payload := slackPayload(&domain.App{ProjectName: "demo", Name: "<@U123>"}, event, "CONE", true)
+	payload := slackPayload(&domain.App{ProjectName: "demo", Name: "<@U123>"}, event, "CONE")
 	if payload["mrkdwn"] != false || payload["parse"] != "none" {
 		t.Fatal("automatic formatting enabled")
 	}
 	blocks := payload["blocks"].([]any)
-	section := blocks[1].(map[string]any)
-	if section["accessory"].(map[string]any)["image_url"] != slackLogoURL {
-		t.Fatal("logo missing")
+	if len(blocks) != 2 || blocks[0].(map[string]any)["accessory"] != nil {
+		t.Fatal("expected one compact section and link actions")
 	}
-	for _, raw := range blocks {
-		block := raw.(map[string]any)
-		if txt, ok := block["text"].(map[string]any); ok {
-			if txt["type"] != "plain_text" || len([]rune(txt["text"].(string))) > 3000 {
-				t.Fatal("unsafe or oversized text")
-			}
+	section := blocks[0].(map[string]any)
+	if section["type"] != "rich_text" {
+		t.Fatal("missing rich text")
+	}
+	elements := section["elements"].([]any)[0].(map[string]any)["elements"].([]any)
+	var visible strings.Builder
+	for _, raw := range elements {
+		element := raw.(map[string]any)
+		if element["type"] != "text" {
+			t.Fatal("unexpected active element")
 		}
+		visible.WriteString(element["text"].(string))
 	}
-	actions := blocks[3].(map[string]any)["elements"].([]any)
+	if !strings.Contains(visible.String(), "<@U123>") || len([]rune(visible.String())) > 300 || !strings.HasPrefix(payload["text"].(string), visible.String()) {
+		t.Fatal("unsafe, oversized or inconsistent preview")
+	}
+	actions := blocks[1].(map[string]any)["elements"].([]any)
 	if len(actions) != 1 {
 		t.Fatal("unsafe link included")
 	}
@@ -265,7 +272,7 @@ func TestSlackDeletedParentStartsFreshOnRetry(t *testing.T) {
 	}
 }
 
-func TestSlackLogoRejectionFallsBackToText(t *testing.T) {
+func TestSlackInvalidBlocksFallsBackToText(t *testing.T) {
 	calls := 0
 	client := &http.Client{Transport: notificationTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -274,18 +281,16 @@ func TestSlackLogoRejectionFallsBackToText(t *testing.T) {
 			t.Fatal(err)
 		}
 		if calls == 1 {
-			return notificationResponse(200, `{"ok":false,"error":"posting_to_channel_denied"}`), nil
+			return notificationResponse(200, `{"ok":false,"error":"invalid_blocks"}`), nil
 		}
-		for _, raw := range payload["blocks"].([]any) {
-			if raw.(map[string]any)["accessory"] != nil {
-				t.Fatal("image still included")
-			}
+		if payload["blocks"] != nil || !strings.Contains(payload["text"].(string), "Needs attention") {
+			t.Fatal("missing compact text fallback")
 		}
 		return notificationResponse(200, `{"ok":true,"channel":"CONE","ts":"1.0"}`), nil
 	})}
-	_, err := sendSlackMessage(context.Background(), client, "fake-token", "chat.postMessage", slackPayload(&domain.App{Name: "api"}, cdNotification{Kind: "failure", Message: "Needs attention"}, "CONE", true))
+	_, err := sendSlackMessage(context.Background(), client, "fake-token", "chat.postMessage", slackPayload(&domain.App{Name: "api"}, cdNotification{Kind: "failure", Message: "Needs attention"}, "CONE"))
 	if err != nil || calls != 2 {
-		t.Fatalf("image fallback: calls=%d err=%v", calls, err)
+		t.Fatalf("text fallback: calls=%d err=%v", calls, err)
 	}
 }
 
@@ -319,5 +324,63 @@ func TestConfigurationQuietCompletionQueuesSummary(t *testing.T) {
 	event := state.Pending[key].Event
 	if event.Kind != "success" || !event.SummaryOnly || event.ContextID != "configuration/"+rollout.ID {
 		t.Fatal("quiet completion failed to refresh summary")
+	}
+}
+
+func TestCompactRecoveryForPreviouslyAlertedStage(t *testing.T) {
+	app := &domain.App{ProjectName: "voiceai", Name: "telephony", TargetProject: "telephony"}
+	for _, env := range []string{"staging", "production"} {
+		state := newCDOutbox()
+		stage := KargoStageStatusResult{EnvName: env, StageName: "telephony-" + env, Health: "Healthy", CurrentFreight: "b6ebd77a9ab62cbe6824faa797a5ec24fe2b3153"}
+		old := stageCDObservation(app, stage)
+		applyCDObservation(state, old)
+		prev := state.Observed[old.key]
+		prev.FailureNotified = true
+		state.Observed[old.key] = prev
+		stage.Phase = "Steady"
+		now := stageCDObservation(app, stage)
+		applyCDObservation(state, now)
+		event := state.Pending[old.key].Event
+		if event.Kind != "recovery" || event.ContextID != prev.ContextID {
+			t.Fatalf("unexpected reply %+v", event)
+		}
+		payload := slackPayload(app, event, "CONE")
+		want := "✅ Deployment recovered · telephony · " + env + "\nFreight b6ebd77a"
+		if payload["text"] != want || len(payload["blocks"].([]any)) != 1 {
+			t.Fatalf("unexpected payload %v", payload)
+		}
+		delete(state.Pending, old.key)
+		applyCDObservation(state, now)
+		if len(state.Pending) > 0 {
+			t.Fatal("duplicate recovery")
+		}
+	}
+}
+
+func TestSlackDeploymentStyles(t *testing.T) {
+	payload := slackPayload(&domain.App{TargetProject: "telephony"}, cdNotification{Kind: "failure", Environment: "production", Tag: "b9a9524", Actor: "alice", SlackDetail: "Waiting 10m · Freight b6ebd77a · <!channel>"}, "C1")
+	raw, _ := json.Marshal(payload["blocks"])
+	var blocks []struct {
+		Elements []struct {
+			Elements []struct {
+				Type, Text string
+				Style      map[string]bool
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"⚠️ Deployment needs attention": "bold", "telephony": "bold", "production": "code", "b9a9524": "code", "alice": "italic", "Waiting 10m": "bold", "b6ebd77a": "code"}
+	for _, el := range blocks[0].Elements[0].Elements {
+		if el.Type != "text" {
+			t.Fatal("unexpected active element")
+		}
+		if style, ok := want[el.Text]; ok && el.Style[style] {
+			delete(want, el.Text)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing styles %v", want)
 	}
 }

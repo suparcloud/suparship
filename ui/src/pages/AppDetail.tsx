@@ -4634,12 +4634,14 @@ function DeploymentHistoryRow({ entry }: { entry: DeploymentHistoryEntry }) {
 // ---------------------------------------------------------------------------
 
 export function PreviewsTab({
+  allowDelete = true,
   previewEnvs,
   baseEnv,
   onDeletePreview,
 }: {
   previewEnvs: AppEnvironmentSummary[];
   baseEnv?: string;
+  allowDelete?: boolean;
   onDeletePreview: (previewName: string) => void;
 }) {
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
@@ -4700,7 +4702,7 @@ export function PreviewsTab({
                   Open ↗
                 </a>
               )}
-              {isConfirming ? (
+              {!allowDelete ? null : isConfirming ? (
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs text-gray-500">Delete?</span>
                   <button
@@ -7179,7 +7181,8 @@ function ResolvedSecretsPanel({
   );
 }
 
-export function EnvVarsTab({project, appName, environments, selectedEnvName}: {
+export function EnvVarsTab({project, appName, environments, selectedEnvName, readOnly = false}: {
+  readOnly?: boolean;
   project: string; appName: string; environments: AppEnvironmentSummary[]; selectedEnvName: string | null;
 }) {
   const visible = useContext(EditorVisibility);
@@ -7197,7 +7200,10 @@ export function EnvVarsTab({project, appName, environments, selectedEnvName}: {
       </button>)}
     </div>
     {visited.map(name => <div key={name} hidden={scope !== name}><EditorVisibility value={visible && scope === name}>
-      <EnvVarsScope project={project} appName={appName} environments={environments} scope={name}/>
+      <fieldset disabled={readOnly} className="min-w-0">
+        {readOnly && <legend className="mb-3 text-sm text-slate-600">Read only · Developer access is required to edit variables and secrets.</legend>}
+        <EnvVarsScope project={project} appName={appName} environments={environments} scope={name}/>
+      </fieldset>
     </EditorVisibility></div>)}
   </div>;
 }

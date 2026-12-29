@@ -68,6 +68,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
       proposals.push(route.request().postDataJSON());
       return route.fulfill({json:{state:"merged"}});
     }
+    if (path.endsWith("/services/web/preview")) return route.fulfill({status:404,json:{error:"unavailable"}});
     if (path.endsWith("/change-requests")) {
       reviewReads++;
       if (scenario === "disabled") return route.fulfill({status:404,contentType:"application/json",body:'{"error":"disabled"}'});

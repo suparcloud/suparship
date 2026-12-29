@@ -389,7 +389,6 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   }
   useEffect(() => {
     let live = true;
-    set(undefined);
     fail("");
     if (p.sourceProject && p.sourceApp)
       getApp(p.sourceProject, p.sourceApp)
@@ -429,8 +428,11 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
     });
     return () => { live = false; };
   }, [app, p.id, tab]);
-  const current =
-    envs.find((e) => e.envName === params.get("environment")) ?? stable[0];
+  const selection = params.get("env") ?? params.get("environment");
+  const selected: Record<string,string> = selection ? { environment: selection } : {};
+  const current = selection ? envs.find(e => e.envName === selection) : stable[0];
+  if (app && selection && !current) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
+  if (!p.canManage && (tab === "add" || params.has("configure"))) return <p role="alert">Project administrator access is required to configure services. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
   const configuring = p.services.find(s=>s.id===params.get("configure"));
   const inventory = p.services.map((s) => {
     const c = app?.components?.find((c) => c.name === s.sourceComponent);
@@ -459,7 +461,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       template: s.sourceComponent ? c?.template : app?.template?.name,
     };
   });
-  const services = inventory.filter(
+  const services = inventory.length <= 1 ? inventory : inventory.filter(
     ({ s, template, health }) =>
       (!filter || health === filter) &&
       [s.name, s.kind, template]
@@ -489,12 +491,12 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           >
             <RefreshCw size={16} />
           </button>
-          {path && (
+          {path && p.canManage && (
             <>
               {app?.components?.length ? (
                 <button
                   className="pw-btn"
-                  onClick={() => change({ tab: "add" })}
+                  onClick={() => change({ ...selected, tab: "add" })}
                 >
                   Manage services
                 </button>
@@ -515,7 +517,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           <button
             key={key}
             aria-pressed={key === tab}
-            onClick={() => change({ tab: key })}
+            onClick={() => change({ ...selected, tab: key })}
           >
             {label}
           </button>
@@ -528,13 +530,13 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
             <h2>Services · {p.services.length}</h2>
             <button
               className="pw-link"
-              onClick={() => change({ tab: "deployments", action: "compare" })}
+              onClick={() => change({ ...selected, tab: "deployments", action: "compare" })}
             >
               <GitCompare size={16} />
               Compare releases
             </button>
           </div>
-          <div className="pw-row mb-4">
+          {inventory.length > 1 && <div className="pw-row mb-4">
             <Find name="service" value={query} set={search} />
             <select
               className="pw-btn"
@@ -547,14 +549,14 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
               <option>Degraded</option>
               <option>Pending</option>
             </select>
-          </div>
+          </div>}
           <div className="pw-grid">
             {services.map(({ s, states, template }) => {
               const to = nativeServicePath(p, s);
               return (
                 <article className="pw-panel pw-service" key={s.id}>
                   <div className="pw-service-title">
-                  <Link to={to} className="pw-row min-w-0 flex-1">
+                  <Link to={selection ? to + "?env=" + encodeURIComponent(selection) : to} className="pw-row min-w-0 flex-1">
                     <Mark service={s} />
                     <div>
                       <h2 title={s.name}>{s.name}</h2>
@@ -565,7 +567,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
                       </small>
                     </div>
                   </Link>
-                  {path && app && current && current.envType!=="preview" && <button className="pw-btn" aria-label={"Configure "+s.name} title="Configure service" onClick={()=>{
+                  {p.canManage && path && app && current && current.envType!=="preview" && <button className="pw-btn" aria-label={"Configure "+s.name} title="Configure service" onClick={()=>{
                     const component=s.sourceComponent || app.components?.[0]?.name;
                     change({configure:s.id,env:current.envName,...(component?{component}:{editor:"values"})},{replace:true});
                   }}><SlidersHorizontal size={16}/></button>}
@@ -619,13 +621,14 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           app={app}
           environment={current?.envName}
           onSaved={async () => {
-            change({ tab: "overview" });
+            change({ ...selected, tab: "overview" });
             catalog.refresh();
             refresh((n) => n + 1);
           }}
         />
       )}
-      {path && tab === "settings" && app && (
+      {path && tab === "settings" && app && !p.canManage && <p>Project administrator access is required to edit settings.</p>}
+      {p.canManage && path && tab === "settings" && app && (
         <>
           {user?.role === "org_admin" && (
             <section className="pw-panel pw-head mb-4 p-5">
@@ -789,7 +792,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           )}
         </>
       )}
-      {path && app && tab === "previews" && (
+      {p.canDevelop && path && app && tab === "previews" && (
         <WorkspaceRelease
           projectId={p.id}
           previewsOnly
@@ -823,6 +826,7 @@ case "$ACTION" in
 esac`}</pre>
             </details>
             {previews && <PreviewsTab
+              allowDelete={p.canDevelop === true}
               previewEnvs={previews}
               onDeletePreview={(name) =>
                 void manage(() => deleteProjectPreview(p.id, name))
@@ -937,7 +941,7 @@ esac`}</pre>
                   </tbody>
                 </table>
               </section>
-              {runner.status?.enrolled !== false ? (
+              {!p.canManage ? null : runner.status?.enrolled !== false ? (
                 <RunnerRelease
                   key={runner.path + current.envName}
                   environment={current.envName}
@@ -957,7 +961,7 @@ esac`}</pre>
           )}
           {app && !current && <p>No stable deployments yet.</p>}
           {app && action === "compare" ? (
-            <CompareEnvironments data={app} onSaved={reload} />
+            <CompareEnvironments readOnly={!p.canManage} data={app} onSaved={reload} />
           ) : app && action === "reviews" ? (
             <ChangeReviews
               key={current?.envName}
@@ -971,7 +975,7 @@ esac`}</pre>
             current && (
               <Suspense fallback="Loading deployment history…">
                 <History
-                  hideRollback={runner.status?.enrolled !== false}
+                  hideRollback={!p.canManage || runner.status?.enrolled !== false}
                   clusterScope={releaseScope(current)}
                   key={current.envName}
                   project={p.sourceProject!}
@@ -987,10 +991,11 @@ esac`}</pre>
       {path && tab === "variables" && app && (
         <Suspense fallback="Loading variables…">
           <Variables
+            readOnly={!p.canDevelop}
             project={p.sourceProject!}
             appName={p.sourceApp!}
             environments={envs}
-            selectedEnvName={null}
+            selectedEnvName={selection}
           />
         </Suspense>
       )}

@@ -26,8 +26,12 @@ func (p *Publisher) RenderReviewValues(ctx context.Context, app *domain.App, env
 	}
 	defer os.RemoveAll(dir)
 	// The isolated review render has no checkout to supply its layout marker.
-	if strings.HasPrefix(filepath.ToSlash(clean), p.relativeOutputPath("envs", env.EnvName, app.Name, "services")+"/") {
-		data, err := json.Marshal(layoutIdentity{Scope: app.ProjectName, Name: app.Name, Standalone: !app.Spec.IsComposed()})
+	target := app.TargetProject
+	if target == "" {
+		target = app.Name
+	}
+	if strings.HasPrefix(filepath.ToSlash(clean), p.relativeOutputPath("envs", env.EnvName, target, "services")+"/") {
+		data, err := json.Marshal(layoutIdentity{Target: target, Scope: app.ProjectName, Name: app.Name, Standalone: !app.Spec.IsComposed()})
 		if err != nil {
 			return nil, err
 		}

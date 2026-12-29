@@ -206,6 +206,8 @@ export function NewService() {
 
   if (catalog.mode === "loading") return <p>Loading project…</p>;
   if (catalog.mode === "error") return <p role="alert">{catalog.message}</p>;
+  const owner = target ?? catalog.projects.find(p => p.sourceProject === project);
+  if (owner && !owner.canManage) return <p role="alert">Project administrator access is required to add services.</p>;
   if (/^project-[a-f0-9]{32}$/.test(project ?? "") && !target) {
     return (
       <p role="alert">

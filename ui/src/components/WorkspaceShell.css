@@ -91,8 +91,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  & .ws-org svg,
-  & .ws-project {
+  & .ws-org svg {
     background: #f0f2f5;
     border-radius: 7px;
     width: 26px;
@@ -100,18 +99,6 @@
     flex: none;
     padding: 5px;
     color: #465572;
-  }
-  & .ws-tone-0 {
-    background: #edf4ff;
-    color: #245ce6;
-  }
-  & .ws-tone-1 {
-    background: #f4f0ff;
-    color: #7954ed;
-  }
-  & .ws-tone-2 {
-    background: #edf8f7;
-    color: #148477;
   }
   & .ws-account {
     margin-top: 20px;
@@ -157,7 +144,7 @@
     }
   }
   @media (max-width: 640px) {
-    & .ws-crumbs > :not(:last-child) {
+    & .ws-crumbs > :not(:last-child):not(.ws-current-project, .ws-service-divider):not(.project-switcher):not(:has(+ .project-switcher:last-child)) {
       display: none;
     }
     & > header > div:last-child button {
@@ -197,5 +184,34 @@
     color: var(--ws-blue);
     & span:first-child { margin: 0; color: inherit; font-size: 20px; }
     & span:last-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  }
+}
+
+@media (max-width: 640px) {
+  [data-workspace-shell] main table.mobile-records {
+    &, & tbody, & tr, & td {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    & thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    & tr { padding: 10px 0; }
+    & td { padding: 5px 16px; text-align: left; }
+    & td:not([data-label=""])::before {
+      content: attr(data-label);
+      display: block;
+      font: 600 12px/1.6 system-ui;
+      color: #52647e;
+    }
+    & td:last-child { display: flex; flex-wrap: wrap; gap: 8px; }
+    & td:last-child > button { margin: 0; min-height: 36px; }
   }
 }

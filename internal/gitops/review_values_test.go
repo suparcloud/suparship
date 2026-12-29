@@ -40,4 +40,9 @@ func TestReviewRenderUsesPublicationLayeringAndInterpolation(t *testing.T) {
 	if second["inherit"] != "component-default" {
 		t.Fatalf("deleted override did not restore inheritance: %#v", second)
 	}
+	app.TargetProject = "renamed"
+	path = "envs/prod/renamed/services/web/values.yaml"
+	if got := render(); got["inherit"] != "component-default" {
+		t.Fatalf("wrong migrated service values: %#v", got)
+	}
 }

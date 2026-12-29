@@ -22,9 +22,11 @@ interface Group {
 }
 export function CompareEnvironments({
   data,
+  readOnly = false,
   onSaved,
 }: {
   data: AppDetail;
+  readOnly?: boolean;
   onSaved: () => Promise<void>;
 }) {
   const envs = data.environments.filter((e) => e.envType !== "preview");
@@ -300,7 +302,7 @@ export function CompareEnvironments({
             )}
             <button
               className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-              disabled={!selected.size || busy}
+              disabled={readOnly || !selected.size || busy}
               onClick={() => (review ? void save() : setReview(true))}
             >
               {review

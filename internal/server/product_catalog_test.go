@@ -36,6 +36,20 @@ func TestProductCatalog(t *testing.T) {
 	if json.Unmarshal([]byte(call("bob", "", 200)), &result) != nil || len(result.Projects) != 2 || len(result.Projects[1].Services) != 1 {
 		t.Fatal(result)
 	}
+	for user, allowed := range map[string]bool{"alice": true, "bob": false, "carol": false} {
+		var inventory struct{ Projects []catalogProject }
+		if err := json.Unmarshal([]byte(call(user, "", 200)), &inventory); err != nil || len(inventory.Projects) == 0 {
+			t.Fatalf("catalog for %s: %v", user, err)
+		}
+		for _, p := range inventory.Projects {
+			if p.CanDevelop != (user != "carol") {
+				t.Errorf("unexpected developer access for %s", user)
+			}
+			if p.CanManage != allowed {
+				t.Errorf("%s canManage=%v for %s", user, p.CanManage, p.Name)
+			}
+		}
+	}
 	id := product.LegacyServiceID("api", "notes", "worker")
 	if !strings.Contains(call("bob", "/notes/services/worker", 200), id) {
 		t.Fatal("missing stable identity")

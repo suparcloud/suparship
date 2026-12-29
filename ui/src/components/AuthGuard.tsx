@@ -1,8 +1,9 @@
-import { Navigate, Outlet } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 
 import { useAuth } from "../lib/AuthContext";
 
 export function AuthGuard() {
+  const location = useLocation();
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -14,7 +15,7 @@ export function AuthGuard() {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
   }
 
   return <Outlet />;

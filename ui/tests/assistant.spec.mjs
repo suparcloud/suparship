@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 async function setup(page, { disabled = false, failSave = false } = {}) {
-  await page.route("**/api/v2/projects", route => route.fulfill({json:{projects:[{id:"project-"+"a".repeat(32),name:"crm",sourceProject:"crm",sourceApp:"crm",services:[]}]}}));
+  await page.route("**/api/v2/projects", route => route.fulfill({json:{projects:[{id:"project-"+"a".repeat(32),name:"crm",canManage: true, sourceProject:"crm",sourceApp:"crm",services:[]}]}}));
   const requests = [];
   const saves = [];
   await page.route("**/api/v1/**", async (route) => {

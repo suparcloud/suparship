@@ -1,3 +1,4 @@
+import { DeploymentViews } from "../components/DeploymentViews";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { RefreshCw, Rocket, ListChecks } from "lucide-react";
@@ -24,7 +25,7 @@ type Row = {
   description: string;
   date?: string;
 };
-type State = { rows: Row[]; failed: string[]; loading: boolean };
+type State = { succeeded?: number; rows: Row[]; failed: string[]; loading: boolean };
 
 // Keep the number of simultaneous reads bounded even on large catalogs.
 async function collect(
@@ -34,6 +35,7 @@ async function collect(
 ) {
   const rows: Row[] = [],
     failed: string[] = [];
+  let succeeded = 0;
   const queue = projects.map((project) => async () => {
     const { sourceProject: p, sourceApp: a } = project;
     if (!p || !a) {
@@ -77,9 +79,11 @@ async function collect(
               date: item.deployedAt ?? item.deployStartedAt,
             });
         }
+        succeeded++;
       } catch (e) {
         if (!(reviews && e instanceof ApiError && e.status === 404))
           failed.push(project.name + " / " + env);
+        else succeeded++;
       }
     }
   });
@@ -101,7 +105,7 @@ async function collect(
       ? a.project.name.localeCompare(b.project.name)
       : (Date.parse(b.date || "") || 0) - (Date.parse(a.date || "") || 0),
   );
-  return { rows, failed, loading: false };
+  return { rows, failed, succeeded, loading: false };
 }
 
 export default function WorkspaceActivity() {
@@ -111,7 +115,7 @@ export default function WorkspaceActivity() {
   const [limit, setLimit] = useState(100);
   const [selected, open] = useState<Row>();
   const [revision, refresh] = useState(0);
-  const [{ rows, failed, loading }, set] = useState<State>({
+  const [{ rows, failed, succeeded, loading }, set] = useState<State>({
     rows: [],
     failed: [],
     loading: true,
@@ -171,15 +175,22 @@ export default function WorkspaceActivity() {
           </button>
         </div>
       </div>
+      {!reviews && <DeploymentViews />}
       {catalog.mode === "error" ? (
         <p role="alert">{catalog.message}</p>
       ) : loading ? (
         <p role="status">Loading activity…</p>
       ) : (
         <>
-          {!!failed.length && (
+          {!!failed.length && !succeeded && (
+            <div role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">
+              Could not load {reviews ? "approvals" : "deployments"} for {failed.join(", ")}.
+              <button className="ml-3 underline" onClick={reload}>Retry</button>
+            </div>
+          )}
+          {!!failed.length && !!succeeded && (
             <details className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
-              <summary>Some activity is unavailable ({failed.length})</summary>
+              <summary>Partial results · Some activity is unavailable ({failed.length})</summary>
               {failed.join(", ")}
             </details>
           )}
@@ -203,6 +214,7 @@ export default function WorkspaceActivity() {
                   />
                 ) : (
                   <History
+                    hideRollback={!selected.project.canManage}
                     key={selected.project.id + selected.env}
                     project={selected.project.sourceProject!}
                     appName={selected.project.sourceApp!}
@@ -213,7 +225,7 @@ export default function WorkspaceActivity() {
               </Suspense>
             </section>
           )}
-          {!rows.length ? (
+          {!rows.length && failed.length ? null : !rows.length ? (
             <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-600">
               <Icon size={28} className="mx-auto mb-3 text-blue-600" />
               {reviews
@@ -229,7 +241,7 @@ export default function WorkspaceActivity() {
                 >
                   <Link
                     className="font-semibold text-slate-900 hover:text-blue-700"
-                    to={nativeProjectPath(row.project)}
+                    to={nativeProjectPath(row.project) + "?environment=" + encodeURIComponent(row.env)}
                   >
                     {row.project.displayName || row.project.name}
                     <span className="block text-xs font-normal text-slate-500">
