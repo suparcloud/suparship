@@ -62,7 +62,7 @@ func TestArgoUISetting(t *testing.T) {
 	var vals helmValues
 	exporter := exportHandler{gitopsConfigStore: store}
 	exporter.collectGitOps(ctx, &vals)
-	if !strings.Contains(toYAML(vals), "https://example.org/ui") {
+	if !strings.Contains(exportYAML(t, vals), "https://example.org/ui") {
 		t.Fatal("missing browser URL in exported values")
 	}
 }
