@@ -1,3 +1,4 @@
+import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import {
   ArrowUp,
   Blocks,
@@ -533,6 +534,15 @@ function Conversation({
   chat: Chat;
   choose?: (scope: AssistantScope) => void;
 }) {
+  const catalog = useNativeProjects();
+  const workspace = catalog.mode === "native";
+  function draftDestination(draft: {project: string; app?: string; environment: string}) {
+    const owner = draft.app && workspace && catalog.projects.find(p => p.sourceProject === draft.project && p.sourceApp === draft.app);
+    if (owner) return nativeProjectPath(owner) + "?tab=add&environment=" + encodeURIComponent(draft.environment);
+    if (!draft.app) return "/projects/" + encodeURIComponent(draft.project) + "/services/new?workspace=1";
+    const base = "/projects/" + encodeURIComponent(draft.project) + "/apps/";
+    return base + encodeURIComponent(draft.app) + "?environment=" + encodeURIComponent(draft.environment);
+  }
   const state = useAssistant();
   const [text, setText] = useState(chat.retry ?? "");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -636,33 +646,24 @@ function Conversation({
                               m.draft.project +
                               "/" +
                               m.draft.app
-                            : "New app in " + m.draft.project}
+                            : "New service in " + m.draft.project}
                         </strong>
                         <p className="my-2">
                           {m.draft.template} · {m.draft.version}
                         </p>
                         <p>
                           {m.draft.app
-                            ? "Component structure applies to all environments. Edit values for " +
+                            ? ("Service settings apply to all environments. Edit values for ") +
                               m.draft.environment +
                               " before saving."
-                            : "Choose a name and review settings before creating the app."}
+                            : "Choose a name and review settings before creating the service."}
                         </p>
                         <Link
                           className="mt-3 inline-block rounded-lg bg-blue-700 px-3 py-2 font-medium text-white"
                           state={{ assistantDraft: m.draft }}
-                          to={
-                            "/projects/" +
-                            encodeURIComponent(m.draft.project) +
-                            "/apps/" +
-                            (m.draft.app
-                              ? encodeURIComponent(m.draft.app) +
-                                "?environment=" +
-                                encodeURIComponent(m.draft.environment)
-                              : "new")
-                          }
+                          to={draftDestination(m.draft)}
                         >
-                          {m.draft.app ? "Review component" : "Configure app"}
+                          {m.draft.app ? "Review service" : "Configure service"}
                         </Link>
                       </div>
                     )}
@@ -1028,7 +1029,7 @@ export function AssistantWidget() {
         <span aria-hidden="true" className="mr-2 text-cyan-600">
           ✧
         </span>
-        Assistant
+        <span>Assistant</span>
       </button>
     </div>
   );

@@ -1027,12 +1027,12 @@ func componentSecretRenames(c domain.ComponentSpec) map[string]string {
 	return m
 }
 
-// buildComponentExternalSecret builds the curated per-component ExternalSecret (the
-// object behind platform.secretName) that projects the selected+renamed app secret
-// keys, or nil when no requested key resolves in this env's scope.
-func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.App, component, namespace string, renames map[string]string) *ESOExternalSecretConfig {
+// buildComponentExternalSecret overlays service secrets on the inherited or
+// curated app keys. A nil result leaves the existing projection unchanged.
+func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.App, c domain.ComponentSpec, namespace string) *ESOExternalSecretConfig {
+	component := c.Name
 	name := secrets.AppComponentSecretName(app.Name, component)
-	return BuildComponentExternalSecret(WorkloadExternalSecretParams{
+	params := WorkloadExternalSecretParams{
 		App:             app.Name,
 		Namespace:       namespace,
 		Env:             secretSourceEnv(env),
@@ -1046,7 +1046,52 @@ func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.
 		Backend:         p.effectiveBackend(),
 		Branding:        p.cfg.Branding,
 		RefreshInterval: p.externalSecretRefreshInterval(),
-	}, name, renames)
+		SecretName:      name}
+	keys := env.ServiceSecrets[component]
+	inherit := c.InheritAppVars == nil || *c.InheritAppVars
+	var cfg *ESOExternalSecretConfig
+	if inherit {
+		if len(keys.Global)+len(keys.Environment) == 0 {
+			return nil
+		}
+		cfg = BuildAppExternalSecret(params)
+	} else {
+		cfg = BuildComponentExternalSecret(params, name, componentSecretRenames(c))
+	}
+	if len(keys.Global)+len(keys.Environment) == 0 {
+		return cfg
+	}
+	if cfg == nil {
+		cfg = &ESOExternalSecretConfig{Name: name, Namespace: namespace, StoreName: storeForScope(params, secrets.GlobalScope()), Branding: params.Branding, RefreshInterval: params.RefreshInterval}
+	}
+	// Later scopes win. Curated services use explicit properties throughout.
+	data := map[string]ESODataRef{}
+	for _, d := range cfg.Data {
+		data[d.SecretKey] = d
+	}
+	add := func(scope secrets.Scope, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		scope.Project = params.Project
+		scope.Service = component
+		ref := ESOItemRef{Key: itemKeyFor(params, scope, secrets.AppItemName(scope, params.App)), StoreName: storeForScope(params, scope)}
+		if inherit {
+			cfg.Items = append(cfg.Items, ref)
+			return
+		}
+		for _, k := range names {
+			data[k] = ESODataRef{SecretKey: k, Property: k, ItemKey: ref.Key, StoreName: ref.StoreName}
+		}
+	}
+	add(secrets.GlobalScope(), keys.Global)
+	add(secrets.EnvScope(params.Env), keys.Environment)
+	cfg.Data = nil
+	for _, d := range data {
+		cfg.Data = append(cfg.Data, d)
+	}
+	sort.Slice(cfg.Data, func(i, j int) bool { return cfg.Data[i].SecretKey < cfg.Data[j].SecretKey })
+	return cfg
 }
 
 // writeComponentExternalSecret writes the given per-component ExternalSecret into
@@ -1100,11 +1145,23 @@ func componentPublishTagKeys(c domain.ComponentSpec, env AppPublishEnv) []string
 	return keys
 }
 
+// A migration can publish before the application store reflects the target.
+// Keep the original owner for routing, vault access and GitOps lookups.
+func withLayoutProject(app *domain.App, target string) *domain.App {
+	if target == "" || target == app.TargetProject {
+		return app
+	}
+	copy := *app
+	copy.TargetProject = target
+	return &copy
+}
+
 func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
 	if err != nil {
 		return err
 	}
+	app = withLayoutProject(app, native)
 	owners, err := p.appReleaseOwners(repoDir, app)
 	if err != nil {
 		return err
@@ -1328,29 +1385,24 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 		envVarsApp := domain.AppForEnvComponentEnvVars(app, env.EnvName)
 		for _, c := range envVarsApp.Spec.ComposedComponents() {
 			projName, projVars, inheritExtras := componentConfigProjection(app.Name, c, resolvedVars)
-			if projName == "" {
-				continue // inherits the app-wide config/secret — hv keeps the mapper defaults
+			cfg := p.buildComponentExternalSecret(env, app, c, ns)
+			if projName == "" && cfg == nil {
+				continue
 			}
-			proj := componentProjection{configName: projName, secretName: ""}
-			if err := p.writeComponentConfigMap(repoDir, env, app, c.Name, projName, ns, projVars); err != nil {
-				return fmt.Errorf("writing component config for %s env %s: %w", c.Name, env.EnvName, err)
+			proj := componentProjection{configName: projName}
+			if projName != "" {
+				if err := p.writeComponentConfigMap(repoDir, env, app, c.Name, projName, ns, projVars); err != nil {
+					return err
+				}
 			}
 			if inheritExtras {
-				// Extend/override posture: the component ConfigMap already carries
-				// every inherited var (merged), and the app-wide secret keeps
-				// flowing untouched.
 				proj.secretName = secrets.AppSecretName(app.Name)
-			} else if renames := componentSecretRenames(c); renames != nil {
-				// A curated component may select a SUBSET of app secret keys
-				// (renamed) into its own <app>-<component>-secrets, which
-				// platform.secretName then points at; suparship renders the
-				// ExternalSecret data[] projection.
-				if esCfg := p.buildComponentExternalSecret(env, app, c.Name, ns, renames); esCfg != nil {
-					if err := p.writeComponentExternalSecret(repoDir, env, app, c.Name, esCfg); err != nil {
-						return fmt.Errorf("writing component secret for %s env %s: %w", c.Name, env.EnvName, err)
-					}
-					proj.secretName = esCfg.Name
+			}
+			if cfg != nil {
+				if err := p.writeComponentExternalSecret(repoDir, env, app, c.Name, cfg); err != nil {
+					return err
 				}
+				proj.secretName = cfg.Name
 			}
 			projections[c.Name] = proj
 		}
@@ -1396,7 +1448,9 @@ func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string,
 				// Curated component: point the two platform names at the env-level
 				// projection objects rendered above. The chart just envFroms them.
 				if proj, ok := projections[c.Name]; ok {
-					pv.ConfigMapName = proj.configName
+					if proj.configName != "" {
+						pv.ConfigMapName = proj.configName
+					}
 					pv.SecretName = proj.secretName
 				}
 				// Component overlay, layered low→high (each later layer wins):
@@ -1727,6 +1781,7 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 	if err != nil {
 		return err
 	}
+	app = withLayoutProject(app, native)
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -1845,14 +1900,11 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 		// (app-wide ⊕ the env's override) drive every projection below.
 		envComponents := domain.AppForEnvComponentEnvVars(app, env.EnvName).Spec.Components
 		if len(envComponents) == 1 {
-			if renames := componentSecretRenames(envComponents[0]); renames != nil {
-				if esCfg := p.buildComponentExternalSecret(env, app, envComponents[0].Name, ns, renames); esCfg != nil {
-					componentSecretCfg = esCfg
-					componentSecretName = esCfg.Name
-				}
+			componentSecretCfg = p.buildComponentExternalSecret(env, app, envComponents[0], ns)
+			if componentSecretCfg != nil {
+				componentSecretName = componentSecretCfg.Name
 			}
 		}
-
 		// outPath is the values.yaml the bytes will be written to; it doubles as
 		// the source to read back a CD-committed tag for preservation.
 		marshalValues := func(c ClusterTarget, outPath string) ([]byte, error) {
@@ -1875,6 +1927,9 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 						pv.SecretName = componentSecretName
 					}
 				}
+			}
+			if componentSecretCfg != nil {
+				pv.SecretName = componentSecretName
 			}
 			overlay := envOverlay(app, env, c.Name)
 			// Unified model: a single-component app renders single-source but still
@@ -2037,12 +2092,10 @@ func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *do
 				if err := p.writeComponentConfigMap(repoDir, env, app, c0.Name, projName, ns, projVars); err != nil {
 					return fmt.Errorf("writing component config for %s env %s: %w", c0.Name, env.EnvName, err)
 				}
-				// Curated secret subset (built up-front so values.yaml could point
-				// platform.secretName at it) — emit the ExternalSecret projection.
-				if componentSecretCfg != nil {
-					if err := p.writeComponentExternalSecret(repoDir, env, app, c0.Name, componentSecretCfg); err != nil {
-						return fmt.Errorf("writing component secret for %s env %s: %w", c0.Name, env.EnvName, err)
-					}
+			}
+			if componentSecretCfg != nil {
+				if err := p.writeComponentExternalSecret(repoDir, env, app, c0.Name, componentSecretCfg); err != nil {
+					return fmt.Errorf("writing component secret for %s env %s: %w", c0.Name, env.EnvName, err)
 				}
 			}
 		}
@@ -2976,8 +3029,12 @@ type ComponentPlatformValues struct {
 	SuspendKey string
 }
 
+// ServiceSecretKeys contains only key names for the two service vault items.
+type ServiceSecretKeys struct{ Global, Environment []string }
+
 // AppPublishEnv carries per-environment publish context for PublishApp.
 type AppPublishEnv struct {
+	ServiceSecrets map[string]ServiceSecretKeys
 	// SkipWorkloads retains this environment in pipeline generation without
 	// rendering or changing its workloads during a targeted pin/unpin/rollback.
 	SkipWorkloads bool
@@ -3117,6 +3174,11 @@ func (p *Publisher) PublishPreview(ctx context.Context, app *domain.App, preview
 // as its own chart source; a single-source app keeps the mature single-chart
 // preview path.
 func (p *Publisher) publishOnePreview(ctx context.Context, repoDir string, app *domain.App, preview PreviewPublishSpec) error {
+	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
+	app = withLayoutProject(app, native)
 	if app.Spec.IsComposed() {
 		return p.publishComposedPreviewFiles(ctx, repoDir, app, preview)
 	}

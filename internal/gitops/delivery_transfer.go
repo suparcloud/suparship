@@ -212,7 +212,7 @@ func (p *Publisher) TransferDelivery(ctx context.Context, scope, app, target str
 	isolated := &Publisher{cfg: p.cfg, repoCacheDir: filepath.Join(tmp, "checkout")}
 	defer repoLocks.Delete(isolated.repoCacheDir)
 	return isolated.withClonedRepo(ctx, func(dir string) error {
-		if err := checkCheckout(dir); err != nil {
+		if err := isolated.checkCheckout(dir); err != nil {
 			return err
 		}
 		if revision != "" {

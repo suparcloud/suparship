@@ -54,7 +54,7 @@ test("app enables each environment independently and keeps failed disable visibl
   });
   await page.goto("http://127.0.0.1:5188/tests/interaction.html?app-reviews");
   await page.getByLabel("Enable peer reviews for staging").check();
-  await page.getByLabel("Review component").selectOption("backend");
+  await page.getByLabel("Review service").selectOption("backend");
   await page.getByLabel("GitOps values path").fill("gitops-output/envs/staging/demo/api/components/backend/values.yaml");
   await page.getByLabel("ArgoCD application name").fill("api-staging-backend");
   await page.getByRole("button",{name:"Save review enablement"}).click();

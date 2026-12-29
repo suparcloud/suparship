@@ -216,6 +216,13 @@ func (d *dynamicVaultStore) DeleteKey(ctx context.Context, scope secrets.Scope, 
 // operator mid-migration still needs to see what the old backend holds. Key
 // names only, never values.
 func (d *dynamicVaultStore) ListKeys(ctx context.Context, scope secrets.Scope, tier secrets.Tier, app string) ([]secrets.SecretEntry, error) {
+	if scope.Service != "" {
+		store, err := d.resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return store.ListKeys(ctx, scope, tier, app)
+	}
 	return d.active(ctx).ListKeys(ctx, scope, tier, app)
 }
 

@@ -18,6 +18,7 @@ import { leafPaths, linePathsOfText, pathKey } from "../lib/valuesTree";
 import { VariablePicker } from "./VariablePicker";
 
 interface ValuesEditorProps {
+  variableContext?: Record<string,string>;
   value: string;
   onChange?: (text: string) => void;
   /** When provided (and not readOnly), shows a VariablePicker in the header. */
@@ -121,6 +122,7 @@ function overrideHighlighter(base: Record<string, unknown> | null) {
 // for the effective-values preview. VariablePicker inserts ((platform.*))/((vars.*))
 // tokens at the cursor via a CodeMirror transaction (no <textarea> to target).
 export function ValuesEditor({
+  variableContext,
   value,
   onChange,
   configVars,
@@ -165,22 +167,23 @@ export function ValuesEditor({
   }, []);
 
   return (
-    <div>
+    <div className={variableContext ? "yaml-dark" : undefined}>
       {(label || (configVars && !readOnly) || toolbar) && (
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
+        <div className={variableContext ? "yaml-bar" : "mb-2 flex items-center justify-between gap-3"}>
+          <span className={variableContext ? "text-sm font-medium" : "text-xs font-medium uppercase tracking-wide text-gray-500"}>
             {label}
           </span>
           <div className="flex items-center gap-2">
             {toolbar}
             {configVars && !readOnly && (
-              <VariablePicker variables={configVars} onInsert={insertToken} />
+              <VariablePicker context={variableContext} variables={configVars} onInsert={insertToken} />
             )}
           </div>
         </div>
       )}
-      <div className="overflow-hidden rounded-lg border border-gray-300 focus-within:border-indigo-500 focus-within:ring-1 focus-within:ring-indigo-500">
+      <div className={variableContext ? "" : "overflow-hidden rounded-lg border border-gray-300 focus-within:border-indigo-500 focus-within:ring-1 focus-within:ring-indigo-500"}>
         <CodeMirror
+          theme={variableContext ? "dark" : "light"}
           value={value}
           height={height}
           editable={!readOnly}

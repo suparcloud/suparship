@@ -55,6 +55,7 @@ func (a *Auditor) Log(event AuditEvent) {
 		"actor", event.Actor,
 		"action", string(event.Action),
 		"scope.kind", string(event.Scope.Kind),
+		"scope.service", event.Scope.Service,
 		"scope.env", event.Scope.Env,
 		"scope.cluster", event.Scope.Cluster,
 		"tier", string(event.Tier),

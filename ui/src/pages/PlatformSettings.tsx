@@ -1,3 +1,4 @@
+import {useOutletContext} from "react-router-dom";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -38,6 +39,7 @@ function PrerequisiteRow({ item }: { item: PrerequisiteItem }) {
 }
 
 export function PlatformSettings() {
+  const preview=useOutletContext<boolean>();
   const [data, setData] = useState<PrerequisitesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,12 +83,17 @@ export function PlatformSettings() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-900">Platform</h1>
+        <h1 className="text-2xl font-semibold text-gray-900">{preview?"Platform health":"Platform"}</h1>
         <p className="mt-1 text-sm text-gray-500">
           Cluster prerequisites and platform component status.
         </p>
       </div>
 
+      {preview && data && <dl className="settings-facts">
+        <div><dt>Platform status</dt><dd>{data.ready?"Ready":"Needs attention"}</dd></div>
+        <div><dt>Installed prerequisites</dt><dd>{data.prerequisites.filter(item=>item.installed).length} of {data.prerequisites.length}</dd></div>
+        <div><dt>Missing</dt><dd>{data.prerequisites.filter(item=>!item.installed).map(item=>item.name).join(", ")||"None"}</dd></div>
+      </dl>}
       {data && (
         <section className="space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-gray-500">

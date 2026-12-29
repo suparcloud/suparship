@@ -1,6 +1,6 @@
 import { AssistantPage } from "./components/Assistant";
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Toaster } from "sonner";
 
 import { AppShell } from "./components/AppShell";
@@ -14,10 +14,10 @@ import { AuthProvider } from "./lib/AuthContext";
 const named = <M, K extends keyof M>(p: Promise<M>, key: K) =>
   p.then((m) => ({ default: m[key] as unknown as React.ComponentType }));
 
-const AppDetail = lazy(() => named(import("./pages/AppDetail"), "AppDetail"));
 const AuthSettings = lazy(() => named(import("./pages/AuthSettings"), "AuthSettings"));
 const InviteAccept = lazy(() => named(import("./pages/InviteAccept"), "InviteAccept"));
 const ClusterSettings = lazy(() => named(import("./pages/ClusterSettings"), "ClusterSettings"));
+const Activity = lazy(() => import("./pages/WorkspaceActivity"));
 const Dashboard = lazy(() => named(import("./pages/Dashboard"), "Dashboard"));
 const GitOpsSettings = lazy(() => named(import("./pages/GitOpsSettings"), "GitOpsSettings"));
 const PlatformSettings = lazy(() => named(import("./pages/PlatformSettings"), "PlatformSettings"));
@@ -27,10 +27,9 @@ const Onboarding = lazy(() => named(import("./pages/Onboarding"), "Onboarding"))
 const OrgSettings = lazy(() => named(import("./pages/OrgSettings"), "OrgSettings"));
 const Previews = lazy(() => named(import("./pages/Previews"), "Previews"));
 const ProjectDetail = lazy(() => named(import("./pages/ProjectDetail"), "ProjectDetail"));
-const StackDetail = lazy(() => named(import("./pages/StackDetail"), "StackDetail"));
 const ProjectSettings = lazy(() => named(import("./pages/ProjectSettings"), "ProjectSettings"));
 const NewService = lazy(() => named(import("./pages/NewService"), "NewService"));
-const ServiceDetail = lazy(() => named(import("./pages/ServiceDetail"), "ServiceDetail"));
+const ServiceDetail = lazy(() => named(import("./pages/NativeProjects"), "NativeServiceRoute"));
 const TeamSettings = lazy(() => named(import("./pages/TeamSettings"), "TeamSettings"));
 const TemplateDetail = lazy(() => named(import("./pages/TemplateDetail"), "TemplateDetail"));
 const TemplateImport = lazy(() => named(import("./pages/TemplateImport"), "TemplateImport"));
@@ -59,34 +58,35 @@ export function App() {
               <Route path="/onboarding" element={<Onboarding />} />
               <Route element={<AppShell />}>
                 <Route index element={<Dashboard />} />
+                <Route path="/deployments" element={<Activity />} />
+                <Route path="/approvals" element={<Activity />} />
+                <Route path="/legacy-projects" element={<Navigate to="/" replace />} />
                 <Route path="/assistant" element={<AssistantPage />} />
                 <Route
                   path="/projects/:project"
                   element={<ProjectDetail />}
                 />
+                <Route path="/projects/:project/services" element={<ProjectDetail />} />
                 <Route
                   path="/projects/:project/settings"
                   element={<ProjectSettings />}
                 />
                 <Route
                   path="/projects/:project/stacks/:stack"
-                  element={<StackDetail />}
+                  element={<ProjectDetail />}
                 />
                 <Route
                   path="/projects/:project/apps/:app"
-                  element={<AppDetail />}
+                  element={<ProjectDetail />}
                 />
-                {/* Primary app creation route */}
                 <Route
                   path="/projects/:project/apps/new"
                   element={<NewService />}
                 />
-                {/* Legacy route — kept for backward compatibility */}
                 <Route
                   path="/projects/:project/services/new"
                   element={<NewService />}
                 />
-                {/* Legacy route preserved for backward compatibility */}
                 <Route
                   path="/projects/:project/services/:service"
                   element={<ServiceDetail />}

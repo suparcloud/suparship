@@ -1,3 +1,4 @@
+import { useSettingsFilter } from "../components/SettingsFilter";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -65,6 +66,7 @@ function Modal({
 }
 
 export function TeamSettings() {
+  const filter=useSettingsFilter("Search teams and members");
   const [teams, setTeams] = useState<TeamInfo[]>([]);
   const [bindings, setBindings] = useState<RoleBinding[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -262,13 +264,14 @@ export function TeamSettings() {
           </button>
         </div>
 
+        {filter.input}
         {teams.length === 0 ? (
           <div className="rounded-lg border border-gray-200 bg-white px-6 py-12 text-center">
             <p className="text-sm text-gray-400">No teams configured yet.</p>
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {teams.map((team) => (
+            {teams.filter(team=>filter.matches(team.name, team.displayName, ...team.members)).map((team) => (
               <div key={team.name} className="rounded-lg border border-gray-200 bg-white">
                 <div className="flex items-start justify-between border-b border-gray-100 px-5 py-4">
                   <div>

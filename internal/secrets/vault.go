@@ -40,6 +40,7 @@ const (
 // Project for the project/stack scopes; Stack for the stack scopes. Cluster,
 // project-env and stack-env items are per-key items stored inside the env vault.
 type Scope struct {
+	Service string
 	Kind    ScopeKind
 	Env     string
 	Cluster string

@@ -1,3 +1,4 @@
+import type {ServiceSecretDrafts} from "../lib/serviceSecretDrafts";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 
 import {
@@ -20,11 +21,11 @@ import type {
   TemplateSummary,
   ValueField,
 } from "../types";
-import { hasProjection, stringifyProjection } from "../lib/valuesProjection";
+import { inferType,hasProjection, stringifyProjection } from "../lib/valuesProjection";
 import { setAtPath, deleteAtPath } from "../lib/valuesTree";
 import { ProjectionForm } from "./ProjectionForm";
 import { ComponentEnvPanel } from "./ComponentEnvPanel";
-import type { ConfigVariables } from "../lib/configVars";
+import { serviceVariableContext, type ConfigVariables } from "../lib/configVars";
 import { effectiveComponentEnvVars } from "../lib/componentEnv";
 
 // CodeMirror is heavy; load it only when the compose canvas is shown.
@@ -286,7 +287,13 @@ export function ComposeComponents({
   initialEnv,
   appRef,
   focusedIndex,
+  projectName,secretDraft,
+  service = false,
+  wizard=false, startWithValues = false,
 }: {
+  projectName?: string; secretDraft?:ServiceSecretDrafts;
+  service?: boolean;
+  wizard?: boolean; startWithValues?: boolean;
   focusedIndex?: number | null;
   templates: TemplateSummary[];
   components: ComponentDraft[];
@@ -394,7 +401,7 @@ export function ComposeComponents({
             // real defaults live.
             const fields = res.developerValues ?? [];
             setProjections((prev) => ({ ...prev, [name]: fields }));
-            if (hasProjection(fields) && !fetchedFull.current.has(k)) {
+            if ((wizard || hasProjection(fields)) && !fetchedFull.current.has(k)) {
               fetchedFull.current.add(k);
               previewTemplateEffectiveValues(name, env, "", {}, false, true, false)
                 .then((full) =>
@@ -568,7 +575,7 @@ export function ComposeComponents({
             );
           })}
           <span className="text-[11px] text-gray-400">
-            applies to every component below
+            {service ? "Applies to the services below" : "applies to every component below"}
           </span>
         </div>
       )}
@@ -576,13 +583,14 @@ export function ComposeComponents({
         <div
           key={i}
           hidden={focusedIndex != null && focusedIndex !== i}
-          className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm"
+          className={wizard?"sw-fields":"rounded-lg border border-gray-200 bg-white p-3 shadow-sm"}
         >
           {/* Row header: name · template · type · remove */}
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-[9rem] flex-1">
-              <label className={labelCls}>Name</label>
+              <label className={labelCls}>{service ? "Service name" : "Name"}</label>
               <input
+                aria-label={service ? "Service name" : "Name"}
                 type="text"
                 className={inputCls}
                 placeholder="api"
@@ -590,7 +598,7 @@ export function ComposeComponents({
                 onChange={(e) => update(i, { name: e.target.value })}
               />
             </div>
-            <div className="min-w-[10rem] flex-1">
+            <div hidden={wizard} className="min-w-[10rem] flex-1">
               <label className={labelCls}>
                 Template
                 {/* The pin is shown, not editable: saving structure here keeps
@@ -644,14 +652,14 @@ export function ComposeComponents({
                 </select>
               </div>
             )}
-            <button
+            {(!service || focusedIndex == null) && <button
               type="button"
               onClick={() => remove(i)}
               className="mb-0.5 rounded-md px-2 py-1.5 text-xs font-medium text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
               aria-label={`Remove ${c.name || "component"}`}
             >
               Remove
-            </button>
+            </button>}
           </div>
 
           {/* Per-component PER-ENV values — one editor per env tab, pre-filled with
@@ -665,11 +673,16 @@ export function ComposeComponents({
             const hasOverride = Object.values(c.envValues).some(
               (v) => v && Object.keys(v).length > 0,
             );
-            const section = rowSection[i] ?? null;
+            const section = wizard && rowSection[i]!=="env" ? "values" : rowSection[i] === undefined && startWithValues && focusedIndex === i ? "values" : rowSection[i];
+            const declared=projections[c.template]??[];
+            const defaults=fullBases[baseKey(c.template,env)]??base??{};
+            const fields=wizard&&!hasProjection(declared)?scalarFields(defaults):declared;
+            const formAvailable=hasProjection(fields)&&(wizard||!showAll[i]);
+            const view=formAvailable && !c.envValuesError[env]?(rowView[i]??"form"):"yaml";
             const pick = (s: "values" | "env") =>
               setRowSection((cur) => ({
                 ...cur,
-                [i]: cur[i] === s ? null : s,
+                [i]: section === s ? null : s,
               }));
             const segClass = (active: boolean) =>
               `inline-flex items-center gap-1 px-2.5 py-1 ${
@@ -683,11 +696,12 @@ export function ComposeComponents({
                     editors are peers, one open at a time; clicking the active
                     segment collapses it. Same pattern as the app-detail card. */}
                 <div className="inline-flex overflow-hidden rounded-md border border-gray-200 text-[11px] font-medium">
+                  {wizard&&formAvailable&&<button type="button" disabled={!!c.envValuesError[env]} title={c.envValuesError[env]?"Fix the YAML to return to the form":undefined} className={segClass(section==="values"&&view==="form")} aria-pressed={section==="values"&&view==="form"} onClick={()=>{pick("values");setRowView(old=>({...old,[i]:"form"}))}}>Form</button>}
                   <button
                     type="button"
-                    onClick={() => pick("values")}
-                    aria-expanded={section === "values"}
-                    className={segClass(section === "values")}
+                    onClick={() => {pick("values");if(wizard)setRowView(old=>({...old,[i]:"yaml"}))}}
+                    aria-expanded={section === "values"&&(!wizard||view==="yaml")}
+                    className={segClass(section === "values"&&(!wizard||view==="yaml"))}
                   >
                     Values
                     {hasOverride && section !== "values" && (
@@ -702,7 +716,7 @@ export function ComposeComponents({
                     aria-expanded={section === "env"}
                     className={`${segClass(section === "env")} border-l border-gray-200`}
                   >
-                    Variables
+                    {service?"Variables & secrets":"Variables"}
                     {(() => {
                       const eff = effectiveComponentEnvVars(c, c.envEnvVars, env);
                       if (section === "env") return null;
@@ -745,24 +759,16 @@ export function ComposeComponents({
                         </p>
                       )}
                       {(() => {
-                        const fields = projections[c.template] ?? [];
-                        const projectionActive =
-                          hasProjection(fields) && !showAll[i];
-                        // Form is the DEFAULT surface when the template declares
-                        // a developer-values projection — same as the app-detail
-                        // component panel; reveal-all forces the YAML editor.
-                        const view = projectionActive
-                          ? (rowView[i] ?? "form")
-                          : "yaml";
+                        const projectionActive=hasProjection(declared)&&!showAll[i];
                         const parseErr = c.envValuesError[env] ?? null;
-                        const full = fullBases[baseKey(c.template, env)];
+                        const full = fullBases[baseKey(c.template, env)] ?? (wizard ? base : undefined);
                         const rowOverlay = diffOverlay(
                           base ?? {},
                           parseYamlOverlay(c.envValuesText[env] ?? "").value ?? {},
                         );
                         return (
                           <>
-                            {projectionActive && (
+                            {!wizard && projectionActive && (
                               <div className="mb-2 inline-flex overflow-hidden rounded-md border border-gray-200 text-[11px] font-medium">
                                 <button
                                   type="button"
@@ -781,7 +787,7 @@ export function ComposeComponents({
                                       : "bg-white text-gray-500 hover:bg-gray-50"
                                   }`}
                                 >
-                                  Form
+                                  {service ? "Developer form" : "Form"}
                                 </button>
                                 <button
                                   type="button"
@@ -794,7 +800,7 @@ export function ComposeComponents({
                                       : "bg-white text-gray-500 hover:bg-gray-50"
                                   }`}
                                 >
-                                  Advanced
+                                  {service ? "values.yaml" : "Advanced"}
                                 </button>
                               </div>
                             )}
@@ -810,7 +816,7 @@ export function ComposeComponents({
                                     Loading fields…
                                   </div>
                                 ) : (
-                                  <ProjectionForm
+                                  <ProjectionForm service={service}
                                     key={`${i}:${env}`}
                                     fields={fields}
                                     overlay={rowOverlay}
@@ -878,7 +884,8 @@ export function ComposeComponents({
                                   </p>
                                 )}
                                 <ValuesEditor
-                                  label={`Your override — ${env}`}
+                                  variableContext={service ? serviceVariableContext(projectName ?? "", c.name, appRef?.appName ?? "", env) : undefined}
+                                  label={service ? `values.yaml · ${env}` : `Your override — ${env}`}
                                   value={c.envValuesText[env] ?? ""}
                                   configVars={configVars ?? undefined}
                                   highlightBase={base}
@@ -886,33 +893,18 @@ export function ComposeComponents({
                                   placeholder={
                                     "# e.g.\nresources:\n  requests:\n    cpu: 200m"
                                   }
-                                  onChange={(text) =>
+                                  onChange={(text) => {
+                                    // Update both buffers together so a second state
+                                    // update cannot restore the previous YAML text.
+                                    const { value, error } = parseYamlOverlay(text);
                                     update(i, {
-                                      envValuesText: {
-                                        ...c.envValuesText,
-                                        [env]: text,
-                                      },
-                                    })
-                                  }
-                                  onValidChange={(parsed, err) =>
-                                    update(i, {
-                                      envValuesError: {
-                                        ...c.envValuesError,
-                                        [env]: err,
-                                      },
-                                      ...(parsed
-                                        ? {
-                                            envValues: {
-                                              ...c.envValues,
-                                              [env]: diffOverlay(
-                                                base ?? {},
-                                                parsed,
-                                              ),
-                                            },
-                                          }
-                                        : {}),
-                                    })
-                                  }
+                                      envValuesText: { ...c.envValuesText, [env]: text },
+                                      envValuesError: { ...c.envValuesError, [env]: error },
+                                      envValues: value
+                                        ? { ...c.envValues, [env]: diffOverlay(base ?? {}, value) }
+                                        : c.envValues,
+                                    });
+                                  }}
                                 />
                                 {c.envValuesError[env] && (
                                   <p className="mt-2 text-xs text-red-600">
@@ -976,7 +968,9 @@ export function ComposeComponents({
           <div className="mt-3 border-t border-gray-100 pt-3">
             {rowSection[i] === "env" && (
               <ComponentEnvPanel
-                componentName={c.name || `component-${i + 1}`}
+                table={service}
+                secretDraft={secretDraft}
+                componentName={secretDraft?c.name.trim():c.name || `component-${i + 1}`}
                 env={canvasEnv}
                 value={effectiveComponentEnvVars(c, c.envEnvVars, canvasEnv)}
                 appCtx={
@@ -999,6 +993,7 @@ export function ComposeComponents({
               />
             )}
 
+            <details open={!wizard}><summary hidden={!wizard} className="cursor-pointer font-medium text-slate-600">Advanced · Storage, previews and validation</summary>
             {/* Stateful: render this component as its OWN prune-disabled ArgoCD
                 Application (a database/cache), so a shared auto-sync can't prune
                 its data. Auto-set for addon-category templates. */}
@@ -1013,7 +1008,7 @@ export function ComposeComponents({
                 Stateful (database/cache)
               </label>
               <p className="mt-1 text-xs text-gray-400">
-                Its own prune-disabled Application, decoupled from the app's
+                Its own prune-disabled Application, decoupled from the {service ? "project's" : "app's"}
                 auto-sync. Data survival on removal needs the chart's PVC marked{" "}
                 <code>helm.sh/resource-policy: keep</code>.
               </p>
@@ -1048,22 +1043,41 @@ export function ComposeComponents({
                 Include in release validation
               </label>
               <p className="mt-1 text-xs text-gray-400">
-                Included by default. Turn off to omit this component from release validation only.
-                Included components must be able to run without it or use an external dependency.
+                Included by default. Turn off to omit this {service ? "service" : "component"} from release validation only.
+                Included {service ? "services" : "components"} must be able to run without it or use an external dependency.
               </p>
             </div>
 
+            </details>
           </div>
         </div>
       ))}
 
-      <button
+      {(!service || focusedIndex == null) && <button
         type="button"
         onClick={add}
         className="w-full rounded-lg border border-dashed border-gray-300 py-2 text-sm font-medium text-gray-500 transition-colors hover:border-gray-400 hover:bg-gray-50 hover:text-gray-700"
       >
-        + Add component
-      </button>
+        {service ? "+ Add service" : "+ Add component"}
+      </button>}
     </div>
   );
+}
+
+// Templates without a developer projection can still expose their actual
+// scalar settings. Leave structured values and unusual keys to YAML.
+export function scalarFields(values:Record<string,unknown>):ValueField[]{
+ const titles:Record<string,string>={image:"Container image",command:"Start command",replicaCount:"Replicas per cluster",replicas:"Replicas per cluster",schedule:"Cron schedule",port:"Port"};
+ return Object.entries(values).flatMap(([path,value]):ValueField[]=>{
+   if(!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(path))return [];
+   if(path==="image" && value && typeof value==="object" && !Array.isArray(value)){
+     return Object.entries(value).flatMap(([key,v])=> {
+       const title=({repository:"Image repository",tag:"Image tag",registry:"Image registry",pullPolicy:"Image pull policy"} as Record<string,string>)[key];
+       return title && typeof v==="string"?[{path:"image."+key,title,type:"string" as const}]:[];
+     });
+   }
+   const type=inferType(value);
+   if(!type)return [];
+   return [{path,title:titles[path]??path,type}];
+ });
 }

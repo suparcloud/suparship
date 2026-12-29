@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -661,6 +662,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// Snapshot the editable fields so a failed publish rolls back cleanly.
 	prevValues, prevDisplay, prevDesc := app.Spec.Values, app.Spec.DisplayName, app.Spec.Description
 	prevEnvDefaults := app.Spec.EnvironmentDefaults
+	app.Spec.EnvironmentDefaults = maps.Clone(prevEnvDefaults)
 	prevRawValues := app.Spec.RawValues
 	prevComponents := append([]domain.ComponentSpec(nil), app.Spec.Components...)
 	prevCD := app.Spec.CD
@@ -4080,6 +4082,7 @@ func (ah *appHandler) setAppEnvTargetClustersSpec(ctx context.Context, projectNa
 		app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
 	}
 	ov := app.Spec.EnvironmentDefaults[envName]
+	ov.NextTargets = nil
 	if len(clusters) == 0 {
 		ov.TargetClusters = nil // clear → inherit the env DeployMode default
 	} else {
@@ -4160,6 +4163,10 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "targetEnvironment is required"})
 		return
 	}
+	if req.Redeploy && req.Targets != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "redeploy cannot change targets"})
+		return
+	}
 	if req.Redeploy {
 		if req.Freight != "" {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "redeploy re-runs the current release; do not set freight"})
@@ -4177,7 +4184,7 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := ah.promoteAppEnv(r.Context(), projectName, appName, req.TargetEnvironment, req.Freight)
+	resp, err := ah.promoteWithTargets(r.Context(), projectName, appName, req.TargetEnvironment, req.Targets, req.Freight)
 	if err != nil {
 		writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
 		return
@@ -4310,6 +4317,10 @@ func (ah *appHandler) waitForTargetArgoApp(ctx context.Context, projectName, app
 // bundle in the local store. It is the shared core of the per-app promote
 // handler and the stack batch promote. Returns the populated response.
 func (ah *appHandler) promoteAppEnv(ctx context.Context, projectName, appName, targetEnvName string, selectedFreight ...string) (*AppPromoteResponse, error) {
+	return ah.promoteWithTargets(ctx, projectName, appName, targetEnvName, nil, selectedFreight...)
+}
+
+func (ah *appHandler) promoteWithTargets(ctx context.Context, projectName, appName, targetEnvName string, targets *PromotionTargets, selectedFreight ...string) (response *AppPromoteResponse, promotionErr error) {
 	app, err := ah.appStore.GetApp(ctx, projectName, appName)
 	if err != nil {
 		return nil, fmt.Errorf("%w: app %q not found in project %q", errPromoteAppNotFound, appName, projectName)
@@ -4349,6 +4360,46 @@ func (ah *appHandler) promoteAppEnv(ctx context.Context, projectName, appName, t
 		freight = selectedFreight[0]
 	}
 	promoter, supportsVerified := ah.kargoPromoter.(verifiedReleasePromoter)
+	if targets != nil || app.Spec.EnvironmentDefaults[targetEnvName].NextTargets != nil {
+		if supportsVerified {
+			resolver, ok := ah.kargoPromoter.(interface {
+				ResolveVerifiedRelease(context.Context, string, string, string, string, string) (string, error)
+			})
+			if !ok {
+				return nil, fmt.Errorf("%w: cannot verify release before changing targets", errPromoteBadRequest)
+			}
+			freight, err = resolver.ResolveVerifiedRelease(ctx, projectName, appName, sourceEnv.EnvName, targetEnvName, freight)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", errPromoteBadRequest, err)
+			}
+		} else if freight != "" || sourceEnv.Release == nil || sourceEnv.Release.Tag == "" || app.Spec.EnvironmentDefaults[sourceEnv.EnvName].PinnedFrom != "" {
+			return nil, fmt.Errorf("%w: no eligible release for target change", errPromoteBadRequest)
+		}
+		// Serialize workspace changes through publication and any compensation.
+		revision := app.StoreVersion
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			ctx = kube.TrackPublication(ctx, revision)
+			defer func() {
+				finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if err := kube.NewK8sAppStore(ah.kubeClient).FinishPublication(finish, projectName, appName, revision); err != nil {
+					promotionErr = errors.Join(promotionErr, fmt.Errorf("check promotion status before retrying: %w", err))
+				}
+			}()
+		}
+		copyApp := *app
+		app = &copyApp
+		app.Spec.EnvironmentDefaults = maps.Clone(app.Spec.EnvironmentDefaults)
+		rollback, err := ah.applyPromotionTargets(ctx, app, targetEnvName, targets)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if promotionErr != nil {
+				promotionErr = errors.Join(promotionErr, rollback())
+			}
+		}()
+	}
 	if supportsVerified || freight != "" {
 		if !supportsVerified {
 			return nil, fmt.Errorf("%w: verified release promotion requires Kargo", errPromoteBadRequest)
@@ -5569,6 +5620,7 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 		Environments:        envDTOs,
 		ClusterOverrides:    clusterOverridesDTO(app.Spec.EnvironmentDefaults),
 		TargetClusters:      targetClustersDTO(app.Spec.EnvironmentDefaults),
+		NextTargets:         nextTargetsDTO(app.Spec.EnvironmentDefaults),
 		RawValues:           app.Spec.RawValues,
 		EnvRawValues:        envRawValuesDTO(app.Spec.EnvironmentDefaults),
 		EnvTemplateVersions: envTemplateVersionsDTO(app.Spec.EnvironmentDefaults),
@@ -5637,6 +5689,7 @@ func foldTargetClusters(defaults map[string]domain.EnvironmentOverride, targetCl
 	}
 	for envName, clusters := range targetClusters {
 		ov := ed[envName]
+		ov.NextTargets = nil
 		if len(clusters) == 0 {
 			ov.TargetClusters = nil
 		} else {
@@ -5660,6 +5713,10 @@ func (ah *appHandler) validateTargetClusters(ctx context.Context, targetClusters
 	if err != nil || org == nil {
 		return fmt.Errorf("cannot verify deployment clusters: organization unavailable")
 	}
+	return validateOrgTargets(org, targetClusters)
+}
+
+func validateOrgTargets(org *rbac.Org, targetClusters map[string][]string) error {
 	refsByEnv := make(map[string]map[string]struct{}, len(org.Environments))
 	for _, e := range org.Environments {
 		set := make(map[string]struct{}, len(e.ClusterRefs))
