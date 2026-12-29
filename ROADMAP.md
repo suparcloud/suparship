@@ -16,7 +16,8 @@ between mutually untrusted tenants.
 
 | Release | Outcome | Exit gate |
 | --- | --- | --- |
-| 0.2 | Fast UI reads and Git operations, durable task queue/workers, reliable verified releases | Read/Git latency, crash-recovery, current workflow, and upgrade gates pass |
+| 0.2 | Fast UI reads, verified delivery, configuration reviews and integrations | Read latency, promotion, validation recovery and upgrade gates pass |
+| 0.3 foundation | Durable workers, database lifecycle and shared Git workspaces | Crash recovery, migration, isolation and Git performance gates pass |
 | 0.3 | Durable PR workflows, approvals, rendered impact, and Argo CD diff | Protected changes cannot apply before approved merge; workflows recover after interruption |
 | 0.4 | Repository-to-app deployment and automatic previews | External developer completes GitHub-to-preview workflow |
 | 0.5 | Managed addons and storage bindings | Initial catalog can be provisioned, attached, protected, and recovered |
@@ -29,7 +30,7 @@ between mutually untrusted tenants.
 The [detailed release plan](docs/release-plan-1.0.md) defines required capabilities,
 initial provider choices, dependencies, exclusions, and acceptance criteria.
 
-## Scope rules
+## Scope rules through 1.0
 
 - All pillars are required for 1.0; broad provider parity is not.
 - Every release includes documentation, migration notes, validation, and stable/beta labels.
@@ -47,8 +48,7 @@ initial provider choices, dependencies, exclusions, and acceptance criteria.
 ## Baseline and history
 
 Existing foundations include app/component modeling, chart deployment, GitOps,
-previews, secrets/configuration, RBAC, and multi-cluster targeting. The changelog
-records verified-release and optional validation work as unreleased. Implementation
+previews, secrets/configuration, RBAC, and multi-cluster targeting. See the [0.2 candidate inventory](docs/release-0.2.md) for maturity and evidence. Implementation
 alone is not proof of production readiness.
 
 [ROADMAP-pre-1.0.md](ROADMAP-pre-1.0.md) preserves historical design context only.

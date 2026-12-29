@@ -1,3 +1,7 @@
+{{- /* Helm --reuse-values can supply only the 0.1 chart defaults. */ -}}
+{{- $limits := .Values.server.kubernetes | default dict -}}
+{{- $reviews := .Values.changeReviews | default dict -}}
+{{- $assistant := .Values.assistant | default dict -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,10 +45,10 @@ spec:
             - --addr=:8080
             - --ui-dir=/app/ui
             - --log-level={{ .Values.server.logLevel }}
-            - --kube-qps={{ .Values.server.kubernetes.qps }}
-            - --kube-burst={{ .Values.server.kubernetes.burst }}
-            - --auth-kube-qps={{ .Values.server.kubernetes.authorizationQps }}
-            - --auth-kube-burst={{ .Values.server.kubernetes.authorizationBurst }}
+            - --kube-qps={{ $limits.qps | default 50 }}
+            - --kube-burst={{ $limits.burst | default 100 }}
+            - --auth-kube-qps={{ $limits.authorizationQps | default 100 }}
+            - --auth-kube-burst={{ $limits.authorizationBurst | default 200 }}
             {{- if .Values.server.cookieSecure }}
             - --cookie-secure
             {{- end }}
@@ -57,7 +61,7 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
-            {{- with .Values.changeReviews.argoAPI }}
+            {{- with $reviews.argoAPI }}
             {{- if or .server .existingSecret }}
             - name: ARGOCD_SERVER
               value: {{ required "changeReviews.argoAPI.server is required" .server | quote }}
@@ -70,29 +74,29 @@ spec:
             {{- end }}
             - name: SUPARSHIP_CLUSTER_MODE
               value: kubernetes
-            {{- if and .Values.assistant.existingSecret .Values.assistant.openaiModel }}
+            {{- if and $assistant.existingSecret $assistant.openaiModel }}
             - name: SUPARSHIP_ASSISTANT_OPENAI_MODEL
-              value: {{ .Values.assistant.openaiModel | quote }}
+              value: {{ $assistant.openaiModel | quote }}
             - name: SUPARSHIP_ASSISTANT_OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.assistant.existingSecret }}
+                  name: {{ $assistant.existingSecret }}
                   key: openai-api-key
             {{- end }}
-            {{- if and .Values.assistant.existingSecret .Values.assistant.claudeModel }}
+            {{- if and $assistant.existingSecret $assistant.claudeModel }}
             - name: SUPARSHIP_ASSISTANT_CLAUDE_MODEL
-              value: {{ .Values.assistant.claudeModel | quote }}
+              value: {{ $assistant.claudeModel | quote }}
             - name: SUPARSHIP_ASSISTANT_CLAUDE_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.assistant.existingSecret }}
+                  name: {{ $assistant.existingSecret }}
                   key: claude-api-key
             {{- end }}
-            {{- if .Values.changeReviews.enabled }}
+            {{- if $reviews.enabled }}
             - name: SUPARSHIP_CHANGE_REVIEWS_CONFIG
               value: /etc/suparship/change-reviews/config.json
             {{- end }}
-          {{- if .Values.changeReviews.enabled }}
+          {{- if $reviews.enabled }}
           volumeMounts:
             - name: change-reviews
               mountPath: /etc/suparship/change-reviews
@@ -118,11 +122,11 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- if .Values.changeReviews.enabled }}
+      {{- if $reviews.enabled }}
       volumes:
         - name: change-reviews
           secret:
-            secretName: {{ required "changeReviews.existingSecret is required" .Values.changeReviews.existingSecret }}
+            secretName: {{ required "changeReviews.existingSecret is required" $reviews.existingSecret }}
             defaultMode: 0444
       {{- end }}
       {{- with .Values.nodeSelector }}
