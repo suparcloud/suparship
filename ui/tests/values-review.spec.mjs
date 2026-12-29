@@ -153,12 +153,12 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
    await expect(drawer).toBeHidden();
    await expect(page.getByText("Values saved for staging.")).toBeVisible();
    await expect.poll(()=>writes.length).toBe(1);
-   await expect(page.getByRole("dialog",{name:"Review component changes"})).toHaveCount(0);
+   await expect(page.getByRole("dialog",{name:"Review service changes"})).toHaveCount(0);
    assert.equal(reviewReads,0);
    return;
  }
  await page.getByRole("button",{name:"Close component drawer"}).click();
- const pending=page.getByRole("region",{name:"Pending component changes"});
+ const pending=page.getByRole("region",{name:"Pending service changes"});
  const optIn=pending.getByLabel("Review changes before saving");
  await expect(optIn).not.toBeChecked();
  if (scenario==="direct-arbitrary") {
@@ -175,7 +175,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
   await page.getByRole("button",{name:"Close component drawer"}).click();
   await optIn.check();
   await pending.getByRole("button",{name:"Review changes (2)"}).click();
-  const modal=page.getByRole("dialog",{name:"Review component changes"});
+  const modal=page.getByRole("dialog",{name:"Review service changes"});
   await modal.getByRole("button",{name:"Preview ArgoCD diff"}).click();
   await expect(modal).toContainText("Web and valkey changes");
   await expect(modal.getByRole("button",{name:"Apply reviewed changes"})).toHaveCount(0);
@@ -194,7 +194,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  }
  await optIn.check();
  await pending.getByRole("button",{name:"Review changes (1)"}).click();
- const dialog = page.getByRole("dialog",{name:"Review component changes"});
+ const dialog = page.getByRole("dialog",{name:"Review service changes"});
  const submit = dialog.getByRole("button",{name:"Create review request",exact:true});
  await expect(dialog.getByLabel("Request peer review")).not.toBeChecked();
  assert.equal(proposals.length,0);
@@ -253,7 +253,7 @@ test(`values editor peer review: ${scenario}`, async ({page}) => {
  if (scenario === "disabled" || scenario === "html") {
   await dialog.getByRole("button",{name:"Keep editing"}).click();
   await page.getByRole("button",{name:"Change reviews",exact:true}).click();
-  if (scenario === "disabled") await expect(page.getByText("Optional reviews are not enabled",{exact:false})).toBeVisible();
+  if (scenario === "disabled") await expect(page.getByText("Reviews are disabled for this environment",{exact:false})).toBeVisible();
   else {
    await expect(page.getByRole("alert")).toContainText("unexpected response");
    await expect(page.getByText("Loading review configuration…")).toHaveCount(0);

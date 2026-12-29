@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 async function setup(page, { disabled = false, failSave = false } = {}) {
+  await page.route("**/api/v2/projects", route => route.fulfill({json:{projects:[{id:"project-"+"a".repeat(32),name:"crm",sourceProject:"crm",sourceApp:"crm",services:[]}]}}));
   const requests = [];
   const saves = [];
   await page.route("**/api/v1/**", async (route) => {
@@ -98,7 +99,7 @@ async function setup(page, { disabled = false, failSave = false } = {}) {
         },
       });
     if (path.endsWith("/org/environments"))
-      return route.fulfill({ json: { environments: [] } });
+      return route.fulfill({ json: { environments: [{name:"staging",order:1}] } });
     if (path.endsWith("/clusters"))
       return route.fulfill({ json: { clusters: [] } });
     if (path.endsWith("/projects"))
@@ -113,7 +114,7 @@ test("general workspace retains conversations and requires review before saving 
   const { requests, saves } = await setup(page);
   await page.goto("http://127.0.0.1:5188/assistant");
   const nav = page.getByRole("navigation");
-  await expect(nav.getByRole("link").nth(1)).toHaveText("Assistant");
+  await expect(nav.getByRole("link", {name:"Assistant"})).toHaveText("Assistant");
   await expect(
     page.getByRole("heading", { name: "What would you like to configure?" }),
   ).toBeVisible();
@@ -271,7 +272,7 @@ test("a failed first message stays available for retry", async ({ page }) => {
   ).toBeEnabled();
 });
 
-test("review a worker draft in the app editor without writing", async ({
+test("review a worker draft in the service editor without writing", async ({
   page,
 }) => {
   await setup(page);
@@ -344,15 +345,15 @@ test("review a worker draft in the app editor without writing", async ({
   const input = page.getByLabel("Message assistant");
   await input.fill("add a worker component in the crm app for staging eks 01");
   await input.press("Enter");
-  await page.getByRole("link", { name: "Review component" }).click();
-  const drawer = page.getByRole("dialog", { name: "Manage components" });
+  await page.getByRole("link", { name: "Review service" }).click();
+  const drawer = page.getByRole("dialog", { name: "Add service" });
   await expect(drawer).toBeVisible();
   await expect(drawer.locator('input[value="worker"]')).toBeVisible();
-  await expect(drawer.locator('input[value="web"]')).toBeVisible();
+  await expect(drawer.locator('input[value="web"]')).toBeHidden();
   expect(writes).toEqual([]);
 });
 
-test("new app suggestion opens the selected template for configuration", async ({
+test("first service suggestion opens the selected template for configuration", async ({
   page,
 }) => {
   await setup(page);
@@ -368,6 +369,6 @@ test("new app suggestion opens the selected template for configuration", async (
   const input = page.getByLabel("Message assistant");
   await input.fill("create a web app in crm");
   await input.press("Enter");
-  await page.getByRole("link", { name: "Configure app" }).click();
-  await expect(page.getByLabel(/App name/i).first()).toBeVisible();
+  await page.getByRole("link", { name: "Configure service" }).click();
+  await expect(page.getByLabel(/Service name/i).first()).toBeVisible();
 });

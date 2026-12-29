@@ -160,7 +160,7 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   assert.match(await editor.innerText(), /replicaCount: 7/);
   await drawer.getByRole("button", { name: "Close component drawer" }).click();
   await page.getByRole("button",{name:"Change reviews",exact:true}).click();
-  await expect(page.getByText("Optional reviews are not enabled", {exact:false})).toBeVisible();
+  await expect(page.getByText("Reviews are disabled for this environment", {exact:false})).toBeVisible();
   assert.equal(reviewReads,1);
   assert.equal(writes.length,0,"opening disabled reviews must not save pending edits");
   await page.getByRole("button",{name:"Overview",exact:true}).click();
@@ -325,11 +325,11 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await page.getByRole("button",{name:/^Values/}).nth(1).click();
   await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 4");
   await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
-  await expect(page.getByRole("region",{name:"Pending component changes"})).toContainText("3 pending changes across 2 components");
-  const pending = page.getByRole("region",{name:"Pending component changes"});
+  await expect(page.getByRole("region",{name:"Pending service changes"})).toContainText("3 pending changes across 2 services");
+  const pending = page.getByRole("region",{name:"Pending service changes"});
   await pending.getByLabel("Review changes before saving").check();
   await pending.getByRole("button",{name:"Review changes (3)"}).click();
-  const reviewDialog = page.getByRole("dialog",{name:"Review component changes"});
+  const reviewDialog = page.getByRole("dialog",{name:"Review service changes"});
   await expect(reviewDialog).toContainText("valkey-internal · staging");
   await expect(reviewDialog.getByRole("button",{name:"Keep editing"})).toBeFocused();
   const firstDiff = reviewDialog.getByRole("button",{name:"Show full YAML"}).first();
@@ -347,14 +347,14 @@ test("app details preserves drafts, scopes secret reveal, and reviews configurat
   await expect(reviewDialog).toHaveCount(0);
   assert.equal(writes.length,2);
   assert.deepEqual(writes[1],{envComponentValues:{staging:{web:{replicaCount:7},"valkey-internal":{replicaCount:4}},production:{web:{replicaCount:9}}}});
-  await expect(page.getByRole("region",{name:"Pending component changes"})).toHaveCount(0);
+  await expect(page.getByRole("region",{name:"Pending service changes"})).toHaveCount(0);
   await page.getByRole("button",{name:/^Values/}).nth(1).click();
   await page.getByRole("dialog").locator(".cm-content").fill("replicaCount: 12");
   await page.getByRole("dialog").getByRole("button",{name:"Close component drawer"}).click();
   page.once("dialog",dialog=>dialog.accept());
   await pending.locator("summary").click();
   await pending.getByRole("button",{name:"Discard changes for valkey-internal · staging"}).click();
-  await expect(page.getByRole("region",{name:"Pending component changes"})).toHaveCount(0);
+  await expect(page.getByRole("region",{name:"Pending service changes"})).toHaveCount(0);
   assert.equal(writes.length,2);
   assert.deepEqual(errors, []);
   console.log(

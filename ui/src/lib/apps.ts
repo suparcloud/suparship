@@ -6,6 +6,7 @@ import type {
   ComponentEnvVar,
   ComponentImage,
   AppDeploymentHistoryResponse,
+  AppDetail,
   AppDetailResponse,
   AppEnvironmentResponse,
   AppEnvironmentsResponse,
@@ -33,6 +34,13 @@ export function listApps(
   return api.get<AppListResponse>(
     `/projects/${encodeURIComponent(project)}/apps${qs ? `?${qs}` : ""}`,
   );
+}
+
+// Legacy creation stored single-source drafts on the component. Recover
+// those only for environments without an authoritative app-level overlay.
+export function serviceEnvValues(app: AppDetail, name: string, appLevel: boolean) {
+  const values = app.components.find(c => c.name === name)?.envValues;
+  return appLevel ? {...values, ...app.envRawValues} : values ?? {};
 }
 
 export function getApp(
@@ -78,6 +86,7 @@ export function createApp(
 // for the version).
 // ClusterValueOverride mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverride {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;
@@ -85,6 +94,7 @@ export interface ClusterValueOverride {
 }
 
 export interface UpdateAppRequest {
+  removeComponent?: string;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;
   githubRepository?: string;
@@ -603,9 +613,15 @@ export function fetchAppLogs(
   );
 }
 
-export function deleteApp(project: string, app: string): Promise<void> {
+export function deleteLastService(project: string, app: string, serviceID: string): Promise<void> {
   return api.del(
-    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}`,
+    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}/services/${encodeURIComponent(serviceID)}`,
+  );
+}
+
+export function deleteApp(project: string, app: string, detach = false): Promise<void> {
+  return api.del(
+    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}${detach ? "?detach=true" : ""}`,
   );
 }
 

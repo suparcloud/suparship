@@ -71,3 +71,7 @@ export function promoteService(
     req,
   );
 }
+
+export function deleteService(project: string, service: string): Promise<void> {
+  return api.del(`/projects/${encodeURIComponent(project)}/services/${encodeURIComponent(service)}`);
+}
