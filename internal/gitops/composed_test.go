@@ -392,6 +392,11 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 	dir := t.TempDir()
 	app := composedApp()
 
+	app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{
+		"staging": {TargetClusters: []string{"c1", "c2"}, ClusterOverrides: map[string]domain.ClusterValueOverride{
+			"c2": {ComponentValues: map[string]map[string]any{"api": {"replicaCount": 5}}},
+		}},
+	}
 	p, err := gitops.NewPublisher(gitops.PublisherConfig{
 		RepoURL:       "https://git/repo.git",
 		SyncAutomated: true,
@@ -425,6 +430,31 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 		t.Fatalf("WriteComposedAppTreeForTest: %v", err)
 	}
 
+	// The default target is c1. Explicit metadata should match only the
+	// two selected generators, never c3 or the inherited default generator.
+	metaBytes, err := os.ReadFile(filepath.Join(dir, "_app-resources", "staging", "demo", "bigly", "meta.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]string
+	if err := yaml.Unmarshal(metaBytes, &meta); err != nil {
+		t.Fatal(err)
+	}
+	clusters := append(envs[0].Clusters, gitops.ClusterTarget{Name: "c3", Server: "https://c3"})
+	set := gitops.BuildPlatformAppSet(gitops.AppSetEnv{EnvName: "staging", Clusters: clusters, DefaultClusters: clusters[:1]}, "repo", gitops.AppSetOptions{})
+	gens := set.Spec.Generators
+	if len(gens) != 4 || len(gens[0].Matrix.Generators[1].List.Elements) != 1 || meta["scopedTargets"] != "true" {
+		t.Fatalf("incorrect platform targeting: %v", meta)
+	}
+	for i, g := range gens[1:] {
+		labels := g.Selector["matchLabels"].(map[string]string)
+		for key, value := range labels {
+			if (meta[key] == value) != (i < 2) {
+				t.Errorf("wrong platform selector for %s", clusters[i].Name)
+			}
+		}
+	}
+
 	// No shared (non-fan-out) component values tree.
 	shared := filepath.Join(dir, "envs", "staging", "demo", "bigly", "components")
 	if _, err := os.Stat(shared); !os.IsNotExist(err) {
@@ -452,7 +482,7 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 			t.Errorf("%s: ingress.host = %q, want %q (resolved ((platform.routingHost)))", w.cluster, v.Ingress.Host, w.host)
 		}
 		// The cluster-scoped platform overlay (replicaCount:3) lands ONLY on c1.
-		wantReplicas := 0
+		wantReplicas := 5
 		if w.cluster == "c1" {
 			wantReplicas = 3
 		}
@@ -462,8 +492,12 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 
 		// Worker component values also fan out per cluster.
 		wp := filepath.Join(dir, "envs", "staging", "_clusters", w.cluster, "demo", "bigly", "components", "worker", "values.yaml")
-		if _, err := os.Stat(wp); err != nil {
-			t.Errorf("%s: worker values.yaml missing: %v", w.cluster, err)
+		worker, err := os.ReadFile(wp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(worker), "replicaCount: 5") {
+			t.Errorf("API override leaked to worker on %s", w.cluster)
 		}
 
 		// Per-cluster Application manifest, referencing this cluster's values tree.
@@ -2937,5 +2971,39 @@ func TestComposedPreview_BoundImageTagBeatsLiteralTag(t *testing.T) {
 	}
 	if got := read("pr-2", "api"); !strings.Contains(got, "tag: main-b8eff88") {
 		t.Errorf("api without imageTag must inherit the base env's tag, got:\n%s", got)
+	}
+}
+
+func TestWorkspaceApplicationsPerService(t *testing.T) {
+	dir := t.TempDir()
+	app := composedApp()
+	app.Spec.ServiceApplications = true
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{
+		RepoURL:        "https://git/repo.git",
+		TemplateLoader: keyedTemplateLoader{"web-service": "web", "worker": "worker"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs := []gitops.AppPublishEnv{{EnvName: "staging", EnvType: domain.AppEnvStaging, Bound: true, Clusters: []gitops.ClusterTarget{{Name: "eks", Server: "https://eks"}}}}
+	if err := p.WriteComposedAppTreeForTest(t.Context(), dir, app, envs); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "_composed-apps", "staging", "demo", "bigly", "_targets", "eks")
+	for _, name := range []string{"api", "worker"} {
+		raw, err := os.ReadFile(filepath.Join(root, name+"-application.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifest gitops.Application
+		if err := yaml.Unmarshal(raw, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(manifest.Metadata.Name, "-eks-"+name) || len(manifest.Spec.Sources) != 2 || manifest.Spec.Destination.Server != "https://eks" {
+			t.Fatalf("unexpected service Application %s", manifest.Metadata.Name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "application.yaml")); !os.IsNotExist(err) {
+		t.Fatal("unexpected combined application")
 	}
 }

@@ -62,8 +62,8 @@ type DevServerDeps struct {
 	AdminUsername string
 	Authenticator *FakeAuthenticator
 	// OrgProvider implements rbac.OrgStore (GetOrg + SaveOrg) with in-memory state.
-	OrgProvider  *FakeOrgProvider
-	ProjectStore *FakeProjectStore
+	OrgProvider     *FakeOrgProvider
+	ProjectStore    *FakeProjectStore
 	PreviewStore    *FakePreviewStore
 	RuntimeProvider *FakeRuntimeProvider
 	LogsProvider    *FakeLogsProvider
@@ -236,8 +236,8 @@ func newFakeProjectStore() *FakeProjectStore {
 			DisplayName: "Demo Project",
 			Description: "Explore suparship with a pre-seeded project.",
 			// Environments are inherited from the org defaults; no project-level
-		// overrides or project-specific environments for the demo project.
-		Environments: []project.Environment{},
+			// overrides or project-specific environments for the demo project.
+			Environments: []project.Environment{},
 			Services: []project.Service{
 				{
 					Name:     "notes-web",
@@ -270,7 +270,7 @@ func (s *FakeProjectStore) Get(_ context.Context, name string) (*project.Project
 
 	p, ok := s.projects[name]
 	if !ok {
-		return nil, fmt.Errorf("project %q not found", name)
+		return nil, domain.NotFoundf("project %q not found", name)
 	}
 	return p, nil
 }
@@ -427,7 +427,7 @@ func (p *FakeRuntimeProvider) GetServiceRuntime(_ context.Context, namespace, se
 // combination, which is sufficient for local UI development and testing.
 type FakeLogsProvider struct{}
 
-const fakeDefaultPod      = "hello-abc12"
+const fakeDefaultPod = "hello-abc12"
 const fakeDefaultContainer = "hello"
 
 func (p *FakeLogsProvider) ListPods(_ context.Context, _, _ string) ([]runtime.PodInfo, error) {
@@ -530,4 +530,14 @@ func (r *FakeDeploymentHistoryReader) GetFakeHistory(appName, envName string) []
 			TargetRevision:  "HEAD",
 		},
 	}
+}
+
+func (store *FakeProjectStore) Create(_ context.Context, p *project.Project) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, ok := store.projects[p.Metadata.Name]; ok {
+		return project.ErrAlreadyExists
+	}
+	store.projects[p.Metadata.Name] = p
+	return nil
 }

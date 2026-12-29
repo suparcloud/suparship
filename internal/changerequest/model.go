@@ -110,7 +110,12 @@ func (c Config) Validate() error {
 			suffix += "components/" + s.Component + "/"
 		}
 		suffix += "values.yaml"
-		if !strings.HasSuffix(s.ValuesPath, suffix) || !(strings.Contains("/"+s.ValuesPath, "/envs/") || strings.Contains("/"+s.ValuesPath, "/envs-external/")) {
+		service := s.Component
+		if service == "" {
+			service = s.App
+		}
+		nativeSuffix := "/" + s.Environment + "/" + s.App + "/services/" + service + "/values.yaml"
+		if (!strings.HasSuffix(s.ValuesPath, suffix) && !strings.HasSuffix(s.ValuesPath, nativeSuffix)) || !(strings.Contains("/"+s.ValuesPath, "/envs/") || strings.Contains("/"+s.ValuesPath, "/envs-external/")) {
 			return fmt.Errorf("values path must belong to the configured app/environment; fan-out scopes are not supported")
 		}
 		if seen[s.Key()] || paths[s.ValuesPath] {

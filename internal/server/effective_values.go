@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 
 	"k8s.io/client-go/kubernetes"
 
@@ -457,7 +458,34 @@ func annotateDeclaredImages(discovered, slots []tpl.TemplateImage) []tpl.Templat
 func DiscoverComponentImages(ctx context.Context, kc kubernetes.Interface, t *tpl.Template, ov *domain.TemplateOverride, envName string, overlay, envOverlay map[string]any) []tpl.TemplateImage {
 	chartVals, _ := chartDefaults(ctx, kc, t)
 	values := computeEffectiveValues(chartVals, t, ov, envName, "", overlay, envOverlay)
-	return annotateDeclaredImages(chartimport.DetectImageMappings(values), effectiveTemplateImageSlots(t, ov))
+	images := annotateDeclaredImages(chartimport.DetectImageMappings(values), effectiveTemplateImageSlots(t, ov))
+	// A service can supply its own primary build image without a template slot.
+	// Never infer tracking from chart defaults, nested sidecars or arbitrary tags.
+	if repo := componentBuildRepository(overlay, envOverlay); repo != "" {
+		for i := range images {
+			img := &images[i]
+			if img.TagKey == "image.tag" && img.Repository == repo && !img.Declared {
+				img.Declared = true
+				img.TagPattern = fullBuildTag.String()
+				img.SelectionStrategy = "NewestBuild"
+			}
+		}
+	}
+	return images
+}
+
+var fullBuildTag = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func componentBuildRepository(base, env map[string]any) string {
+	baseImage, _ := base["image"].(map[string]any)
+	envImage, _ := env["image"].(map[string]any)
+	image := helmvalues.DeepMerge(helmvalues.DeepCopyMap(baseImage), envImage)
+	tag, _ := image["tag"].(string)
+	if !fullBuildTag.MatchString(tag) {
+		return ""
+	}
+	repo, _ := image["repository"].(string)
+	return repo
 }
 
 // EffectiveTemplateImageSlots exposes effectiveTemplateImageSlots to the publish

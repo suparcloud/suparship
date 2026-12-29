@@ -96,6 +96,30 @@ func (ah *appHandler) ensureAppNamespace(ctx context.Context, app *domain.App, e
 	if env.BaseEnv != "" {
 		source = env.BaseEnv
 	}
+	if selected := app.Spec.EnvironmentDefaults[source].TargetClusters; len(selected) > 0 {
+		if ah.orgProvider == nil || ah.clusterPool == nil {
+			return
+		}
+		org, err := ah.orgProvider.GetOrg(ctx)
+		if err != nil || org == nil {
+			return
+		}
+		for _, e := range org.Environments {
+			if e.Name != source {
+				continue
+			}
+			for _, ref := range domain.ResolveAppClusterTargets(selected, nil, e.ClusterRefs) {
+				client, err := ah.clusterPool.Get(ctx, ref)
+				if err != nil || client == nil {
+					continue
+				}
+				if _, err := k8s.EnsureNamespaceOwned(ctx, client, env.Namespace, ownedNamespaceLabels(org.Branding, app.ProjectName, ah.sharedStackName(ctx, app), ref)); err != nil {
+					slog.Warn("ensure app namespace", "namespace", env.Namespace, "cluster", ref, "err", err)
+				}
+			}
+		}
+		return
+	}
 	client, clusterRef, brand := ah.envWorkloadClient(ctx, source)
 	if client == nil {
 		return // bound cluster unreachable — ArgoCD CreateNamespace=true covers it

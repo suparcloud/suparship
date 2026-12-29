@@ -16,7 +16,7 @@ type validationRunController interface {
 	NextValidationFreight(context.Context, string, string, time.Time) (string, time.Time, error)
 	ObserveValidation(context.Context, string, string, string, string) (domain.ValidationObservation, error)
 	PromoteValidationFreight(context.Context, string, string, string, string) error
-	ValidationApplicationsReady(context.Context, []string, bool) (bool, error)
+	ValidationApplicationsReady(context.Context, string, string, string, bool) (bool, error)
 	DownstreamSchedulerReady(context.Context, string, string, string) (bool, error)
 }
 type validationWorkloadPublisher interface {
@@ -72,26 +72,15 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 		if err != nil {
 			return err
 		}
-		validationApp := domain.AppForReleaseValidation(app, envName)
-		names := []string{}
-		for _, a := range ah.argoAppNamesForEnv(ctx, app.ProjectName, app.Name, envName) {
-			if !app.Spec.IsComposed() || len(validationApp.Spec.ComposedComponents()) > len(validationApp.Spec.StatefulComponents()) {
-				names = append(names, a.name)
-			}
-			if app.Spec.IsComposed() {
-				for _, c := range validationApp.Spec.StatefulComponents() {
-					names = append(names, a.name+"-"+c.Name)
-				}
-			}
-		}
-
 		return advanceValidationRun(ctx, run, observation, time.Now(), validationRunActions{
 			paused: app.Spec.EnvironmentDefaults[envName].PinnedFrom != "" || (app.Spec.EnvironmentDefaults[envName].Suspend != nil && *app.Spec.EnvironmentDefaults[envName].Suspend),
 			next: func() (string, time.Time, error) {
 				return controller.NextValidationFreight(ctx, app.ProjectName, app.Name, run.Cursor)
 			},
 			workloads: func(active bool) error { return publisher.SetValidationWorkloads(ctx, app, env, active) },
-			ready:     func(present bool) (bool, error) { return controller.ValidationApplicationsReady(ctx, names, present) },
+			ready: func(present bool) (bool, error) {
+				return controller.ValidationApplicationsReady(ctx, app.ProjectName, app.Name, envName, present)
+			},
 			promote: func() error {
 				return controller.PromoteValidationFreight(ctx, app.ProjectName, app.Name, envName, run.Freight)
 			},

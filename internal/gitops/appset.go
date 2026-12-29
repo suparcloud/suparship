@@ -1,10 +1,17 @@
 package gitops
 
-import "github.com/suparcloud/suparship/internal/domain"
+import (
+	"crypto/sha256"
+	"fmt"
+
+	"github.com/suparcloud/suparship/internal/domain"
+)
 
 // AppSetEnv parameterises one environment in an ApplicationSet.
 // Each instance maps to one cluster in the env/cluster-centric Model B layout.
 type AppSetEnv struct {
+	// DefaultClusters excludes registered destinations that require an explicit app opt-in.
+	DefaultClusters   []ClusterTarget
 	ManagedValidation bool
 	// EnvName is the logical environment name, e.g. "staging".
 	EnvName string
@@ -623,14 +630,21 @@ const (
 	previewEnvType       = "preview"
 )
 
+// Use a bounded label key even for long cluster names or names containing dots.
+func platformTargetKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("target%x", sum[:16])
+}
+
 // PlatformAppMeta is written as meta.yaml under _app-resources/.../{app}/. The
 // platform ApplicationSet's Git File generator reads these fields as template
 // parameters to fan out one Application per app that ships the
 // platform-generated ConfigMap + ExternalSecret to the workload cluster.
 type PlatformAppMeta struct {
-	Name      string `yaml:"name"`
-	Project   string `yaml:"project"`
-	Namespace string `yaml:"namespace"`
+	Targets   map[string]string `yaml:",inline"`
+	Name      string            `yaml:"name"`
+	Project   string            `yaml:"project"`
+	Namespace string            `yaml:"namespace"`
 	// ClusterServer is set only for previews (whose destination cluster is
 	// per-preview); stable envs bake the cluster into the ApplicationSet.
 	ClusterServer string `yaml:"clusterServer,omitempty"`
@@ -701,7 +715,19 @@ func BuildPlatformAppSet(env AppSetEnv, repoURL string, opts AppSetOptions) *App
 	// diagnostics reader can derive it from the rendered workload name. Always
 	// per-cluster (matrix over the env's cluster list, ≥1).
 	clusters := appSetClusterTargets(env)
-	generators := matrixOverClusters(gitGen, clusters)
+	defaults := env.DefaultClusters
+	if defaults == nil {
+		defaults = clusters
+	}
+	// Unscoped metadata inherits the environment default. An explicit selection
+	// instead matches one generator per selected destination, never both.
+	generators := matrixOverClusters(gitGen, defaults)
+	generators[0].Selector = map[string]any{"matchExpressions": []map[string]any{{"key": "scopedTargets", "operator": "DoesNotExist"}}}
+	for _, cluster := range clusters {
+		scoped := matrixOverClusters(gitGen, []ClusterTarget{cluster})[0]
+		scoped.Selector = map[string]any{"matchLabels": map[string]string{platformTargetKey(cluster.Name): "true"}}
+		generators = append(generators, scoped)
+	}
 	appName := RenderArgoAppNameTemplate(opts.ArgoAppNamePattern, env.EnvName) + "-platform"
 	destServer := "{{clusterServer}}"
 
