@@ -34,6 +34,17 @@
         }
       }
     },
+    "changeReviews": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "existingSecret": {
+          "type": "string"
+        }
+      }
+    },
     "assistant": {
       "type": "object",
       "properties": {

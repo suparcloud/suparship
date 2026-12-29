@@ -368,3 +368,33 @@ func TestRevealFailsClosedForUnavailableConfiguredBackend(t *testing.T) {
 		t.Fatal("reveal must not fall back to stale Kubernetes secrets")
 	}
 }
+
+func TestUnknownBackendRefusesPlatformCredentialFallback(t *testing.T) {
+	ctx := context.Background()
+	k8s := secrets.NewMemVaultStore()
+	ref := "integration-slack-test"
+	original := map[string][]byte{"token": []byte("old-kubernetes-token")}
+	if err := secrets.NewPlatformCredentialStore(k8s).SavePlatformCredentials(ctx, ref, original); err != nil {
+		t.Fatal(err)
+	}
+	org := &fakeOrgStore{org: &rbac.Org{SecretBackend: secrets.BackendConfig{Type: secrets.BackendType("unsupported")}}}
+	store := newDynamicVaultStore(org, k8s, nil, nil, slog.Default())
+	if data, err := store.LoadPlatformCredentials(ctx, ref); err == nil || data != nil {
+		t.Fatal("unknown backend silently read Kubernetes")
+	}
+	if err := store.SavePlatformCredentials(ctx, ref, map[string][]byte{"token": []byte("must-not-save")}); err == nil {
+		t.Fatal("unknown backend silently wrote Kubernetes")
+	}
+	if err := store.Upsert(ctx, secrets.GlobalScope(), secrets.TierShared, "", map[string][]byte{"TOKEN": []byte("must-not-save")}); err == nil {
+		t.Fatal("unknown backend accepted general secret mutation")
+	}
+	got, err := secrets.NewPlatformCredentialStore(k8s).LoadPlatformCredentials(ctx, ref)
+	if err != nil || string(got["token"]) != "old-kubernetes-token" {
+		t.Fatal("Kubernetes fallback was modified", err)
+	}
+	org.org.SecretBackend = secrets.BackendConfig{}
+	got, err = store.LoadPlatformCredentials(ctx, ref)
+	if err != nil || string(got["token"]) != "old-kubernetes-token" {
+		t.Fatal("empty backend must retain Kubernetes default", err)
+	}
+}

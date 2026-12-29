@@ -1,3 +1,4 @@
+import { OrgIntegrationSettings } from "../components/IntegrationSettings";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -2638,10 +2639,12 @@ type OrgTab =
   | "variables"
   | "routing"
   | "naming"
-  | "bindings";
+  | "bindings"
+  | "integrations";
 
 const ORG_TABS: Array<{ id: OrgTab; label: string }> = [
   { id: "general", label: "General" },
+  { id: "integrations", label: "Integrations" },
   { id: "environments", label: "Environments" },
   { id: "secrets", label: "Secrets backend" },
   { id: "variables", label: "Variables & secrets" },
@@ -2837,6 +2840,7 @@ export function OrgSettings() {
 
       <div className="space-y-6">
         {tab === "general" && <GeneralTab />}
+        {tab === "integrations" && <OrgIntegrationSettings />}
 
         {tab === "environments" && <OrgEnvironmentsSection />}
 

@@ -58,9 +58,10 @@ FROM alpine:3.21
 ARG TARGETARCH
 ARG HELM_VERSION=3.16.4
 ARG KUBESEAL_VERSION=0.27.3
+ARG ARGOCD_VERSION=3.2.0
 
 RUN set -eux; \
-    apk add --no-cache ca-certificates git tini wget; \
+    apk add --no-cache ca-certificates git tini wget diffutils; \
     case "$TARGETARCH" in \
       amd64) ARCH=amd64 ;; \
       arm64) ARCH=arm64 ;; \
@@ -75,6 +76,14 @@ RUN set -eux; \
     tar -xzf /tmp/kubeseal.tar.gz -C /tmp kubeseal; \
     mv /tmp/kubeseal /usr/local/bin/kubeseal; \
     rm /tmp/kubeseal.tar.gz; \
+    wget -qO "/tmp/argocd-linux-${ARCH}" \
+      "https://github.com/argoproj/argo-cd/releases/download/v${ARGOCD_VERSION}/argocd-linux-${ARCH}"; \
+    wget -qO /tmp/argocd-checksums.txt \
+      "https://github.com/argoproj/argo-cd/releases/download/v${ARGOCD_VERSION}/cli_checksums.txt"; \
+    (cd /tmp && grep "  argocd-linux-${ARCH}$" argocd-checksums.txt | sha256sum -c -); \
+    mv "/tmp/argocd-linux-${ARCH}" /usr/local/bin/argocd; \
+    rm /tmp/argocd-checksums.txt; \
+    chmod 0755 /usr/local/bin/argocd; \
     addgroup -g 65532 suparship; \
     adduser -D -u 65532 -G suparship suparship; \
     mkdir -p /app; \

@@ -196,9 +196,10 @@ func (e OrgEnvironment) EffectiveProjectNamespacePattern() string {
 
 // Org represents a single organization.
 type Org struct {
-	Name        string `yaml:"name"`
-	DisplayName string `yaml:"displayName"`
-	CreatedAt   string `yaml:"createdAt,omitempty"`
+	Integrations OrgIntegrations `yaml:"integrations,omitempty"`
+	Name         string          `yaml:"name"`
+	DisplayName  string          `yaml:"displayName"`
+	CreatedAt    string          `yaml:"createdAt,omitempty"`
 	// SchemaVersion is the org-config schema version this record was written
 	// with (version.Schema). Stamped on save; compared on startup to detect an
 	// upgrade across a breaking config change. Empty = pre-versioning.

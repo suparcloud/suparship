@@ -1,0 +1,119 @@
+# Optional change reviews
+
+Change reviews are an opt-in path for configuration changes to one existing app and stable environment. The app's **Change reviews** tab offers **Apply now** and **Request review**. A review creates a GitOps PR, compares Kubernetes manifests with ArgoCD, and accepts a peer's review in either Suparship or GitHub. Merge remains a separate action. Deployment follows the existing ArgoCD sync policy.
+
+## Supported first release
+
+- GitHub repositories and ArgoCD 3.2-compatible CLI/server comparison APIs.
+- One explicitly configured values file and Argo Application per app/environment; one component for a composed app. Cluster fan-out is not supported.
+- Conventional Helm `replicaCount` and `resources.requests/limits.cpu/memory` keys. Configure only charts using these keys. Argo rendering must demonstrate that the resulting changes affect only workload replicas and CPU/memory resources; no-op or broader changes fail validation.
+- Existing Deployment, StatefulSet, ReplicaSet, DaemonSet and Job resources. Adding/removing resources, changing image/source/chart, secrets, shared configuration and release promotions are outside this workflow.
+- One open request per scope. The author can edit it in Suparship; editing regenerates the branch and invalidates its approval. GitHub supports review and merge, but arbitrary manual edits to generated files are rejected.
+- The existing direct configuration and Kargo promotion paths remain available. This feature does not impose required reviews on all deployments.
+
+## Install
+
+Create a GitHub App and install it on the GitOps repository and the platform apps repository used for reviewer eligibility. They can be the same repository. This version uses one installation ID, so both repositories must be accessible to that installation.
+
+Repository permissions: Contents read/write, Pull requests read/write, Checks read/write, Metadata read, and Administration read (to inspect branch protection). Subscribe to pull request, pull request review and push events. Set its webhook to `https://<suparship>/api/v1/change-reviews/github-webhook`. Use a strong webhook secret.
+
+Protect the GitOps deployment branch with **Require branches to be up to date** and these required status checks, selecting this GitHub App as their source:
+
+- `suparship/validation`
+- `suparship/deployment-diff`
+- `suparship/approval`
+
+The first pending request can register the check names; configure protection and then refresh it. The workflow will not pass checks without verifying protection. This version verifies classic branch protection; a ruleset-only configuration or merge queue is not supported. Existing direct GitOps/Kargo writers need explicitly scoped bypass or their current write path will fail. Do not give ordinary reviewers bypass access. Native GitHub required approvals are independent: enabling them additionally means a UI approval alone is insufficient.
+
+Provision an ArgoCD API token with Application read/manifest-comparison access for the configured applications. Do not grant sync or override access. The CLI uses TLS verification and gRPC-web. Private CAs must be installed into the container trust store. No production Application is repointed or synchronized to generate a diff. The runtime image includes the ArgoCD 3.2.0 CLI and verifies its release checksum.
+
+Create a Kubernetes Secret in the Suparship installation namespace containing:
+
+- `config.json`: configuration below, with file paths matching the mount.
+- `github.pem`: GitHub App RSA private key.
+- `webhook-secret`: webhook signing secret.
+- `argocd-token`: ArgoCD API token.
+
+Example `config.json` for an app whose external chart references a GitOps values source at position 2:
+
+```json
+{
+  "repository": "example/platform-gitops",
+  "branch": "main",
+  "eligibilityRepository": "example/platform-apps",
+  "appID": 12345,
+  "installationID": 67890,
+  "privateKeyFile": "/etc/suparship/change-reviews/github.pem",
+  "webhookSecretFile": "/etc/suparship/change-reviews/webhook-secret",
+  "argoServer": "argocd.example.com",
+  "argoTokenFile": "/etc/suparship/change-reviews/argocd-token",
+  "publicURL": "https://ship.example.com",
+  "scopes": [
+    {
+      "project": "demo",
+      "app": "api",
+      "environment": "prod",
+      "valuesPath": "gitops-output/envs-external/prod/demo/api/values.yaml",
+      "argoApplication": "demo-api-prod",
+      "sourcePosition": 2
+    }
+  ]
+}
+```
+
+Use actual generated paths/names from your installation. For composed apps, include `component`, with its file under `envs/<environment>/<project>/<app>/components/<component>/values.yaml`. Omit `sourcePosition` for a single-source Application. For multiple sources, the selected source must be the configured GitOps repository/branch and a Helm source must actually reference its values path via `$<ref>/...`. All Git sources tracking that same repository and deployment branch are compared at the same base/proposal commit, including bundled chart sources. Independent Git sources must be pinned to commit SHAs. Chart versions should be fixed versions, not floating ranges.
+
+Enable through Helm:
+
+```yaml
+changeReviews:
+  enabled: true
+  existingSecret: suparship-change-reviews
+```
+
+For non-chart deployments, set `SUPARSHIP_CHANGE_REVIEWS_CONFIG` to the mounted JSON file and install the matching `argocd` CLI plus `diff`. Invalid configuration fails startup. Repository and branch must match Suparship's active GitOps configuration, including after a settings-driven publisher reload. Credential files are reread; GitHub installation tokens are cached only until expiry. Restart after changing scope/configuration mappings.
+
+## Identity and permissions
+
+Use **Link your GitHub account** in the review tab to verify a GitHub user token through GitHub's authenticated `/user` endpoint. It is used once and never stored. The stable GitHub account ID is linked to the logged-in Suparship account, and cannot be claimed by another user or silently relinked. A profile-readable user token suffices; it does not need repository write permissions. Users may revoke this verification token afterward.
+
+Request, edit, review and merge use Suparship's existing app-edit authority: `project_admin` or `org_admin` in the core role hierarchy. Core `developer` currently cannot edit app configuration, so it cannot approve these changes. Viewers can inspect requests. API tokens cannot create proposals, approve, merge or link accounts.
+
+A qualifying peer must differ from the requester and have effective write/maintain/admin permission on the configured platform apps repository. Eligibility is resolved using the linked immutable GitHub ID, including after account renames. UI approvals are recorded as human review events and evaluated by the required check; they are not bot-authored native GitHub approvals.
+
+Background GitHub review evaluation uses the injected Authorizer with the stable Suparship username, without replaying potentially stale SSO group claims. Core users must therefore have a username/team-based binding; installations requiring group-only authorization need an authorizer capable of resolving current membership server-side. Authorization is checked again during refresh/merge. Comment-only reviews do not count. The latest eligible peer's requested-changes verdict blocks readiness until that peer submits a newer verdict or its GitHub review is dismissed.
+
+Account relinking requires an administrator to remove the relevant entry from `suparship-review-identities` after verifying identity. Close/revalidate outstanding reviews during that operation.
+
+## Review and deployment state
+
+Requests begin as `preparing`, then become `open` when the PR exists. Errors remain attached to the request for retry. Approvals target an exact Git head; new proposal/base revisions require fresh review. A newer base rebuilds the scoped patch without discarding unrelated Git changes or Kargo image updates. A direct app-settings change makes the proposal stale; the author can edit/rebase the proposal or close it.
+
+The UI and GitHub check display:
+
+- **Desired → proposed:** resource identities and before/after replica/resource fields, rendered by ArgoCD from immutable base and proposal commits. Any other rendered change fails the check.
+- **Live → proposed:** ArgoCD's own diff, with non-tuning context/values redacted before storage or publication. It may include existing drift. Secrets are excluded by ArgoCD and no raw CLI output is persisted.
+
+Checks are refreshed by a bounded worker, with signed webhooks coalescing wake-ups and a 30-second polling fallback. The authoritative PR/review state is fetched from GitHub; webhook payloads never directly approve or merge. UI merge refreshes comparisons first and supplies the expected head SHA to GitHub. GitHub merge is enforced by branch protection. Base/active-state movement during comparison blocks readiness.
+
+`merged` is distinct from deployment `pending`, `syncing`, `healthy`, `failed` or `unknown`. Health is associated with the observed merged SHA. A later commit already deployed before the exact merged SHA was observed can leave this request's deployment state pending; use the app's deployment view for the current state.
+
+## Recovery and storage
+
+Bounded request records, review history, identity links and redacted diffs use labeled ConfigMaps in `suparship-system`, alongside the existing app store. Each diff is capped at 200 KB and the whole record at 700 KB; large comparisons fail visibly instead of silently truncating the review. Metadata has Kubernetes resourceVersion concurrency checks. A five-minute worker lock bounds jobs to three minutes across replicas. Closed/merged records are retained for audit; administrators can export and remove old closed records. Do not delete a merged request referenced by the current Git marker.
+
+Each merged PR carries a reconciliation marker under `.suparship/change-reviews/`. The publisher reads these markers from its fetched deployment branch before writing, applies each approved patch once to Kubernetes app state using optimistic concurrency, and checks current values before pushing. This recovers from missed webhooks and prevents a stale renderer from reverting an approved change. Append-only completion records are saved atomically with app state, so retrying an older merged request cannot reapply its patch after a newer change. Recovery also checks the current deployment-branch marker and skips superseded merges; GitHub read access is required for unapplied markers. Unrelated environment fields are preserved. Conflicts block publication with an actionable error.
+
+The current publisher uses a shared repository transaction, so a conflicting configured scope can block that whole publish transaction. Resolve it before retrying. While a marker is enabled, removing its values file or marker is blocked. Drain/disable that review scope deliberately before decommissioning an app/environment or changing chart topology.
+
+If concurrent direct edits conflict with a merged patch, keep the merged Git version, inspect the request's approved fields and current app record, resolve those fields explicitly, and retry. Never clear the marker just to silence an error. A later successful direct edit is preserved; old markers are not reapplied once recorded in `appliedReviews`.
+
+While a scope is enabled and has a merged review marker, the publisher rejects removal of its managed values file. Before undeploying, deleting or renaming that app/environment, drain its pending reviews and remove the scope configuration using the disable procedure below. This restriction does not apply when reviews are disabled.
+
+To disable the feature, close open PRs or set their approval checks to failure first. Keep the worker and publisher guard running until all merged patches reconcile. Then remove the feature configuration. Do not delete credentials or turn off reconciliation with pending merges.
+
+## Boundaries and operational checks
+
+GitHub checks cannot atomically track a change in external Suparship permissions or live cluster state. Polling narrows that window; if the worker or GitHub integration is down, suspend merges rather than trusting old green checks. Administrators and explicitly configured bypass actors can bypass GitHub protection. This optional workflow is not a security boundary against repository administrators.
+
+Use a disposable GitOps repository and cluster for a deployment acceptance test before enabling production scopes: create a proposal, verify no pre-merge rollout, approve through each interface, merge, verify active configuration reconciliation and Argo health, then test a restart/missed webhook and a concurrent Kargo promotion. The automated tests use a GitHub HTTP fixture, an Argo CLI adapter fixture, Kubernetes fake clients and real temporary Git repositories; they do not substitute for the installation-specific acceptance test.

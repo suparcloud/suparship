@@ -634,6 +634,9 @@ func dedupe(in []string) []string {
 //
 // Secret values MUST NOT appear here; use SecretRefs or EnvConfig.SecretRefs instead.
 type AppSpec struct {
+	// Empty integration destinations inherit organization defaults.
+	SlackChannel     string `json:"slackChannel,omitempty" yaml:"slackChannel,omitempty"`
+	GitHubRepository string `json:"githubRepository,omitempty" yaml:"githubRepository,omitempty"`
 	// renderComposed preserves the source app rendering mode in filtered copies.
 	// It is never persisted or exposed by the API.
 	renderComposed bool
@@ -933,6 +936,12 @@ type CDConfig struct {
 //
 // Runtime state for each environment is tracked separately in AppEnvironment.
 type App struct {
+	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
+	StoreVersion   string            `json:"-" yaml:"-"`
+	AppliedReviews map[string]string `json:"appliedReviews,omitempty" yaml:"-"`
+	// ReviewReceipts are append-only completion records, saved atomically with
+	// desired state so a historical merge cannot be reapplied after restart.
+	ReviewReceipts map[string]bool `json:"reviewReceipts,omitempty" yaml:"-"`
 	// Name is the unique identifier for this app within its project.
 	Name string `json:"name" yaml:"name"`
 	// ProjectName is the owning project.
@@ -1109,6 +1118,8 @@ type Diagnostic struct {
 //
 // See docs/app-model.md — "Environment — runtime context, not a navigation object".
 type AppEnvironment struct {
+	// PullRequest links a preview to a GitHub PR for deployment updates.
+	PullRequest int `json:"pullRequest,omitempty"`
 	// AppName is the parent app this instance belongs to.
 	AppName string `json:"appName"`
 	// ProjectName is the owning project.

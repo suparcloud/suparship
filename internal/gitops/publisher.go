@@ -36,6 +36,8 @@ const (
 
 // PublisherConfig holds the configuration for the GitOps publisher.
 type PublisherConfig struct {
+	// ReviewGuard reconciles merged proposals and rejects stale publication.
+	ReviewGuard func(context.Context, string, bool) error
 	// RepoURL is the Git repository URL for cloning and pushing (host-accessible URL).
 	RepoURL string
 	// RepoUser is the Git username for HTTP authentication.
@@ -3905,6 +3907,11 @@ func (p *Publisher) withClonedRepo(ctx context.Context, fn func(repoDir string) 
 		return err
 	}
 	syncDur := time.Since(syncStart)
+	if p.cfg.ReviewGuard != nil {
+		if err := p.cfg.ReviewGuard(ctx, repoDir, false); err != nil {
+			return err
+		}
+	}
 
 	writeStart := time.Now()
 	err = fn(repoDir)
@@ -4400,6 +4407,11 @@ with your own charts, or leave it alone.
 // commitAndPush stages all changes, commits with msg (when there is something
 // to commit), and pushes to origin. It is a no-op if the working tree is clean.
 func (p *Publisher) commitAndPush(ctx context.Context, repoDir, msg string) error {
+	if p.cfg.ReviewGuard != nil {
+		if err := p.cfg.ReviewGuard(ctx, repoDir, true); err != nil {
+			return err
+		}
+	}
 	addStart := time.Now()
 	if err := p.git(ctx, repoDir, "add", "."); err != nil {
 		return err

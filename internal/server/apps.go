@@ -215,11 +215,13 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
-	Name        string            `json:"name"`
-	Project     string            `json:"project"`
-	DisplayName string            `json:"displayName,omitempty"`
-	Description string            `json:"description,omitempty"`
-	Template    AppTemplateRefDTO `json:"template"`
+	SlackChannel     string            `json:"slackChannel,omitempty"`
+	GitHubRepository string            `json:"githubRepository,omitempty"`
+	Name             string            `json:"name"`
+	Project          string            `json:"project"`
+	DisplayName      string            `json:"displayName,omitempty"`
+	Description      string            `json:"description,omitempty"`
+	Template         AppTemplateRefDTO `json:"template"`
 	// Values holds the curated (non-secret) template input values.
 	Values     map[string]any        `json:"values"`
 	SecretRefs []AppSecretRefDTO     `json:"secretRefs"`
@@ -433,6 +435,8 @@ type ComponentTemplateDTO struct {
 // Template is required; all other fields are optional unless the referenced
 // template marks specific inputs as required.
 type createAppRequest struct {
+	SlackChannel     string `json:"slackChannel,omitempty"`
+	GitHubRepository string `json:"githubRepository,omitempty"`
 	// Name is the unique identifier for the app within the project.
 	// Must be a valid DNS label (lowercase alphanumeric and hyphens, 2–63 chars).
 	Name string `json:"name"`
@@ -518,6 +522,8 @@ type createAppResponse struct {
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
 type updateAppRequest struct {
+	SlackChannel                *string           `json:"slackChannel,omitempty"`
+	GitHubRepository            *string           `json:"githubRepository,omitempty"`
 	ComponentValidationPolicies map[string]string `json:"componentValidationPolicies,omitempty"`
 	DisplayName                 *string           `json:"displayName,omitempty"`
 	Description                 *string           `json:"description,omitempty"`
@@ -606,10 +612,11 @@ type updateAppResponse struct {
 // Unlike the service-scoped PreviewDTO, this type references the owning app by
 // name rather than the internal service name, and embeds a full status summary.
 type AppPreviewSummaryDTO struct {
-	Name      string `json:"name"`
-	AppName   string `json:"appName"`
-	Project   string `json:"project"`
-	Namespace string `json:"namespace"`
+	PullRequest int    `json:"pullRequest,omitempty"`
+	Name        string `json:"name"`
+	AppName     string `json:"appName"`
+	Project     string `json:"project"`
+	Namespace   string `json:"namespace"`
 	// BaseEnv is the stable env this preview clones (e.g. "staging"). Empty for
 	// previews created before this was tracked.
 	BaseEnv string              `json:"baseEnv,omitempty"`
@@ -637,7 +644,9 @@ type AppPreviewsResponse struct {
 // or PR ref ("PR-42"). It is sanitized deterministically via
 // domain.SanitizePreviewName before validation and storage.
 type CreateAppPreviewRequest struct {
-	Name string `json:"name"`
+	// PullRequest optionally links this preview to a GitHub PR in the configured repository.
+	PullRequest int    `json:"pullRequest,omitempty"`
+	Name        string `json:"name"`
 	// BaseEnv is the stable environment the preview clones (cluster + per-env
 	// config/secrets). Optional — defaults to the project's first stable env by
 	// promotion order (conventionally "staging"). Pass "prod" to base a preview

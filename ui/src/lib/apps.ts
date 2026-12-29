@@ -85,6 +85,8 @@ export interface ClusterValueOverride {
 }
 
 export interface UpdateAppRequest {
+  slackChannel?: string;
+  githubRepository?: string;
   displayName?: string;
   description?: string;
   values?: Record<string, unknown>;
