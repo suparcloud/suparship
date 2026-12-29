@@ -1,160 +1,208 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-
+import { useEffect, useId, useRef, useState } from "react";
+import { Braces, ChevronDown, Search } from "lucide-react";
 import type { ConfigVariables } from "../lib/configVars";
+import "./VariablePicker.css";
 
-interface VariablePickerProps {
-  variables: ConfigVariables | null;
-  onInsert: (token: string) => void;
-  /** Optional compact button label. Defaults to "Insert variable". */
-  label?: string;
-}
-
-interface Entry {
-  token: string;
-  label: string;
-  group: string;
-  hint?: string;
-}
-
-// VariablePicker renders an "Insert variable" dropdown: a grouped, searchable
-// list of platform metadata (((platform.*))) and non-secret env vars (((vars.*))).
-// Clicking an entry calls onInsert with its token. Discoverable — users never
-// type the token syntax by hand.
 export function VariablePicker({
   variables,
   onInsert,
-  label = "Insert variable",
-}: VariablePickerProps) {
-  const [open, setOpen] = useState(false);
+  context = {},
+}: {
+  variables: ConfigVariables;
+  onInsert: (token: string) => void;
+  context?: Record<string, string>;
+}) {
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [group, setGroup] = useState(0);
   const [query, setQuery] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
-
+  const [index, setIndex] = useState(0);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
-    function onClick(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    const dismiss = (e: Event) => {
+      if (
+        e.target instanceof Node &&
+        (panel.current?.contains(e.target) ||
+          trigger.current?.contains(e.target))
+      )
+        return;
+      panel.current?.hidePopover();
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    document.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+      document.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
   }, [open]);
-
-  const entries = useMemo<Entry[]>(() => {
-    if (!variables) return [];
-    const platform: Entry[] = variables.platform.map((p) => ({
+  const groups = [
+    variables.platform.map((p) => ({
+      name: p.label,
       token: p.token,
-      label: p.label,
-      group: p.group,
+      detail: context[p.token] || p.group,
       hint: p.description,
-    }));
-    const vars: Entry[] = variables.vars.map((v) => ({
+    })),
+    variables.vars.map((v) => ({
+      name: v.name,
       token: v.token,
-      label: v.name,
-      group: "Variables",
+      detail: v.scope,
       hint: v.scope,
-    }));
-    return [...platform, ...vars];
-  }, [variables]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const matches = q
-      ? entries.filter(
-          (e) =>
-            e.token.toLowerCase().includes(q) ||
-            e.label.toLowerCase().includes(q),
+    })),
+  ];
+  const term = query.trim().toLowerCase();
+  const items = term
+    ? groups
+        .flat()
+        .filter((v) =>
+          [v.name, v.token, v.detail, v.hint]
+            .join(" ")
+            .toLowerCase()
+            .includes(term),
         )
-      : entries;
-    const groups: Record<string, Entry[]> = {};
-    for (const e of matches) (groups[e.group] ??= []).push(e);
-    return groups;
-  }, [entries, query]);
-
+    : (groups[group] ?? []);
+  const active = items[index] ?? items[0];
+  function choose(token: string) {
+    panel.current?.hidePopover();
+    onInsert(token);
+  }
+  function toggle() {
+    const el = panel.current!;
+    if (el.matches(":popover-open")) {
+      el.hidePopover();
+      return;
+    }
+    setGroup(variables.platform.length ? 0 : 1);
+    setQuery("");
+    setIndex(0);
+    const rect = trigger.current!.getBoundingClientRect();
+    const below = innerHeight - rect.bottom - 14;
+    const above = below < 330 && rect.top > below;
+    el.style.right =
+      Math.max(8, Math.min(innerWidth - rect.right, innerWidth - 352)) + "px";
+    el.style.top = above ? "auto" : rect.bottom + 6 + "px";
+    el.style.bottom = above ? innerHeight - rect.top + 6 + "px" : "auto";
+    el.style.maxHeight = (above ? rect.top - 14 : below) + "px";
+    el.showPopover();
+    el.querySelector("input")?.focus({ preventScroll: true });
+  }
   return (
-    <div className="relative inline-block" ref={ref}>
+    <>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50"
-        title="Insert a platform or variable reference"
+        ref={trigger}
+        className="var-trigger"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={toggle}
       >
-        {"{ } "}
-        {label} ▾
+        <Braces size={15} />
+        Insert variable
+        <ChevronDown size={14} />
       </button>
-      {open && (
-        <div className="absolute right-0 z-20 mt-1 w-72 rounded-md border border-gray-200 bg-white shadow-lg">
-          <div className="border-b border-gray-100 p-2">
-            <input
-              autoFocus
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search variables…"
-              className="block w-full rounded border border-gray-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-          <div className="max-h-64 overflow-y-auto py-1">
-            {!variables && (
-              <p className="px-3 py-2 text-xs text-gray-400">Loading…</p>
-            )}
-            {variables && Object.keys(filtered).length === 0 && (
-              <p className="px-3 py-2 text-xs text-gray-400">No matches.</p>
-            )}
-            {Object.entries(filtered).map(([group, items]) => (
-              <div key={group}>
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-                  {group}
-                </div>
-                {items.map((e) => (
-                  <button
-                    key={e.token}
-                    type="button"
-                    onClick={() => {
-                      onInsert(e.token);
-                      setOpen(false);
-                      setQuery("");
-                    }}
-                    className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-indigo-50"
-                  >
-                    <span className="font-mono text-xs text-gray-800">
-                      {e.token}
-                    </span>
-                    {e.hint && (
-                      <span className="shrink-0 text-[10px] text-gray-400">
-                        {e.hint}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
+      <div
+        popover="manual"
+        id={id}
+        ref={panel}
+        className="var-popup"
+        onToggle={(e) => setOpen(e.currentTarget.matches(":popover-open"))}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            panel.current?.hidePopover();
+            trigger.current?.focus();
+          }
+        }}
+      >
+        <label>
+          <Search size={16} />
+          <input
+            aria-label="Search variables"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={id + "-list"}
+            aria-activedescendant={
+              active ? id + "-" + items.indexOf(active) : undefined
+            }
+            value={query}
+            placeholder="Search variables…"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (!active) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                choose(active.token);
+              }
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                const next =
+                  (items.indexOf(active) +
+                    (e.key === "ArrowDown" ? 1 : -1) +
+                    items.length) %
+                  items.length;
+                setIndex(next);
+                document
+                  .getElementById(id + "-" + next)
+                  ?.scrollIntoView({ block: "nearest" });
+              }
+            }}
+          />
+          <kbd>Esc</kbd>
+        </label>
+        {!term && (
+          <div className="var-groups">
+            {["Platform", "Environment"].map((name, i) => (
+              <button
+                type="button"
+                key={name}
+                aria-pressed={i === group}
+                onClick={() => {
+                  setGroup(i);
+                  setIndex(0);
+                  panel.current?.querySelector("input")?.focus();
+                }}
+              >
+                {name}
+              </button>
             ))}
           </div>
+        )}
+        <div role="listbox" aria-label="Variables" id={id + "-list"}>
+          {items.map((v, i) => (
+            <button
+              type="button"
+              tabIndex={-1}
+              role="option"
+              id={id + "-" + i}
+              aria-selected={active === v}
+              key={v.token + i}
+              title={v.hint}
+              onMouseMove={() => setIndex(i)}
+              onClick={() => choose(v.token)}
+            >
+              <span>{v.name}</span>
+              <small>{v.detail}</small>
+            </button>
+          ))}
+          {!items.length && (
+            <p className="p-3 text-sm">No matching variables</p>
+          )}
         </div>
-      )}
-    </div>
+        {active && (
+          <div className="var-preview">
+            <code>{active.token}</code>
+            <span>↵ Insert</span>
+          </div>
+        )}
+      </div>
+    </>
   );
-}
-
-// insertAtCursor inserts text at the current selection of an input/textarea (or
-// appends when no ref/selection), calling onChange with the new value. Returns
-// the new value so callers can also update React state.
-export function insertAtCursor(
-  el: HTMLInputElement | HTMLTextAreaElement | null,
-  current: string,
-  text: string,
-): string {
-  if (!el || el.selectionStart == null) {
-    return current + text;
-  }
-  const start = el.selectionStart;
-  const end = el.selectionEnd ?? start;
-  const next = current.slice(0, start) + text + current.slice(end);
-  // Restore caret just after the inserted token on the next tick.
-  requestAnimationFrame(() => {
-    const pos = start + text.length;
-    el.focus();
-    el.setSelectionRange(pos, pos);
-  });
-  return next;
 }

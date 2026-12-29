@@ -21,6 +21,9 @@ func TestBuildKargoWarehouse(t *testing.T) {
 		}},
 	})
 
+	if wh.Spec.Interval != "1m0s" {
+		t.Fatalf("unexpected discovery interval: %s", wh.Spec.Interval)
+	}
 	if wh.APIVersion != "kargo.akuity.io/v1alpha1" {
 		t.Errorf("APIVersion: got %q want %q", wh.APIVersion, "kargo.akuity.io/v1alpha1")
 	}
@@ -441,5 +444,16 @@ func TestBuildKargoStageAcceptanceVerification(t *testing.T) {
 	prod := gitops.BuildKargoStage(app, domain.AppEnvironment{EnvName: "prod"}, []string{"staging"}, gitops.KargoBuildOptions{})
 	if prod.Spec.Verification != nil {
 		t.Fatal("staging checks leaked into prod")
+	}
+}
+
+func TestBuildKargoWarehouseTLSIsScopedToRegistry(t *testing.T) {
+	wh := gitops.BuildKargoWarehouse(&domain.App{Name: "mixed", ProjectName: "demo"}, gitops.KargoBuildOptions{
+		Images:                []gitops.KargoImage{{Repository: "local:5000/app"}, {Repository: "secure.azurecr.io/app"}},
+		InsecureSkipTLSVerify: true,
+		RegistryInsecure:      func(repository string) bool { return repository == "local:5000/app" },
+	})
+	if !wh.Spec.Subscriptions[0].Image.InsecureSkipTLSVerify || wh.Spec.Subscriptions[1].Image.InsecureSkipTLSVerify {
+		t.Fatal("TLS policy leaked between registries")
 	}
 }

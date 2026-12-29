@@ -6,6 +6,7 @@ import type {
   ComponentEnvVar,
   ComponentImage,
   AppDeploymentHistoryResponse,
+  AppDetail,
   AppDetailResponse,
   AppEnvironmentResponse,
   AppEnvironmentsResponse,
@@ -20,24 +21,26 @@ import type {
   PromoteResponse,
 } from "../types";
 
-// listApps returns a project's apps with live per-env status. Pass opts.stack to
-// scope live-status enrichment to that stack's members: non-member apps are still
-// returned (names, for pickers) but without the per-env cluster reads, so a stack
-// detail view doesn't pay to enrich apps it won't show status for.
+// listApps reads the shared project projection. Legacy brief/stack hints are
+// accepted for compatibility; projected reads share the full project view.
 export function listApps(
   project: string,
   opts?: { stack?: string; brief?: boolean },
 ): Promise<AppListResponse> {
   const params = new URLSearchParams();
   if (opts?.stack) params.set("stack", opts.stack);
-  // brief=1 skips live status enrichment server-side: names/templates/env
-  // columns from the store only. Used for the instant first paint; a full
-  // (enriched) fetch follows to fill statuses in.
   if (opts?.brief) params.set("brief", "1");
   const qs = params.toString();
   return api.get<AppListResponse>(
     `/projects/${encodeURIComponent(project)}/apps${qs ? `?${qs}` : ""}`,
   );
+}
+
+// Legacy creation stored single-source drafts on the component. Recover
+// those only for environments without an authoritative app-level overlay.
+export function serviceEnvValues(app: AppDetail, name: string, appLevel: boolean) {
+  const values = app.components.find(c => c.name === name)?.envValues;
+  return appLevel ? {...values, ...app.envRawValues} : values ?? {};
 }
 
 export function getApp(
@@ -83,6 +86,7 @@ export function createApp(
 // for the version).
 // ClusterValueOverride mirrors the backend per-(env, cluster) override.
 export interface ClusterValueOverride {
+  componentValues?: Record<string, Record<string, unknown>>;
   replicas?: number;
   sizePreset?: string;
   values?: Record<string, unknown>;
@@ -90,6 +94,10 @@ export interface ClusterValueOverride {
 }
 
 export interface UpdateAppRequest {
+  removeComponent?: string;
+  deploymentAlertDelayMinutes?: number;
+  slackChannel?: string;
+  githubRepository?: string;
   displayName?: string;
   description?: string;
   values?: Record<string, unknown>;
@@ -139,6 +147,7 @@ export interface UpdateAppRequest {
   // panel can manage a composed app's per-component images. Omit to leave
   // unchanged; a component mapped to [] clears it.
   componentImages?: Record<string, ComponentImage[]>;
+ componentValidationPolicies?: Record<string, "retain" | "disposable">;
   // deliveryMode switches the app's delivery mode ("pipeline" or "direct").
   // Omit to leave unchanged.
   deliveryMode?: string;
@@ -604,9 +613,15 @@ export function fetchAppLogs(
   );
 }
 
-export function deleteApp(project: string, app: string): Promise<void> {
+export function deleteLastService(project: string, app: string, serviceID: string): Promise<void> {
   return api.del(
-    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}`,
+    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}/services/${encodeURIComponent(serviceID)}`,
+  );
+}
+
+export function deleteApp(project: string, app: string, detach = false): Promise<void> {
+  return api.del(
+    `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(app)}${detach ? "?detach=true" : ""}`,
   );
 }
 

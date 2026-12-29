@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
@@ -86,6 +87,9 @@ func (ah *appHandler) orgOnce(ctx context.Context) (*rbac.Org, error) {
 		rc, cancel := context.WithTimeout(m.base, liveReadTimeout)
 		defer cancel()
 		m.org, m.err = ah.orgProvider.GetOrg(rc)
+		if m.err != nil {
+			markProjectionFailure(ctx, m.err)
+		}
 	})
 	return m.org, m.err
 }
@@ -296,6 +300,9 @@ func (ah *appHandler) enrichEnvBounded(ctx context.Context, appName string, env 
 	tctx, cancel := context.WithTimeout(ctx, liveReadTimeout)
 	defer cancel()
 	ah.enrichEnvWithLiveStatus(tctx, appName, env)
+	if tctx.Err() != nil {
+		markProjectionFailure(ctx, tctx.Err())
+	}
 }
 
 // enrichAndCache enriches live and refreshes the cache entry. Used by the
@@ -310,6 +317,10 @@ func (ah *appHandler) enrichAndCache(ctx context.Context, project, appName strin
 // live and caches the result. Used by the list path (dashboard/project/stack),
 // where ≤statusCacheTTL staleness on rows is acceptable for the speedup.
 func (ah *appHandler) enrichCachedOrLive(ctx context.Context, project, appName string, env *domain.AppEnvironment) {
+	if ctx.Value(projectionFailureKey{}) != nil {
+		ah.enrichEnvBounded(ctx, appName, env)
+		return
+	}
 	key := statusCacheKey(project, appName, env.EnvName)
 	if snap, ok := ah.statusCache.get(key); ok {
 		snap.applyTo(env)
@@ -317,4 +328,45 @@ func (ah *appHandler) enrichCachedOrLive(ctx context.Context, project, appName s
 	}
 	ah.enrichEnvBounded(ctx, appName, env)
 	ah.statusCache.put(key, snapshotEnv(env))
+}
+
+// Stores may return shared in-memory objects. Enrichment owns a private copy.
+func cloneReadEnvironments(envs []*domain.AppEnvironment) []*domain.AppEnvironment {
+	out := make([]*domain.AppEnvironment, len(envs))
+	for i, env := range envs {
+		copy := *env
+		snapshotEnv(env).applyTo(&copy)
+		out[i] = &copy
+	}
+	return out
+}
+
+// Delivery diagnostics use an independent budget so slow workload clusters do
+// not prevent resolved Argo CD errors from disappearing from the app page.
+func (ah *appHandler) readIndependentDiagnostics(ctx context.Context, appName string, envs []*domain.AppEnvironment) map[string][]DiagnosticDTO {
+	out := map[string][]DiagnosticDTO{}
+	if ah.diagnosticsReader == nil {
+		return out
+	}
+	var mu sync.Mutex
+	runBounded(len(envs), appEnrichConcurrency, func(i int) {
+		env := envs[i]
+		if env.ProjectName == "" {
+			return
+		}
+		bounded, cancel := context.WithTimeout(ctx, liveReadTimeout)
+		defer cancel()
+		failed := &atomic.Bool{}
+		bounded = context.WithValue(bounded, projectionFailureKey{}, failed)
+		env.Status.Diagnostics = nil
+		ah.enrichEnvWithDiagnostics(bounded, appName, env)
+		if bounded.Err() != nil || failed.Load() {
+			return
+		}
+		diagnostics := appEnvToDTO(env).Status.Diagnostics
+		mu.Lock()
+		out[env.EnvName] = diagnostics
+		mu.Unlock()
+	})
+	return out
 }

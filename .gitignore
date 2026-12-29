@@ -55,3 +55,5 @@ ui/dist/
 # Hugo build lock (docs site)
 .hugo_build.lock
 
+ui/test-results/
+ui/playwright-report/

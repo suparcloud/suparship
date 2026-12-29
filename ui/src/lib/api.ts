@@ -1,3 +1,6 @@
+import { recordReadState } from "./readViews";
+
+let lastMutation = 0;
 const BASE_URL = "/api/v1";
 
 // __VITE_DEBUG__ is injected at build time by vite.config.ts.
@@ -16,9 +19,10 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(path: string, options?: RequestInit, attempt = 0, baseURL = BASE_URL): Promise<T> {
   const method = options?.method ?? "GET";
-  const url = `${BASE_URL}${path}`;
+  const sensitive = path.includes("/secrets/") || path.startsWith("/org/integrations") || path.startsWith("/org/change-reviews") || path.startsWith("/change-reviews/identity");
+  const url = `${baseURL}${path}`;
 
   // Multipart bodies must NOT carry an explicit Content-Type — the browser
   // sets it (with boundary) when it sees a FormData body. JSON bodies still
@@ -26,7 +30,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const isFormData =
     typeof FormData !== "undefined" && options?.body instanceof FormData;
 
-  if (DEBUG) {
+  if (DEBUG && !sensitive) {
     const body = options?.body;
     if (isFormData) {
       console.debug(`[api] --> ${method} ${url}`, "[FormData]");
@@ -39,13 +43,28 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const headers: HeadersInit = isFormData
     ? { ...options?.headers }
     : { "Content-Type": "application/json", ...options?.headers };
+  if (baseURL === BASE_URL && method !== "GET") {
+    Object.assign(headers, { "X-Suparship-Workspace": "services" });
+  }
   const res = await fetch(url, {
     ...options,
     headers,
   });
+  recordReadState(baseURL === BASE_URL ? path : `${baseURL}${path}`, res.headers);
+  const readState = res.headers.get("X-Read-State");
+  // Cold views never trigger remote reads inline. Bounded retry keeps the page
+  // loading while workers synchronize; after our writes also wait for freshness.
+  if (method === "GET" && attempt < 30 &&
+      ((res.status === 503 && readState === "synchronizing") ||
+       (res.ok && readState === "stale" && Date.now() - lastMutation < 15000))) {
+    await res.body?.cancel();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    return request<T>(path, options, attempt + 1, baseURL);
+  }
+  if (method !== "GET" && res.ok) lastMutation = Date.now();
   const elapsed = Math.round(performance.now() - start);
 
-  if (DEBUG) {
+  if (DEBUG && !sensitive) {
     console.debug(`[api] <-- ${res.status} ${method} ${url} (${elapsed}ms)`);
   }
 
@@ -61,7 +80,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     let message = res.statusText;
     try {
       const body = (await res.json()) as { error?: string };
-      if (DEBUG) console.debug(`[api] error body`, body);
+      if (DEBUG && !sensitive) console.debug(`[api] error body`, body);
       message = body.error ?? message;
     } catch {
       message = await res.text().catch(() => res.statusText);
@@ -73,8 +92,11 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     return undefined as T;
   }
 
+  if (!(res.headers.get("Content-Type") ?? "").toLowerCase().includes("application/json")) {
+    throw new ApiError(502, "The server returned an unexpected response. Check that this feature is enabled and the UI and API versions match.");
+  }
   const data = await res.json();
-  if (DEBUG) console.debug(`[api] response`, data);
+  if (DEBUG && !sensitive) console.debug(`[api] response`, data);
   return data as T;
 }
 
@@ -117,3 +139,12 @@ export const api = {
     });
   },
 };
+
+export function readV2<T>(path: string): Promise<T> {
+  return request<T>(path, undefined, 0, "/api/v2");
+}
+
+
+export function writeV2<T>(path: string, method: "POST" | "DELETE", body?: unknown): Promise<T> {
+  return request<T>(path, { method, body: JSON.stringify(body) }, 0, "/api/v2");
+}

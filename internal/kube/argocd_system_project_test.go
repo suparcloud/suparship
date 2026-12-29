@@ -6,6 +6,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic/fake"
@@ -129,5 +130,47 @@ func TestArgoCDSystemProjectExists_FalseForNilClient(t *testing.T) {
 	}
 	if exists {
 		t.Error("expected exists=false for nil dynamic client")
+	}
+}
+
+func TestProjectExistsWithoutApplications(t *testing.T) {
+	dyn := newFakeDynClient()
+	ctx := context.Background()
+	if err := kube.EnsureArgoCDSystemProject(ctx, dyn, "argocd"); err != nil {
+		t.Fatal(err)
+	}
+	reader := kube.NewArgoCDStatusReaderFromDynamic(dyn, "argocd")
+	for name, want := range map[string]bool{"suparship-system": true, "unused": false} {
+		if got, err := reader.ProjectExists(ctx, name); err != nil || got != want {
+			t.Fatalf("%s: %v %v", name, got, err)
+		}
+	}
+}
+
+func TestProjectRemovalGate(t *testing.T) {
+	for _, tc := range []struct{ managed, used, want bool }{{false, false, false}, {true, true, false}, {true, false, true}} {
+		dyn := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+			appProjectGVR: "AppProjectList", {Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}: "ApplicationList",
+		})
+		ctx := t.Context()
+		obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "AppProject", "metadata": map[string]any{"name": "demo", "namespace": "argocd"}}}
+		if tc.managed {
+			obj.SetLabels(map[string]string{"suparship.io/project": "demo", "app.kubernetes.io/managed-by": "suparship"})
+		}
+		if _, err := dyn.Resource(appProjectGVR).Namespace("argocd").Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if tc.used {
+			gvr := appProjectGVR
+			gvr.Resource = "applications"
+			app := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "metadata": map[string]any{"name": "external", "namespace": "argocd"}, "spec": map[string]any{"project": "demo"}}}
+			if _, err := dyn.Resource(gvr).Namespace("argocd").Create(ctx, app, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := kube.NewArgoCDStatusReaderFromDynamic(dyn, "argocd").CanRemoveProject(ctx, "demo")
+		if err != nil || got != tc.want {
+			t.Fatalf("%+v got %v err %v", tc, got, err)
+		}
 	}
 }

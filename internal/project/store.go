@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -9,10 +10,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/suparcloud/suparship/internal/domain"
 )
+
+var ErrAlreadyExists = errors.New("project already exists")
 
 // Store defines CRUD operations for projects.
 type Store interface {
+	Create(context.Context, *Project) error
 	List(ctx context.Context) ([]*Project, error)
 	Get(ctx context.Context, name string) (*Project, error)
 	Save(ctx context.Context, p *Project) error
@@ -63,7 +69,7 @@ func (s *K8sStore) Get(ctx context.Context, name string) (*Project, error) {
 	cmName := ConfigMapPrefix + name
 	cm, err := s.client.CoreV1().ConfigMaps(Namespace).Get(ctx, cmName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("project %q not found", name)
+		return nil, domain.NotFoundf("project %q not found", name)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading configmap %s/%s: %w", Namespace, cmName, err)
@@ -77,7 +83,9 @@ func (s *K8sStore) Get(ctx context.Context, name string) (*Project, error) {
 	return Parse([]byte(data))
 }
 
-func (s *K8sStore) Save(ctx context.Context, p *Project) error {
+func (s *K8sStore) Save(ctx context.Context, p *Project) error   { return s.save(ctx, p, false) }
+func (s *K8sStore) Create(ctx context.Context, p *Project) error { return s.save(ctx, p, true) }
+func (s *K8sStore) save(ctx context.Context, p *Project, createOnly bool) error {
 	if err := p.Validate(); err != nil {
 		return fmt.Errorf("invalid project: %w", err)
 	}
@@ -102,6 +110,10 @@ func (s *K8sStore) Save(ctx context.Context, p *Project) error {
 		},
 	}
 
+	if createOnly {
+		_, err = s.client.CoreV1().ConfigMaps(Namespace).Create(ctx, cm, metav1.CreateOptions{})
+		return err
+	}
 	existing, err := s.client.CoreV1().ConfigMaps(Namespace).Get(ctx, cmName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		_, err = s.client.CoreV1().ConfigMaps(Namespace).Create(ctx, cm, metav1.CreateOptions{})
@@ -127,10 +139,66 @@ func (s *K8sStore) Delete(ctx context.Context, name string) error {
 	cmName := ConfigMapPrefix + name
 	err := s.client.CoreV1().ConfigMaps(Namespace).Delete(ctx, cmName, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
-		return fmt.Errorf("project %q not found", name)
+		return domain.NotFoundf("project %q not found", name)
 	}
 	if err != nil {
 		return fmt.Errorf("deleting configmap %s/%s: %w", Namespace, cmName, err)
 	}
 	return nil
+}
+
+// DeleteService updates only the legacy service list. Production stores use a
+// resource-version checked update so concurrent edits cannot be overwritten.
+func DeleteService(ctx context.Context, store Store, name, service string) error {
+	if atomic, ok := store.(interface {
+		DeleteService(context.Context, string, string) error
+	}); ok {
+		return atomic.DeleteService(ctx, name, service)
+	}
+	p, err := store.Get(ctx, name)
+	if err != nil {
+		return err
+	}
+	updated, err := withoutService(p, service)
+	if err != nil {
+		return err
+	}
+	return store.Save(ctx, updated)
+}
+
+func withoutService(p *Project, service string) (*Project, error) {
+	for i, s := range p.Spec.Services {
+		if s.Name == service {
+			updated := *p
+			updated.Spec.Services = append(p.Spec.Services[:i:i], p.Spec.Services[i+1:]...)
+			return &updated, nil
+		}
+	}
+	return nil, domain.NotFoundf("service %q not found", service)
+}
+
+func (s *K8sStore) DeleteService(ctx context.Context, name, service string) error {
+	cms := s.client.CoreV1().ConfigMaps(Namespace)
+	cm, err := cms.Get(ctx, ConfigMapPrefix+name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return domain.NotFoundf("project %q not found", name)
+	}
+	if err != nil {
+		return err
+	}
+	p, err := Parse([]byte(cm.Data[ConfigMapKey]))
+	if err != nil {
+		return err
+	}
+	updated, err := withoutService(p, service)
+	if err != nil {
+		return err
+	}
+	data, err := updated.Marshal()
+	if err != nil {
+		return err
+	}
+	cm.Data[ConfigMapKey] = string(data)
+	_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
+	return err
 }

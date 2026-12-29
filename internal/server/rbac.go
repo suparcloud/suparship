@@ -7,8 +7,10 @@ import (
 
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/kube"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/secrets"
 )
 
 // ProjectExtractor returns the project name relevant to a request.
@@ -26,26 +28,28 @@ func ProjectFromPathValue(param string) ProjectExtractor {
 // It composes authentication (via authHandler) with authorization
 // (via rbac.OrgStore).
 type rbacHandler struct {
-	auth             *authHandler
-	orgStore         rbac.OrgStore
-	projectStore     project.Store     // optional: merges project store into project listing
-	serviceHandler   *serviceHandler   // optional: enables POST .../services
-	inventoryHandler *inventoryHandler // optional: enables inventory endpoints
-	previewHandler   *previewHandler   // optional: enables preview endpoints
-	promoteHandler   *promoteHandler   // optional: enables promote endpoint
-	logsHandler      *logsHandler      // optional: enables logs endpoint
-	appHandler       *appHandler       // optional: enables app read endpoints
-	stackStore       domain.StackStore // optional: enables stack grouping endpoints
-	envConfigHandler *envConfigHandler // optional: enables env config endpoints
-	secretsHandler   *secretsHandler   // optional: enables simple secret management
-	tokenHandler     *tokenHandler     // optional: enables project API token endpoints
+	reviewWake          chan struct{}
+	integrationTests    cdNotificationState
+	platformCredentials secrets.PlatformCredentialStore
+	reads               *readProjection
+	auth                *authHandler
+	orgStore            rbac.OrgStore
+	projectStore        project.Store     // optional: merges project store into project listing
+	serviceHandler      *serviceHandler   // optional: enables POST .../services
+	inventoryHandler    *inventoryHandler // optional: enables inventory endpoints
+	previewHandler      *previewHandler   // optional: enables preview endpoints
+	promoteHandler      *promoteHandler   // optional: enables promote endpoint
+	logsHandler         *logsHandler      // optional: enables logs endpoint
+	appHandler          *appHandler       // optional: enables app read endpoints
+	stackStore          domain.StackStore // optional: enables stack grouping endpoints
+	envConfigHandler    *envConfigHandler // optional: enables env config endpoints
+	secretsHandler      *secretsHandler   // optional: enables simple secret management
+	tokenHandler        *tokenHandler     // optional: enables project API token endpoints
 	// storeReconciler republishes ESO ClusterSecretStores when an environment
 	// is created/changed. Optional; nil disables the hook.
 	storeReconciler SecretStoreReconciler
-	// projectAppCounter sequences the two phases of project deletion: the
-	// AppProject is removed only after the project's generated Applications
-	// are pruned. Optional; nil falls back to a fixed grace delay.
-	projectAppCounter ProjectAppCounter
+	gitProjects     ProjectNameChecker
+	argoProjects    ProjectNameChecker
 	// stuckApps detects + unsticks ArgoCD Applications wedged in Terminating.
 	// Optional; nil disables the platform stuck-apps endpoints.
 	stuckApps StuckAppManager
@@ -82,35 +86,52 @@ func (rh *rbacHandler) requireRole(role rbac.Role, extractProject ProjectExtract
 		return rh.auth.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 			project := extractProject(r)
 
-			// API-token requests are authorized solely by the token's grant —
-			// its fixed project and role — never by the minter's live org
-			// membership. This keeps a token's authority stable and bounded.
-			if tok := tokenFromContext(r.Context()); tok != nil {
-				if tok.Project != project || rbac.RoleLevel(rbac.Role(tok.Role)) < rbac.RoleLevel(role) {
-					writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
-					return
-				}
-				next(w, r)
-				return
-			}
-
-			sess := sessionFromContext(r.Context())
-			id := rbac.Identity{Username: sess.Username, Groups: sess.Groups}
-			allowed, err := rh.authorizer().Authorize(r.Context(), id, project, role)
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to load org config"})
-				return
-			}
-			if !allowed {
-				writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
-				return
-			}
-
-			next(w, r)
+			rh.authorizeProject(role, project, next, w, r)
 		})
 	}
 }
 
+func (rh *rbacHandler) authorizeProject(role rbac.Role, project string, next http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	// API-token requests are authorized solely by the token's grant —
+	// its fixed project and role — never by the minter's live org
+	// membership. This keeps a token's authority stable and bounded.
+	if tok := tokenFromContext(r.Context()); tok != nil {
+		if tok.Project != project || rbac.RoleLevel(rbac.Role(tok.Role)) < rbac.RoleLevel(role) {
+			writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
+			return
+		}
+		rh.dispatchProject(next, w, r)
+		return
+	}
+
+	sess := sessionFromContext(r.Context())
+	id := rbac.Identity{Username: sess.Username, Groups: sess.Groups}
+	allowed, err := rh.authorizer().Authorize(r.Context(), id, project, role)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to load org config"})
+		return
+	}
+	if !allowed {
+		writeJSON(w, http.StatusForbidden, errorResponse{Error: "insufficient permissions"})
+		return
+	}
+
+	rh.dispatchProject(next, w, r)
+}
+
+func (rh *rbacHandler) dispatchProject(next http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "HEAD" && r.PathValue("app") != "" && rh.kubeClient != nil {
+		// Select the compatibility adapter only after the normal role/token check.
+		if r.Header.Get("X-Suparship-Workspace") == "services" {
+			r = r.WithContext(kube.WorkspaceWrite(r.Context()))
+		}
+		if err := kube.NewK8sAppStore(rh.kubeClient).CheckWriter(r.Context(), r.PathValue("project"), r.PathValue("app")); err != nil {
+			writeJSON(w, 409, errorResponse{Error: "Configuration write blocked. Check migration ownership and use the service workspace."})
+			return
+		}
+	}
+	next(w, r)
+}
 func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	byProject := ProjectFromPathValue("project")
 
@@ -121,7 +142,12 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	requireOrgAdmin := rh.auth.requireAuth // further RBAC check inside handler
 
 	// Org-level read endpoints — authenticated users only.
-	mux.HandleFunc("GET /api/v1/org", rh.auth.requireAuth(rh.handleGetOrg))
+	mux.HandleFunc("GET /api/v1/org", rh.auth.requireAuth(rh.reads.wrap(rh.handleGetOrg)))
+	mux.HandleFunc("POST /api/v1/org/migrations/{project}/{app}", requireOrgAdmin(rh.requireOrgAdmin(rh.migrateProject)))
+	mux.HandleFunc("GET /api/v1/org/metrics", requireOrgAdmin(rh.requireOrgAdmin(rh.metricsSettings)))
+	mux.HandleFunc("PUT /api/v1/org/metrics", requireOrgAdmin(rh.requireOrgAdmin(rh.metricsSettings)))
+	mux.HandleFunc("POST /api/v1/org/metrics/test", requireOrgAdmin(rh.requireOrgAdmin(rh.metricsSettings)))
+	mux.HandleFunc("PUT /api/v1/org/profile", requireOrgAdmin(rh.requireOrgAdmin(rh.updateProfile)))
 	// Local users (basic-auth escape hatch, invite-provisioned) — org_admin only.
 	mux.HandleFunc("GET /api/v1/org/users", requireOrgAdmin(rh.requireOrgAdmin(rh.handleListLocalUsers)))
 	mux.HandleFunc("POST /api/v1/org/users", requireOrgAdmin(rh.requireOrgAdmin(rh.handleCreateLocalUser)))
@@ -129,7 +155,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/org/users/{username}", requireOrgAdmin(rh.requireOrgAdmin(rh.handleDeleteLocalUser)))
 
 	mux.HandleFunc("GET /api/v1/teams", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetTeams)))
-	mux.HandleFunc("GET /api/v1/projects", rh.auth.requireAuth(rh.handleGetProjects))
+	mux.HandleFunc("GET /api/v1/projects", rh.auth.requireAuth(rh.reads.wrap(rh.handleGetProjects)))
 
 	// Team management — reads open to all authenticated users; writes org_admin.
 	mux.HandleFunc("POST /api/v1/teams", requireOrgAdmin(rh.requireOrgAdmin(rh.handleCreateTeam)))
@@ -146,8 +172,15 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/org/auth", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetAuthConfig)))
 	mux.HandleFunc("PUT /api/v1/org/auth", requireOrgAdmin(rh.requireOrgAdmin(rh.handlePutAuthConfig)))
 
+	mux.HandleFunc("POST /api/v1/org/integrations/delivery/retry", requireOrgAdmin(rh.requireOrgAdmin(rh.handleRetryIntegrationDelivery)))
+	mux.HandleFunc("GET /api/v1/org/integrations/delivery", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetIntegrationDelivery)))
+	mux.HandleFunc("POST /api/v1/org/integrations/test", requireOrgAdmin(rh.requireOrgAdmin(rh.handleTestIntegration)))
+	mux.HandleFunc("GET /api/v1/org/integrations", requireOrgAdmin(rh.requireOrgAdmin(rh.handleGetOrgIntegrations)))
+	mux.HandleFunc("PUT /api/v1/org/integrations", requireOrgAdmin(rh.requireOrgAdmin(rh.handlePutOrgIntegrations)))
+
 	// Project lifecycle — org_admin only.
 	mux.HandleFunc("POST /api/v1/projects", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleCreateProject)))
+	mux.HandleFunc("GET /api/v1/projects/{project}/deletion-plan", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleProjectDeletionPlan)))
 	mux.HandleFunc("DELETE /api/v1/projects/{project}", rh.auth.requireAuth(rh.orgAdminOnly(rh.handleDeleteProject)))
 
 	// Platform ops: detect + unstick ArgoCD Applications wedged in Terminating.
@@ -212,10 +245,11 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	//   POST   .../services/{svc}/promote                   → POST   .../apps/{app}/promote
 	//   GET    .../services/{svc}/logs                      → GET    .../apps/{app}/logs
 	if rh.serviceHandler != nil {
+		mux.HandleFunc("DELETE /api/v1/projects/{project}/services/{service}", manageProject(legacyServiceRoute(rh.handleDeleteService)))
 		mux.HandleFunc("POST /api/v1/projects/{project}/services", devProject(legacyServiceRoute(rh.serviceHandler.handleCreateService)))
 	}
 	if rh.inventoryHandler != nil {
-		mux.HandleFunc("GET /api/v1/environments", rh.auth.requireAuth(legacyServiceRoute(rh.inventoryHandler.handleListEnvironments)))
+		mux.HandleFunc("GET /api/v1/environments", rh.auth.requireAuth(legacyServiceRoute(rh.reads.wrap(rh.inventoryHandler.handleListEnvironments))))
 		mux.HandleFunc("GET /api/v1/projects/{project}/services", viewProject(legacyServiceRoute(rh.inventoryHandler.handleListServices)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/services/{service}", viewProject(legacyServiceRoute(rh.inventoryHandler.handleGetService)))
 	}
@@ -242,39 +276,41 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	if rh.envConfigHandler != nil {
 		ec := rh.envConfigHandler
 		// Org and Environment levels — org_admin writes, any-auth reads.
-		mux.HandleFunc("GET /api/v1/org/envconfig", requireOrgAdmin(rh.requireOrgAdmin(ec.handleGetOrgEnvConfig)))
+		mux.HandleFunc("GET /api/v1/org/envconfig", requireOrgAdmin(rh.requireOrgAdmin(rh.reads.wrap(ec.handleGetOrgEnvConfig))))
 		mux.HandleFunc("PUT /api/v1/org/envconfig", requireOrgAdmin(rh.requireOrgAdmin(ec.handlePutOrgEnvConfig)))
-		mux.HandleFunc("GET /api/v1/org/envconfig/{envtype}", requireOrgAdmin(rh.requireOrgAdmin(ec.handleGetEnvTypeEnvConfig)))
+		mux.HandleFunc("GET /api/v1/org/envconfig/{envtype}", requireOrgAdmin(rh.requireOrgAdmin(rh.reads.wrap(ec.handleGetEnvTypeEnvConfig))))
 		mux.HandleFunc("PUT /api/v1/org/envconfig/{envtype}", requireOrgAdmin(rh.requireOrgAdmin(ec.handlePutEnvTypeEnvConfig)))
 		// Project level — project_admin writes, viewer reads.
-		mux.HandleFunc("GET /api/v1/projects/{project}/envconfig", viewProject(ec.handleGetProjectEnvConfig))
+		mux.HandleFunc("GET /api/v1/projects/{project}/envconfig", viewProject(rh.reads.wrap(ec.handleGetProjectEnvConfig)))
 		mux.HandleFunc("PUT /api/v1/projects/{project}/envconfig", manageProject(ec.handlePutProjectEnvConfig))
-		mux.HandleFunc("GET /api/v1/projects/{project}/envconfig/env/{env}", viewProject(ec.handleGetProjectEnvEnvConfig))
+		mux.HandleFunc("GET /api/v1/projects/{project}/envconfig/env/{env}", viewProject(rh.reads.wrap(ec.handleGetProjectEnvEnvConfig)))
 		mux.HandleFunc("PUT /api/v1/projects/{project}/envconfig/env/{env}", manageProject(ec.handlePutProjectEnvEnvConfig))
 		// Cluster level — org_admin writes, any-auth reads. Platform escape hatch.
-		mux.HandleFunc("GET /api/v1/clusters/{cluster}/envconfig", requireOrgAdmin(rh.requireOrgAdmin(ec.handleGetClusterEnvConfig)))
+		mux.HandleFunc("GET /api/v1/clusters/{cluster}/envconfig", requireOrgAdmin(rh.requireOrgAdmin(rh.reads.wrap(ec.handleGetClusterEnvConfig))))
 		mux.HandleFunc("PUT /api/v1/clusters/{cluster}/envconfig", requireOrgAdmin(rh.requireOrgAdmin(ec.handlePutClusterEnvConfig)))
 		// App level — developer writes (202 async), viewer reads.
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envconfig", viewProject(ec.handleGetAppEnvConfig))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envconfig", viewProject(rh.reads.wrap(ec.handleGetAppEnvConfig)))
 		mux.HandleFunc("PUT /api/v1/projects/{project}/apps/{app}/envconfig", devProject(ec.handlePutAppEnvConfig))
 		// App-Environment level — developer writes (202 async), viewer reads.
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envs/{env}/envconfig", viewProject(ec.handleGetAppEnvEnvConfig))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envs/{env}/envconfig", viewProject(rh.reads.wrap(ec.handleGetAppEnvEnvConfig)))
 		mux.HandleFunc("PUT /api/v1/projects/{project}/apps/{app}/envs/{env}/envconfig", devProject(ec.handlePutAppEnvEnvConfig))
 		// Per-base-env preview band: env vars for previews whose base env is {env}.
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envs/{env}/preview-envconfig", viewProject(ec.handleGetAppPreviewEnvConfig))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envs/{env}/preview-envconfig", viewProject(rh.reads.wrap(ec.handleGetAppPreviewEnvConfig)))
 		mux.HandleFunc("PUT /api/v1/projects/{project}/apps/{app}/envs/{env}/preview-envconfig", devProject(ec.handlePutAppPreviewEnvConfig))
 		// Resolved view — any viewer.
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envs/{env}/envconfig/resolved", viewProject(ec.handleGetResolvedEnvConfig))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/envs/{env}/envconfig/resolved", viewProject(rh.reads.wrap(ec.handleGetResolvedEnvConfig)))
 		// Variable catalog for the UI picker — any viewer.
-		mux.HandleFunc("GET /api/v1/projects/{project}/config-variables", viewProject(ec.handleGetConfigVariables))
+		mux.HandleFunc("GET /api/v1/projects/{project}/config-variables", viewProject(rh.reads.wrap(ec.handleGetConfigVariables)))
 		// Project-agnostic catalog (platform tokens + org/env/cluster vars) for the
 		// template-level platform-overrides editor, which has no project context.
-		mux.HandleFunc("GET /api/v1/platform/config-variables", rh.auth.requireAuth(ec.handleGetPlatformConfigVariables))
+		mux.HandleFunc("GET /api/v1/platform/config-variables", rh.auth.requireAuth(rh.reads.wrap(ec.handleGetPlatformConfigVariables)))
 	}
 
 	if rh.secretsHandler != nil {
 		sh := rh.secretsHandler
 		// Org-level secrets backend config — org_admin only.
+		mux.HandleFunc("GET /api/v1/org/ai", requireOrgAdmin(rh.requireOrgAdmin(sh.handleAI)))
+		mux.HandleFunc("PUT /api/v1/org/ai", requireOrgAdmin(rh.requireOrgAdmin(sh.handleAI)))
 		mux.HandleFunc("GET /api/v1/org/secrets-backend", rh.auth.requireAuth(sh.handleGetSecretsBackend))
 		mux.HandleFunc("PUT /api/v1/org/secrets-backend", requireOrgAdmin(rh.requireOrgAdmin(sh.handlePutSecretsBackend)))
 		// Full backend config (new schema).
@@ -323,6 +359,28 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/secrets/env/{env}/{key}", manageProject(sh.handleDeleteSecret))
 
 		// ── App-tier secrets (project devs) across the 3 scopes ──
+		sh.canReveal = func(r *http.Request) bool {
+			if tok := tokenFromContext(r.Context()); tok != nil {
+				return tok.Project == r.PathValue("project") && rbac.RoleLevel(rbac.Role(tok.Role)) >= rbac.RoleLevel(rbac.RoleProjectAdmin)
+			}
+			sess := sessionFromContext(r.Context())
+			if sess == nil {
+				return false
+			}
+			allowed, err := rh.authorizer().Authorize(r.Context(), rbac.Identity{Username: sess.Username, Groups: sess.Groups}, r.PathValue("project"), rbac.RoleProjectAdmin)
+			return err == nil && allowed
+		}
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/global/reveal", manageProject(sh.handleRevealSecret))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/reveal", manageProject(sh.handleRevealSecret))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/cluster/{cluster}/reveal", manageProject(sh.handleRevealSecret))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/env/{env}/preview/reveal", manageProject(sh.handleRevealSecret))
+		serviceBase := "/api/v1/projects/{project}/apps/{app}/services/{service}/secrets/"
+		for _, path := range []string{serviceBase + "global", serviceBase + "env/{env}"} {
+			mux.HandleFunc("GET "+path, viewProject(sh.handleServiceSecrets))
+			mux.HandleFunc("POST "+path, devProject(sh.handleServiceSecrets))
+			mux.HandleFunc("DELETE "+path+"/{key}", devProject(sh.handleServiceSecrets))
+		}
+		mux.HandleFunc("POST "+serviceBase+"sync", devProject(sh.handleServiceSecrets))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/secrets/global", viewProject(sh.handleListSecrets))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/secrets/global", devProject(sh.handleUpsertSecrets))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/secrets/global/{key}", devProject(sh.handleDeleteSecret))
@@ -387,20 +445,36 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 	}
 
 	if rh.appHandler != nil {
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps", viewProject(rh.appHandler.handleListApps))
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}", viewProject(rh.appHandler.handleGetApp))
+		for _, route := range []string{"GET /api/v2/projects", "GET /api/v2/projects/{project}", "GET /api/v2/projects/{project}/services", "GET /api/v2/projects/{project}/services/{service}"} {
+			mux.HandleFunc(route, rh.auth.requireAuth(rh.handleProductCatalog))
+		}
+		mux.HandleFunc("GET /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleViewer, rh.appHandler.handleListAppPreviews))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleCreateAppPreview))
+		mux.HandleFunc("DELETE /api/v2/projects/{projectID}/previews/{name}", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleDeleteAppPreview))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps", viewProject(rh.reads.wrap(rh.appHandler.handleListApps)))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}", viewProject(rh.reads.wrap(rh.appHandler.handleGetApp)))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}/argocd-links", viewProject(rh.appHandler.handleArgoLinks))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/integrations/test", manageProject(rh.handleTestIntegration))
 		mux.HandleFunc("PATCH /api/v1/projects/{project}/apps/{app}", manageProject(rh.appHandler.handleUpdateApp))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}", manageProject(rh.appHandler.handleDeleteApp))
+		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/services/{service}", manageProject(rh.appHandler.handleDeleteApp))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/rename", manageProject(rh.appHandler.handleRenameApp))
 		if rh.stackStore != nil {
 			mux.HandleFunc("PUT /api/v1/projects/{project}/apps/{app}/stack", manageProject(rh.handleSetAppStack))
 		}
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments", viewProject(rh.appHandler.handleListAppEnvironments))
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}", viewProject(rh.appHandler.handleGetAppEnvironment))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments", viewProject(rh.reads.wrap(rh.appHandler.handleListAppEnvironments)))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}", viewProject(rh.reads.wrap(rh.appHandler.handleGetAppEnvironment)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/previews", viewProject(rh.appHandler.handleListAppPreviews))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews", devProject(rh.appHandler.handleCreateAppPreview))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/previews/{name}", devProject(rh.appHandler.handleDeleteAppPreview))
+		if handle := rh.appHandler.releaseRunner; handle != nil {
+			const runner = "/api/v1/projects/{project}/apps/{app}/runner"
+			mux.HandleFunc("GET "+runner, viewProject(handle))
+			mux.HandleFunc("POST "+runner, manageProject(handle))
+			mux.HandleFunc("POST "+runner+"/approve", requireOrgAdmin(rh.requireOrgAdmin(handle)))
+		}
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/promote", manageProject(rh.appHandler.handlePromoteApp))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/builds", manageProject(rh.appHandler.handleImageBuild))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/promotion-candidates", viewProject(rh.appHandler.handleVerifiedReleaseCandidates))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/environments/{env}/undeploy", manageProject(rh.appHandler.handleUndeployAppEnv))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/environments/{env}/pin", manageProject(rh.appHandler.handlePinAppEnv))
@@ -417,7 +491,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/environments/{env}/resume", devProject(rh.appHandler.handleResumeAppEnv))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/promotions/{name}", viewProject(rh.appHandler.handleGetKargoPromotion))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/kargo/stages", viewProject(rh.appHandler.handleGetKargoStages))
-		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}/history", viewProject(rh.appHandler.handleGetAppDeploymentHistory))
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}/history", viewProject(rh.reads.wrap(rh.appHandler.handleGetAppDeploymentHistory)))
 		// Read-only effective-values preview for the values editor (computes the
 		// merged chart⊕platform⊕overrides document for an env; never mutates).
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/envs/{env}/values/preview", viewProject(rh.appHandler.handleAppValuesPreview))
@@ -429,6 +503,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		// Pin an app to a different template version + re-publish. Mirrors
 		// /sync's "manage" tier — bumping the chart bytes Argo deploys is a
 		// publishable change, not a read-only one.
+		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/resources", viewProject(rh.appHandler.serviceResources))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/upgrade-template", manageProject(rh.appHandler.handleUpgradeAppTemplate))
 		if rh.appHandler.logsProvider != nil {
 			mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/logs", viewProject(rh.appHandler.handleGetAppLogs))

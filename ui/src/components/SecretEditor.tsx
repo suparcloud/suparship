@@ -1,3 +1,5 @@
+import { EditorVisibility } from "./EditorVisibility";
+import { SecretValue } from "./SecretValue";
 /**
  * SecretEditor — a self-contained card for managing simple key/value secrets.
  *
@@ -5,8 +7,7 @@
  * or app-env. The caller provides fetchFn, upsertFn, and deleteFn callbacks
  * that target the appropriate API endpoint.
  *
- * Values are write-only: the API only returns key names, never plaintext
- * values. The input field is masked.
+ * Lists return keys only. An optional privileged action reveals one key on demand.
  *
  * Usage:
  *   <SecretEditor
@@ -18,7 +19,7 @@
  *   />
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useContext, useCallback, useEffect, useRef, useState } from "react";
 
 import type { SecretKeysResponse } from "../lib/secrets";
 
@@ -43,6 +44,8 @@ export interface SecretEditorProps {
   upsertFn: (entries: Record<string, string>) => Promise<void>;
   deleteFn: (key: string) => Promise<void>;
   readOnly?: boolean;
+  resourceKey?: string;
+  revealFn?: (key: string) => Promise<{value: string}>;
   // Optional pre-save gate for high-blast-radius scopes (e.g. global secrets on
   // an app with production). Returning false aborts silently, keeping the
   // editor open. Per-key deletion keeps its own confirm.
@@ -51,13 +54,18 @@ export interface SecretEditorProps {
 
 export function SecretEditor({
   title = "Secrets",
-  description = "Key/value secrets. Values are stored securely and never shown after saving.",
+  description = "Key/value secrets. Values are masked. Authorized maintainers can reveal one value at a time.",
   fetchFn,
   upsertFn,
   deleteFn,
   readOnly = false,
+  revealFn,
+  resourceKey,
   confirmSave,
 }: SecretEditorProps) {
+  const visible = useContext(EditorVisibility);
+  const [query, setQuery] = useState("");
+  const [canReveal, setCanReveal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [keys, setKeys] = useState<string[]>([]);
@@ -70,19 +78,23 @@ export function SecretEditor({
 
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
+  const fetchRef = useRef(fetchFn);
+  fetchRef.current = fetchFn;
+  const loadIdentity = resourceKey ?? fetchFn;
   const load = useCallback(() => {
     setLoading(true);
     setLoadError(null);
-    fetchFn()
+    fetchRef.current()
       .then((res) => {
         setKeys(res.keys.map((k) => k.key));
         setSecretName(res.secretName);
+        setCanReveal(res.canReveal === true);
       })
       .catch((err) =>
         setLoadError(err instanceof Error ? err.message : "Failed to load"),
       )
       .finally(() => setLoading(false));
-  }, [fetchFn]);
+  }, [loadIdentity]);
 
   useEffect(() => {
     load();
@@ -95,6 +107,7 @@ export function SecretEditor({
   }
 
   function cancelEdit() {
+    setDraftRows([]);
     setEditing(false);
   }
 
@@ -144,6 +157,7 @@ export function SecretEditor({
     try {
       await upsertFn(entries);
       load();
+      setDraftRows([]);
       setEditing(false);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Failed to save");
@@ -224,6 +238,7 @@ export function SecretEditor({
 
       {/* Body */}
       <div className="px-6 py-4">
+        <input aria-label={`Search ${title}`} placeholder="Search secret keys…" value={query} onChange={e => setQuery(e.target.value)} className="mb-4 w-full rounded-md border border-gray-300 px-3 py-2 text-sm" />
         {loading ? (
           <div className="space-y-2">
             {[0, 1].map((i) => (
@@ -282,20 +297,20 @@ export function SecretEditor({
         ) : (
           <table className="w-full text-sm">
             <tbody className="divide-y divide-gray-50">
-              {keys.map((key) => (
+              {keys.filter(key => key.toLowerCase().includes(query.toLowerCase())).map((key) => (
                 <tr key={key} className="group">
                   <td className="py-1.5 pr-4 font-mono text-xs font-medium text-gray-900">
                     {key}
                   </td>
                   <td className="py-1.5 font-mono text-xs text-gray-400">
-                    ••••••••
+                    {visible && canReveal && revealFn ? <SecretValue name={key} reveal={() => revealFn(key)} /> : "••••••••"}
                   </td>
                   {!readOnly && (
                     <td className="py-1.5 text-right">
                       <button
                         onClick={() => handleDelete(key)}
                         disabled={deletingKey === key}
-                        className="invisible text-xs text-red-500 hover:text-red-700 group-hover:visible disabled:opacity-50"
+                        className="text-xs text-red-500 hover:text-red-700 disabled:opacity-50"
                       >
                         {deletingKey === key ? "Deleting\u2026" : "Delete"}
                       </button>

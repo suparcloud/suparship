@@ -35,10 +35,9 @@ func (p *updatePublisher) PublishAppEnv(_ context.Context, _ *domain.App, _ *dom
 func (p *updatePublisher) PublishAppPreview(_ context.Context, _ *domain.App, _ *domain.EnvironmentInstance, _, _ string) error {
 	return nil
 }
-func (p *updatePublisher) UnpublishApp(_ context.Context, _, _ string) error       { return nil }
-func (p *updatePublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error    { return nil }
-func (p *updatePublisher) UnpublishProjectApps(_ context.Context, _ string) error  { return nil }
-func (p *updatePublisher) UnpublishProjectInfra(_ context.Context, _ string) error { return nil }
+func (p *updatePublisher) UnpublishApp(_ context.Context, _, _ string) error    { return nil }
+func (p *updatePublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error { return nil }
+func (p *updatePublisher) ProjectExists(context.Context, string) (bool, error)  { return false, nil }
 
 func patchAppJSON(mux *http.ServeMux, cookie *http.Cookie, project, app string, body any) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(body)
@@ -337,5 +336,55 @@ func TestUpdateApp_RollsBackOnPublishFailure(t *testing.T) {
 	got, _ := store.GetApp(context.Background(), testProject, "my-app")
 	if got.Spec.DisplayName != "Original" {
 		t.Errorf("displayName should have rolled back to Original, got %q", got.Spec.DisplayName)
+	}
+}
+
+func TestUpdateApp_PreviewValuesDoNotRequireValidationController(t *testing.T) {
+	pub := &updatePublisher{}
+	mux, auth, store := newTestAppUpdateMuxWithTemplates(testProject, pub, []*tpl.Template{templateAt("web-service", "1.0.0")})
+	app := pinnedComponentApp(testProject)
+	app.Spec.CD = domain.CDConfig{Managed: true, ReleaseValidationManaged: true, ReleaseValidationEnvironment: "release-validation", ReleaseValidationMode: "ephemeral"}
+	store.addApp(app)
+	store.addEnv(&domain.AppEnvironment{AppName: app.Name, ProjectName: testProject, EnvName: "production", EnvType: domain.AppEnvProd, Order: 2, Namespace: "prod"})
+	store.addEnv(&domain.AppEnvironment{AppName: app.Name, ProjectName: testProject, EnvName: "staging", EnvType: domain.AppEnvStaging, Order: 1, Namespace: "staging"})
+	store.addEnv(&domain.AppEnvironment{AppName: app.Name, ProjectName: testProject, EnvName: domain.ManagedValidationEnv, BaseEnv: "staging", EnvType: domain.AppEnvStaging, Order: 3, Namespace: domain.ValidationIdentity(testProject, app.Name)})
+	rec := patchAppJSON(mux, sessionCookieFor(auth, "alice", "org_admin"), testProject, "my-app", updateAppRequest{
+		EnvComponentValues: map[string]map[string]map[string]any{"preview": {"web": {"replicaCount": 2}}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview save: %d %s", rec.Code, rec.Body.String())
+	}
+	if pub.publishApps != 0 {
+		t.Fatalf("preview save published stable environments %d times", pub.publishApps)
+	}
+	saved, err := store.GetApp(context.Background(), testProject, "my-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Spec.EnvironmentDefaults["preview"].ComponentValues["web"]["replicaCount"] == nil {
+		t.Fatal("preview values were not saved")
+	}
+}
+
+func TestWorkspaceDeleteServicePreservesSibling(t *testing.T) {
+	pub := &updatePublisher{}
+	mux, auth, store := newTestAppUpdateMuxWithTemplates(testProject, pub, nil)
+	app := pinnedComponentApp(testProject)
+	worker := app.Spec.Components[0]
+	worker.Name = "worker"
+	app.Spec.Components = append(app.Spec.Components, worker)
+	store.addApp(app)
+	cookie := sessionCookieFor(auth, "alice", "org_admin")
+	rec := patchAppJSON(mux, cookie, testProject, "my-app", updateAppRequest{RemoveComponent: "worker"})
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	got, _ := store.GetApp(t.Context(), testProject, "my-app")
+	if len(got.Spec.Components) != 1 || got.Spec.Components[0].Name != "web" || got.Spec.Components[0].Template.Version != "1.0.0" {
+		t.Fatalf("unexpected components %+v", got.Spec.Components)
+	}
+	rec = patchAppJSON(mux, cookie, testProject, "my-app", updateAppRequest{RemoveComponent: "web"})
+	if rec.Code != 409 {
+		t.Fatalf("last service: %d %s", rec.Code, rec.Body)
 	}
 }

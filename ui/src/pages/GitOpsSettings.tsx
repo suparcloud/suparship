@@ -1,3 +1,5 @@
+import {GitOpsHistory} from "../components/GitOpsHistory";
+import {Link,useSearchParams,useOutletContext} from "react-router-dom";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -221,9 +223,17 @@ function CredentialFields({
 }
 
 export function GitOpsSettings() {
+  const preview=useOutletContext<boolean>();
+  const [params]=useSearchParams();
+  return preview && params.get("view")==="commits" ? <GitOpsHistory/> : <RepositorySettings/>;
+}
+
+function RepositorySettings() {
+  const preview=useOutletContext<boolean>();
   const [config, setConfig] = useState<GitOpsConfig | null>(null);
   const [credentialsSet, setCredentialsSet] = useState(false);
   const [credentials, setCredentials] = useState<GitOpsCredentials>({});
+  const [argoDefault, setArgoDefault] = useState("");
   const [configured, setConfigured] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -237,6 +247,7 @@ export function GitOpsSettings() {
       try {
         const res = await fetchGitOpsConfig();
         if (cancelled) return;
+        setArgoDefault(res.defaultArgoCDUIURL ?? "");
         setConfigured(res.configured);
         setCredentialsSet(res.credentialsSet);
         setConfig(
@@ -347,6 +358,12 @@ export function GitOpsSettings() {
         </p>
       </div>
 
+      {preview && configured && <Link className="text-blue-700" to="?view=commits">Browse commits →</Link>}
+      {preview && config && <dl className="settings-facts">
+        <div><dt>Provider</dt><dd>{config.provider||"Choose a provider"}</dd></div>
+        <div><dt>Branch</dt><dd>{config.branch||"Default"}</dd></div>
+        <div><dt>Manifest directory</dt><dd>{config.subPath||"Repository root"}</dd></div>
+      </dl>}
       {config && (
         <div className="max-w-xl space-y-6 rounded-lg border border-gray-200 bg-white p-6">
           {/* Provider */}
@@ -401,6 +418,17 @@ export function GitOpsSettings() {
                 update({ subPath: e.target.value || undefined })
               }
               placeholder="gitops/"
+            />
+          </Field>
+
+          <Field label="ArgoCD UI URL" optional
+            help="Opens ArgoCD applications in your browser. Leave blank to use the configured ArgoCD hostname when available.">
+            <input
+              type="url"
+              className={inputClass}
+              value={config.argoCDUIURL ?? ""}
+              onChange={e => update({ argoCDUIURL: e.target.value.trim() || undefined })}
+              placeholder={argoDefault || "https://argocd.example.com"}
             />
           </Field>
 

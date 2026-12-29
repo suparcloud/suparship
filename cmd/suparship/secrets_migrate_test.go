@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/registry"
 	"github.com/suparcloud/suparship/internal/secrets"
 )
 
@@ -33,18 +36,18 @@ func TestMigrationTargets_CoversAllBands(t *testing.T) {
 
 	want := map[string]bool{
 		// Shared tier, global vault.
-		"suparship-secrets-global/shared-global":        false,
-		"suparship-secrets-global/shared-project-acme":  false,
+		"suparship-secrets-global/shared-global":       false,
+		"suparship-secrets-global/shared-project-acme": false,
 		// Shared tier, env vaults (incl. cluster overrides + preview band).
-		"suparship-secrets-env-staging/shared-env-staging":       false,
-		"suparship-secrets-env-staging/shared-cluster-c-staging": false,
-		"suparship-secrets-env-staging/shared-env-preview":       false,
+		"suparship-secrets-env-staging/shared-env-staging":        false,
+		"suparship-secrets-env-staging/shared-cluster-c-staging":  false,
+		"suparship-secrets-env-staging/shared-env-preview":        false,
 		"suparship-secrets-env-prod/shared-project-acme-env-prod": false,
 		// App tier, project-qualified.
-		"suparship-secrets-global/acme-web-global":                false,
-		"suparship-secrets-env-prod/acme-web-env-prod":            false,
-		"suparship-secrets-env-prod/acme-web-cluster-c-prod":      false,
-		"suparship-secrets-env-staging/acme-web-env-preview":      false,
+		"suparship-secrets-global/acme-web-global":           false,
+		"suparship-secrets-env-prod/acme-web-env-prod":       false,
+		"suparship-secrets-env-prod/acme-web-cluster-c-prod": false,
+		"suparship-secrets-env-staging/acme-web-env-preview": false,
 	}
 	for _, tgt := range targets {
 		if _, tracked := want[tgt.label()]; tracked {
@@ -178,5 +181,80 @@ func TestValidateMigrateBackends(t *testing.T) {
 	}
 	if err := validateMigrateBackends("vault", "aws"); err == nil {
 		t.Error("unknown destination should be rejected")
+	}
+}
+
+func TestMigrateRegistryPlatformCredentials(t *testing.T) {
+	ctx := context.Background()
+	from := secrets.NewMemVaultStore()
+	to := secrets.NewMemVaultStore()
+	if err := secrets.NewPlatformCredentialStore(from).SavePlatformCredentials(ctx, "registry-default", map[string][]byte{"password": []byte("migrate-me")}); err != nil {
+		t.Fatal(err)
+	}
+	targets := registryMigrationTargets([]registry.Config{{ID: "default", CredentialRef: "registry-default"}, {ID: "legacy", AuthSecretRef: "legacy"}})
+	if len(targets) != 1 || len(filterTargets(targets, "global")) != 1 || len(filterTargets(targets, "env")) != 0 {
+		t.Fatal("wrong registry migration targets")
+	}
+	result := migrateItems(ctx, from, to, targets, false, slog.Default())
+	if result.Failures != 0 || result.Migrated != 1 {
+		t.Fatalf("migration failed: %+v", result)
+	}
+	got, err := secrets.NewPlatformCredentialStore(to).LoadPlatformCredentials(ctx, "registry-default")
+	if err != nil || string(got["password"]) != "migrate-me" {
+		t.Fatal("registry credentials not migrated", err)
+	}
+}
+
+func TestMigrateIntegrationPlatformCredentials(t *testing.T) {
+	ctx := context.Background()
+	from, to := secrets.NewMemVaultStore(), secrets.NewMemVaultStore()
+	cfg := rbac.OrgIntegrations{
+		Slack:  rbac.SlackIntegration{Enabled: true, CredentialRef: "integration-slack-rotation"},
+		GitHub: rbac.GitHubIntegration{Enabled: false, CredentialRef: "integration-github-rotation"},
+	}
+	for _, ref := range []string{cfg.Slack.CredentialRef, cfg.GitHub.CredentialRef} {
+		if err := secrets.NewPlatformCredentialStore(from).SavePlatformCredentials(ctx, ref, map[string][]byte{"token": []byte("private-token-" + ref)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets := integrationMigrationTargets(cfg)
+	if len(targets) != 2 || len(filterTargets(targets, "global")) != 2 || len(filterTargets(targets, "env")) != 0 {
+		t.Fatal("wrong integration migration scope")
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	dry := migrateItems(ctx, from, to, targets, true, logger)
+	if dry.Migrated != 2 || dry.Failures != 0 {
+		t.Fatalf("dry-run: %+v", dry)
+	}
+	if _, err := secrets.NewPlatformCredentialStore(to).LoadPlatformCredentials(ctx, cfg.Slack.CredentialRef); err == nil {
+		t.Fatal("dry-run wrote credentials")
+	}
+	for run := 0; run < 2; run++ {
+		result := migrateItems(ctx, from, to, targets, false, logger)
+		if result.Migrated != 2 || result.Failures != 0 {
+			t.Fatalf("migration run %d: %+v", run, result)
+		}
+	}
+	for _, ref := range []string{cfg.Slack.CredentialRef, cfg.GitHub.CredentialRef} {
+		for _, store := range []secrets.VaultStore{from, to} {
+			got, err := secrets.NewPlatformCredentialStore(store).LoadPlatformCredentials(ctx, ref)
+			if err != nil || string(got["token"]) != "private-token-"+ref {
+				t.Fatalf("credentials lost: %v", err)
+			}
+		}
+	}
+	if strings.Contains(logs.String(), "private-token") {
+		t.Fatal("credential values leaked to migration output")
+	}
+}
+
+func TestIntegrationMigrationTargetsOnlyConfiguredRefs(t *testing.T) {
+	if got := integrationMigrationTargets(rbac.OrgIntegrations{}); len(got) != 0 {
+		t.Fatal("unconfigured/legacy integrations must not synthesize references")
+	}
+	cfg := rbac.OrgIntegrations{Slack: rbac.SlackIntegration{CredentialRef: "integration-shared"}, GitHub: rbac.GitHubIntegration{CredentialRef: "integration-shared"}}
+	if got := integrationMigrationTargets(cfg); len(got) != 1 {
+		t.Fatal("duplicate reference migrated more than once")
 	}
 }

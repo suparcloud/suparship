@@ -130,3 +130,43 @@ func TestDiscoverComponentImages_FromPerEnvOverlay(t *testing.T) {
 		t.Fatalf("per-env image repository must be discovered, got %+v", got)
 	}
 }
+
+func TestComponentBuildImageTracking(t *testing.T) {
+	const repo = "123456789012.dkr.ecr.us-east-1.amazonaws.com/crm"
+	base := map[string]any{"image": map[string]any{"repository": repo}}
+	env := map[string]any{"image": map[string]any{"tag": "9c8f800ea51ccdab43dc99c7e34709f688ab15ae"}}
+	discover := func(tmpl *tpl.Template) tpl.TemplateImage {
+		images := DiscoverComponentImages(context.Background(), nil, tmpl, nil, "staging", base, env)
+		if len(images) != 1 {
+			t.Fatalf("images = %+v", images)
+		}
+		return images[0]
+	}
+	if img := discover(&tpl.Template{}); !img.Declared || img.TagPattern != "^[0-9a-f]{40}$" || img.SelectionStrategy != "NewestBuild" || img.Repository != repo {
+		t.Fatalf("build rule = %+v", img)
+	}
+	tmpl := &tpl.Template{}
+	tmpl.Spec.Images = []tpl.TemplateImage{{TagKey: "image.tag", TagPattern: "^release-", SelectionStrategy: "Lexical"}}
+	if img := discover(tmpl); img.TagPattern != "^release-" || img.SelectionStrategy != "Lexical" {
+		t.Fatalf("lost template rule: %+v", img)
+	}
+	env = nil
+	if img := discover(&tpl.Template{}); img.Declared {
+		t.Fatalf("unconfigured tag auto-selected: %+v", img)
+	}
+}
+
+func TestValidateCDServiceBuildSource(t *testing.T) {
+	app := &domain.App{}
+	app.Spec.Components = []domain.ComponentSpec{{Name: "web", Enabled: true, Template: &domain.AppTemplateRef{Name: "web"}}, {Name: "storage", Stateful: true}}
+	app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{"staging": {ComponentValues: map[string]map[string]any{
+		"web": {"image": map[string]any{"repository": "registry.example/crm", "tag": "9c8f800ea51ccdab43dc99c7e34709f688ab15ae"}},
+	}}}
+	ah := &appHandler{}
+	if err := ah.validateCDImageSource(t.Context(), app, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := ah.validateCDImageSource(t.Context(), app, true); err == nil {
+		t.Fatal("explicitly cleared image selection accepted")
+	}
+}

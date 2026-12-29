@@ -73,13 +73,16 @@ type ComponentSummaryDTO struct {
 	Images []ComponentImageDTO `json:"images,omitempty"`
 	// Stateful reports whether this component renders as its own prune-disabled
 	// Application (a database/cache).
-	Stateful bool `json:"stateful,omitempty"`
+	Stateful                    bool   `json:"stateful,omitempty"`
+	ReleaseValidationDataPolicy string `json:"releaseValidationDataPolicy,omitempty"`
 	// EnabledInPreview reports the EFFECTIVE preview inclusion for this component
 	// (explicit PreviewEnabled, else the type default). The detail page shows a
 	// "no preview" badge when false. PreviewEnabled carries the raw stored override
 	// (nil when defaulting) so the editor can distinguish default from explicit.
-	EnabledInPreview bool  `json:"enabledInPreview"`
-	PreviewEnabled   *bool `json:"previewEnabled,omitempty"`
+	EnabledInPreview           bool  `json:"enabledInPreview"`
+	PreviewEnabled             *bool `json:"previewEnabled,omitempty"`
+	ReleaseValidationEnabled   *bool `json:"releaseValidationEnabled,omitempty"`
+	EnabledInReleaseValidation bool  `json:"enabledInReleaseValidation"`
 }
 
 // AppReleaseRefDTO identifies the deployed release version for one environment
@@ -95,11 +98,12 @@ type AppReleaseRefDTO struct {
 // instance, derived from cluster observations. Phase matches the domain
 // Status* constants (e.g. "running", "degraded", "not-deployed").
 type AppStatusSummaryDTO struct {
-	Phase        string          `json:"phase"`
-	Replicas     int32           `json:"replicas"`
-	Available    int32           `json:"available"`
-	LastDeployed string          `json:"lastDeployed,omitempty"`
-	Diagnostics  []DiagnosticDTO `json:"diagnostics,omitempty"`
+	Clusters     []domain.ClusterRuntimeStatus `json:"clusters,omitempty"`
+	Phase        string                        `json:"phase"`
+	Replicas     int32                         `json:"replicas"`
+	Available    int32                         `json:"available"`
+	LastDeployed string                        `json:"lastDeployed,omitempty"`
+	Diagnostics  []DiagnosticDTO               `json:"diagnostics,omitempty"`
 	// Components is the per-component live health of a composed app (keyed by
 	// component name). Empty for single-component apps. Lets the UI show which
 	// component of a composed app is degraded.
@@ -212,11 +216,15 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
-	Name        string            `json:"name"`
-	Project     string            `json:"project"`
-	DisplayName string            `json:"displayName,omitempty"`
-	Description string            `json:"description,omitempty"`
-	Template    AppTemplateRefDTO `json:"template"`
+	LegacyService               bool              `json:"legacyService,omitempty"`
+	DeploymentAlertDelayMinutes int               `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string            `json:"slackChannel,omitempty"`
+	GitHubRepository            string            `json:"githubRepository,omitempty"`
+	Name                        string            `json:"name"`
+	Project                     string            `json:"project"`
+	DisplayName                 string            `json:"displayName,omitempty"`
+	Description                 string            `json:"description,omitempty"`
+	Template                    AppTemplateRefDTO `json:"template"`
 	// Values holds the curated (non-secret) template input values.
 	Values     map[string]any        `json:"values"`
 	SecretRefs []AppSecretRefDTO     `json:"secretRefs"`
@@ -232,6 +240,7 @@ type AppDetailDTO struct {
 	// clusters (tracks the env); an explicit list means that subset; an omitted
 	// env inherits the env default. Only populated for envs that set one.
 	TargetClusters map[string][]string `json:"targetClusters,omitempty"`
+	NextTargets    map[string][]string `json:"nextTargets,omitempty"`
 	// RawValues surfaces the app-level freeform Helm values overlay so the UI can
 	// edit it. Omitted when unset.
 	RawValues map[string]any `json:"rawValues,omitempty"`
@@ -277,6 +286,7 @@ type AppDetailDTO struct {
 // declared by the template's image slots; the repository each slot watches is
 // bound per-app via the Images field, not here.
 type CDConfigDTO struct {
+	ReleaseValidationManaged *bool `json:"releaseValidationManaged,omitempty"`
 	// PromotionSources is a read-only resolved target-to-source map; empty values are Warehouse roots.
 	PromotionSources             map[string]string   `json:"promotionSources,omitempty"`
 	ReleaseValidationMode        *string             `json:"releaseValidationMode,omitempty"`
@@ -373,10 +383,12 @@ type ComponentCreateDTO struct {
 	Images []ComponentImageDTO `json:"images,omitempty"`
 	// Stateful marks a database/cache component: it renders as its own prune-
 	// disabled ArgoCD Application (lifecycle decoupled from the app's auto-sync).
-	Stateful bool `json:"stateful,omitempty"`
+	Stateful                    bool   `json:"stateful,omitempty"`
+	ReleaseValidationDataPolicy string `json:"releaseValidationDataPolicy,omitempty"`
 	// PreviewEnabled overrides whether this component is included in preview envs.
 	// Omit (nil) for the type default (web/worker on; stateful + job/cron off).
-	PreviewEnabled *bool `json:"previewEnabled,omitempty"`
+	PreviewEnabled           *bool `json:"previewEnabled,omitempty"`
+	ReleaseValidationEnabled *bool `json:"releaseValidationEnabled,omitempty"`
 }
 
 // ComponentEnvVarDTO is one curated env entry (exactly one source set).
@@ -427,6 +439,12 @@ type ComponentTemplateDTO struct {
 // Template is required; all other fields are optional unless the referenced
 // template marks specific inputs as required.
 type createAppRequest struct {
+	// ServiceApplications gives new workspace services separate Argo CD identities.
+	ServiceApplications bool `json:"serviceApplications,omitempty" yaml:"serviceApplications,omitempty"`
+
+	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string `json:"slackChannel,omitempty"`
+	GitHubRepository            string `json:"githubRepository,omitempty"`
 	// Name is the unique identifier for the app within the project.
 	// Must be a valid DNS label (lowercase alphanumeric and hyphens, 2–63 chars).
 	Name string `json:"name"`
@@ -512,9 +530,14 @@ type createAppResponse struct {
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
 type updateAppRequest struct {
-	DisplayName *string         `json:"displayName,omitempty"`
-	Description *string         `json:"description,omitempty"`
-	Values      *map[string]any `json:"values,omitempty"`
+	RemoveComponent             string            `json:"removeComponent,omitempty"`
+	DeploymentAlertDelayMinutes *int              `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                *string           `json:"slackChannel,omitempty"`
+	GitHubRepository            *string           `json:"githubRepository,omitempty"`
+	ComponentValidationPolicies map[string]string `json:"componentValidationPolicies,omitempty"`
+	DisplayName                 *string           `json:"displayName,omitempty"`
+	Description                 *string           `json:"description,omitempty"`
+	Values                      *map[string]any   `json:"values,omitempty"`
 	// Template, when set, must equal the current template name — editing the
 	// template here is rejected (use upgrade-template for the version).
 	Template string `json:"template,omitempty"`
@@ -523,10 +546,10 @@ type updateAppRequest struct {
 	// environments; each entry is deep-merged over the env values for that
 	// cluster at publish. Omit to leave existing overrides untouched.
 	ClusterOverrides map[string]map[string]domain.ClusterValueOverride `json:"clusterOverrides,omitempty"`
-	// TargetClusters, when non-nil, replaces the per-env cluster-targeting
+	// TargetClusters, when non-nil, updates the supplied environments’ cluster-targeting
 	// selection keyed by environment name → cluster names. A value of ["*"]
 	// means all of the env's clusters (tracks the env); an explicit list means
-	// that subset; an empty/omitted env inherits the env default. Cluster names
+	// that subset; an empty list inherits the default and omitted environments stay unchanged. Cluster names
 	// must be members of that env's registered ClusterRefs.
 	TargetClusters map[string][]string `json:"targetClusters,omitempty"`
 	// RawValues, when non-nil, replaces the app-level freeform Helm values
@@ -599,10 +622,11 @@ type updateAppResponse struct {
 // Unlike the service-scoped PreviewDTO, this type references the owning app by
 // name rather than the internal service name, and embeds a full status summary.
 type AppPreviewSummaryDTO struct {
-	Name      string `json:"name"`
-	AppName   string `json:"appName"`
-	Project   string `json:"project"`
-	Namespace string `json:"namespace"`
+	PullRequest int    `json:"pullRequest,omitempty"`
+	Name        string `json:"name"`
+	AppName     string `json:"appName"`
+	Project     string `json:"project"`
+	Namespace   string `json:"namespace"`
 	// BaseEnv is the stable env this preview clones (e.g. "staging"). Empty for
 	// previews created before this was tracked.
 	BaseEnv string              `json:"baseEnv,omitempty"`
@@ -630,7 +654,9 @@ type AppPreviewsResponse struct {
 // or PR ref ("PR-42"). It is sanitized deterministically via
 // domain.SanitizePreviewName before validation and storage.
 type CreateAppPreviewRequest struct {
-	Name string `json:"name"`
+	// PullRequest optionally links this preview to a GitHub PR in the configured repository.
+	PullRequest int    `json:"pullRequest,omitempty"`
+	Name        string `json:"name"`
 	// BaseEnv is the stable environment the preview clones (cluster + per-env
 	// config/secrets). Optional — defaults to the project's first stable env by
 	// promotion order (conventionally "staging"). Pass "prod" to base a preview
@@ -645,14 +671,28 @@ type CreateAppPreviewRequest struct {
 
 // --- App-scoped promotion DTOs ---
 
+// PromotionTargets is an optional destination override. An explicit empty
+// list restores environment defaults. Previous guards against stale reviews.
+type PromotionTargets struct {
+	Clusters       []string `json:"clusters"`
+	Previous       []string `json:"previous"`
+	Remember       bool     `json:"remember"`
+	ConfirmRemoval bool     `json:"confirmRemoval"`
+}
+
 // AppPromoteRequest is the JSON body for
 // POST /api/v1/projects/{project}/apps/{app}/promote.
 // TargetEnvironment must be the logical name of an environment that exists in
 // the project and is higher in the promotion order than the current one.
 type AppPromoteRequest struct {
+	Targets *PromotionTargets `json:"targets,omitempty"`
 	// Freight selects an immutable release already verified upstream.
 	Freight           string `json:"freight,omitempty"`
 	TargetEnvironment string `json:"targetEnvironment"`
+	// Redeploy re-runs the promotion of the release the target environment
+	// already holds, rewriting its image tags in Git. Use it to repair an
+	// environment whose values lost the promoted tag. Freight must be empty.
+	Redeploy bool `json:"redeploy,omitempty"`
 }
 
 // KargoPromotionDTO describes a Kargo Promotion CR created by the promote endpoint.

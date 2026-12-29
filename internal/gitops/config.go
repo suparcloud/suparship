@@ -1,5 +1,18 @@
 package gitops
 
+import (
+	"errors"
+	"net/url"
+	"strings"
+)
+
+// ValidArgoUIURL accepts a browser origin with an optional reverse proxy prefix.
+func ValidArgoUIURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" &&
+		u.User == nil && !strings.ContainsAny(raw, "\\?# \t\r\n")
+}
+
 // RepoConfig is the persisted GitOps repository configuration.
 // It corresponds to the suparship-gitops-config ConfigMap created by the
 // Helm chart and can also be written via the settings API.
@@ -21,6 +34,8 @@ type RepoConfig struct {
 	AuthSecretRef string `json:"authSecretRef,omitempty" yaml:"authSecretRef,omitempty"`
 	// CredentialExpiresAt is an ISO 8601 timestamp for credential health warnings.
 	CredentialExpiresAt string `json:"credentialExpiresAt,omitempty" yaml:"credentialExpiresAt,omitempty"`
+	// ArgoCDUIURL is only used for browser navigation.
+	ArgoCDUIURL string `json:"argoCDUIURL,omitempty" yaml:"argoCDUIURL,omitempty"`
 	// ArgoCDRepoURL is the URL ArgoCD uses to sync (may be an in-cluster URL).
 	ArgoCDRepoURL string `json:"argoCDRepoURL,omitempty" yaml:"argoCDRepoURL,omitempty"`
 	// KargoGitRepoURL is the HTTPS URL Kargo uses for gitRepoUpdates.
@@ -48,6 +63,9 @@ type BitbucketConfig struct {
 
 // Validate returns an error if the config is not usable.
 func (c *RepoConfig) Validate() error {
+	if c.ArgoCDUIURL != "" && !ValidArgoUIURL(c.ArgoCDUIURL) {
+		return errors.New("enter an HTTP or HTTPS ArgoCD UI URL without credentials, query or fragment")
+	}
 	if c.RepoURL == "" {
 		return ErrMissingRepoURL
 	}

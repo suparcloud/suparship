@@ -392,6 +392,11 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 	dir := t.TempDir()
 	app := composedApp()
 
+	app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{
+		"staging": {TargetClusters: []string{"c1", "c2"}, ClusterOverrides: map[string]domain.ClusterValueOverride{
+			"c2": {ComponentValues: map[string]map[string]any{"api": {"replicaCount": 5}}},
+		}},
+	}
 	p, err := gitops.NewPublisher(gitops.PublisherConfig{
 		RepoURL:       "https://git/repo.git",
 		SyncAutomated: true,
@@ -425,6 +430,31 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 		t.Fatalf("WriteComposedAppTreeForTest: %v", err)
 	}
 
+	// The default target is c1. Explicit metadata should match only the
+	// two selected generators, never c3 or the inherited default generator.
+	metaBytes, err := os.ReadFile(filepath.Join(dir, "_app-resources", "staging", "demo", "bigly", "meta.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]string
+	if err := yaml.Unmarshal(metaBytes, &meta); err != nil {
+		t.Fatal(err)
+	}
+	clusters := append(envs[0].Clusters, gitops.ClusterTarget{Name: "c3", Server: "https://c3"})
+	set := gitops.BuildPlatformAppSet(gitops.AppSetEnv{EnvName: "staging", Clusters: clusters, DefaultClusters: clusters[:1]}, "repo", gitops.AppSetOptions{})
+	gens := set.Spec.Generators
+	if len(gens) != 4 || len(gens[0].Matrix.Generators[1].List.Elements) != 1 || meta["scopedTargets"] != "true" {
+		t.Fatalf("incorrect platform targeting: %v", meta)
+	}
+	for i, g := range gens[1:] {
+		labels := g.Selector["matchLabels"].(map[string]string)
+		for key, value := range labels {
+			if (meta[key] == value) != (i < 2) {
+				t.Errorf("wrong platform selector for %s", clusters[i].Name)
+			}
+		}
+	}
+
 	// No shared (non-fan-out) component values tree.
 	shared := filepath.Join(dir, "envs", "staging", "demo", "bigly", "components")
 	if _, err := os.Stat(shared); !os.IsNotExist(err) {
@@ -452,7 +482,7 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 			t.Errorf("%s: ingress.host = %q, want %q (resolved ((platform.routingHost)))", w.cluster, v.Ingress.Host, w.host)
 		}
 		// The cluster-scoped platform overlay (replicaCount:3) lands ONLY on c1.
-		wantReplicas := 0
+		wantReplicas := 5
 		if w.cluster == "c1" {
 			wantReplicas = 3
 		}
@@ -462,8 +492,12 @@ func TestWriteComposedAppTree_FanOut(t *testing.T) {
 
 		// Worker component values also fan out per cluster.
 		wp := filepath.Join(dir, "envs", "staging", "_clusters", w.cluster, "demo", "bigly", "components", "worker", "values.yaml")
-		if _, err := os.Stat(wp); err != nil {
-			t.Errorf("%s: worker values.yaml missing: %v", w.cluster, err)
+		worker, err := os.ReadFile(wp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(worker), "replicaCount: 5") {
+			t.Errorf("API override leaked to worker on %s", w.cluster)
 		}
 
 		// Per-cluster Application manifest, referencing this cluster's values tree.
@@ -1572,6 +1606,184 @@ func TestComposedTagPreservedOnRepublish(t *testing.T) {
 	if got := readTag(); got != "promoted-abc123" {
 		t.Errorf("republish reset the tag to %q, want promoted-abc123 preserved", got)
 	}
+}
+
+// TestComposedTagPreservedAcrossFanOut covers the layout switch: a single-target
+// env keeps component values under {project}/{app}/components/, a fan-out env
+// under _clusters/{cluster}/. Adding a cluster moves the files, and the promoted
+// tag must follow them instead of resetting to the overlay seed. A cluster that
+// joins an existing fan-out picks up its siblings' tag.
+func TestComposedTagPreservedAcrossFanOut(t *testing.T) {
+	dir := t.TempDir()
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{
+		RepoURL:       "https://git/repo.git",
+		ArgoCDRepoURL: "https://git/repo.git",
+	})
+	if err != nil {
+		t.Fatalf("NewPublisher: %v", err)
+	}
+	app := &domain.App{
+		Name: "shop", ProjectName: "demo",
+		Spec: domain.AppSpec{
+			Template: domain.AppTemplateRef{Name: "byo-chart"},
+			CD:       domain.CDConfig{Managed: true},
+			Components: []domain.ComponentSpec{
+				{Name: "web", Type: domain.ComponentWeb, Enabled: true,
+					Template: &domain.AppTemplateRef{Name: "byo-chart"},
+					Values:   map[string]any{"image": map[string]any{"tag": "seed"}},
+					Images:   []domain.ComponentImage{{Repository: "registry.example.com/shop/web", TagKey: "image.tag"}}},
+			},
+		},
+	}
+	envWith := func(clusters ...string) []gitops.AppPublishEnv {
+		var targets []gitops.ClusterTarget
+		for _, c := range clusters {
+			targets = append(targets, gitops.ClusterTarget{Name: c, Server: "https://" + c})
+		}
+		return []gitops.AppPublishEnv{{
+			EnvName: "production", EnvType: domain.AppEnvProd, Order: 1, Bound: true,
+			Namespace: "shop", BaseDomain: "localhost", Clusters: targets,
+		}}
+	}
+	sharedPath := filepath.Join(dir, "envs", "production", "demo", "shop", "components", "web", "values.yaml")
+	clusterPath := func(c string) string {
+		return filepath.Join(dir, "envs", "production", "_clusters", c, "demo", "shop", "components", "web", "values.yaml")
+	}
+	readTag := func(path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var m struct {
+			Image struct{ Tag string } `yaml:"image"`
+		}
+		if err := yaml.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		return m.Image.Tag
+	}
+
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envWith("c1")); err != nil {
+		t.Fatalf("initial publish: %v", err)
+	}
+	// Simulate a Kargo promotion into the single-target values file.
+	if err := os.WriteFile(sharedPath, []byte("image:\n  tag: promoted-abc123\n"), 0o644); err != nil {
+		t.Fatalf("simulate promote: %v", err)
+	}
+
+	// One cluster -> two: values move under _clusters/, the tag must move with them.
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envWith("c1", "c2")); err != nil {
+		t.Fatalf("fan-out publish: %v", err)
+	}
+	for _, c := range []string{"c1", "c2"} {
+		if got := readTag(clusterPath(c)); got != "promoted-abc123" {
+			t.Errorf("after fan-out, %s image.tag = %q, want promoted-abc123", c, got)
+		}
+	}
+
+	// A third cluster joins the fan-out: it takes the tag its siblings carry.
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envWith("c1", "c2", "c3")); err != nil {
+		t.Fatalf("add-cluster publish: %v", err)
+	}
+	if got := readTag(clusterPath("c3")); got != "promoted-abc123" {
+		t.Errorf("new cluster c3 image.tag = %q, want promoted-abc123", got)
+	}
+
+	// Back to one cluster: values return to the shared path, tag intact.
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envWith("c2")); err != nil {
+		t.Fatalf("collapse publish: %v", err)
+	}
+	if got := readTag(sharedPath); got != "promoted-abc123" {
+		t.Errorf("after collapse, image.tag = %q, want promoted-abc123", got)
+	}
+}
+
+func TestComposedTemplateResolvedTagPreservedAndPinned(t *testing.T) {
+	dir := t.TempDir()
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{
+		RepoURL:       "https://git/repo.git",
+		ArgoCDRepoURL: "https://git/repo.git",
+	})
+	if err != nil {
+		t.Fatalf("NewPublisher: %v", err)
+	}
+	app := &domain.App{
+		Name: "bigly", ProjectName: "demo",
+		Spec: domain.AppSpec{
+			Template: domain.AppTemplateRef{Name: "byo-chart"},
+			CD:       domain.CDConfig{Managed: true},
+			Components: []domain.ComponentSpec{
+				{Name: "web", Type: domain.ComponentWeb, Enabled: true,
+					Template: &domain.AppTemplateRef{Name: "byo-chart"},
+					Values:   map[string]any{"image": map[string]any{"repository": "ghcr.io/bigly/web", "tag": ""}}},
+			},
+		},
+	}
+	envs := []gitops.AppPublishEnv{{
+		EnvName: "staging", EnvType: domain.AppEnvStaging, Order: 1, Bound: true,
+		Namespace: "bigly-staging", BaseDomain: "localhost",
+		ComponentTemplateImages: map[string][]gitops.KargoImage{"web": {{Name: "web", Repository: "ghcr.io/bigly/web", TagKey: "image.tag"}}},
+		Clusters:                []gitops.ClusterTarget{{Name: "c1", Server: "https://c1"}},
+	}}
+	vpath := filepath.Join(dir, "envs", "staging", "demo", "bigly", "components", "web", "values.yaml")
+
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envs); err != nil {
+		t.Fatalf("initial publish: %v", err)
+	}
+	readTag := func() string {
+		raw, err := os.ReadFile(vpath)
+		if err != nil {
+			t.Fatalf("read values: %v", err)
+		}
+		var m map[string]any
+		if err := yaml.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		img, _ := m["image"].(map[string]any)
+		if img == nil {
+			return ""
+		}
+		s, _ := img["tag"].(string)
+		return s
+	}
+	if got := readTag(); got != "" {
+		t.Fatalf("initial image.tag = %q, want empty seed", got)
+	}
+
+	// Simulate a Kargo promotion committing a new tag into the values file.
+	if err := os.WriteFile(vpath, []byte("image:\n  tag: promoted-abc123\n"), 0o644); err != nil {
+		t.Fatalf("simulate promote: %v", err)
+	}
+
+	// Republish — the promoted tag must survive (not reset to the "seed" overlay).
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envs); err != nil {
+		t.Fatalf("republish: %v", err)
+	}
+	if got := readTag(); got != "promoted-abc123" {
+		t.Errorf("republish reset the tag to %q, want promoted-abc123 preserved", got)
+	}
+
+	// A stable environment pin must override the previously promoted tag even
+	// when there is no explicit ComponentSpec.Images selection.
+	app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{
+		"staging": {PinnedImageTag: "pr-894-f668d0b1"},
+	}
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envs); err != nil {
+		t.Fatalf("pinned republish: %v", err)
+	}
+	if got := readTag(); got != "pr-894-f668d0b1" {
+		t.Fatalf("pinned tag = %q", got)
+	}
+	// Reproduce an incomplete saved group: neither explicit nor resolved bindings
+	// remain, but the stored overlay still has an empty tag. Publishing must fail
+	// rather than committing that empty tag over the restored release.
+	envs[0].ComponentTemplateImages = nil
+	app.Spec.EnvironmentDefaults = nil
+	if err := p.WriteComposedAppTreeForTest(context.Background(), dir, app, envs); err == nil || !strings.Contains(err.Error(), "refusing to clear image tag") {
+		t.Fatalf("missing binding publish must reject cleared tag, got %v", err)
+	}
+
 }
 
 // TestComposedPromoteMaterializesEnv verifies the composed promote path writes a
@@ -2759,5 +2971,39 @@ func TestComposedPreview_BoundImageTagBeatsLiteralTag(t *testing.T) {
 	}
 	if got := read("pr-2", "api"); !strings.Contains(got, "tag: main-b8eff88") {
 		t.Errorf("api without imageTag must inherit the base env's tag, got:\n%s", got)
+	}
+}
+
+func TestWorkspaceApplicationsPerService(t *testing.T) {
+	dir := t.TempDir()
+	app := composedApp()
+	app.Spec.ServiceApplications = true
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{
+		RepoURL:        "https://git/repo.git",
+		TemplateLoader: keyedTemplateLoader{"web-service": "web", "worker": "worker"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs := []gitops.AppPublishEnv{{EnvName: "staging", EnvType: domain.AppEnvStaging, Bound: true, Clusters: []gitops.ClusterTarget{{Name: "eks", Server: "https://eks"}}}}
+	if err := p.WriteComposedAppTreeForTest(t.Context(), dir, app, envs); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "_composed-apps", "staging", "demo", "bigly", "_targets", "eks")
+	for _, name := range []string{"api", "worker"} {
+		raw, err := os.ReadFile(filepath.Join(root, name+"-application.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manifest gitops.Application
+		if err := yaml.Unmarshal(raw, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(manifest.Metadata.Name, "-eks-"+name) || len(manifest.Spec.Sources) != 2 || manifest.Spec.Destination.Server != "https://eks" {
+			t.Fatalf("unexpected service Application %s", manifest.Metadata.Name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "application.yaml")); !os.IsNotExist(err) {
+		t.Fatal("unexpected combined application")
 	}
 }

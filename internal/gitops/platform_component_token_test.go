@@ -17,8 +17,8 @@ import (
 func TestComposedComponentResolvesPlatformComponentToken(t *testing.T) {
 	dir := t.TempDir()
 	p, err := gitops.NewPublisher(gitops.PublisherConfig{
-		RepoURL:        "https://git/repo.git",
-		ArgoCDRepoURL:  "https://git/repo.git",
+		RepoURL:       "https://git/repo.git",
+		ArgoCDRepoURL: "https://git/repo.git",
 	})
 	if err != nil {
 		t.Fatalf("NewPublisher: %v", err)
@@ -63,5 +63,40 @@ func TestComposedComponentResolvesPlatformComponentToken(t *testing.T) {
 	// The token must not survive literally.
 	if v := read("web"); strings.Contains(v, "((platform.component))") {
 		t.Errorf("web values still contain the literal token:\n%s", v)
+	}
+}
+
+func TestMigratedServicePlatformIdentity(t *testing.T) {
+	dir := t.TempDir()
+	layouts := filepath.Join(dir, ".suparship", "layouts")
+	if err := os.MkdirAll(layouts, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layouts, "calls.json"), []byte(`{"sourceScope":"voiceai","project":"calls","target":"telephony"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{RepoURL: "https://git/repo.git", ArgoCDRepoURL: "https://git/repo.git"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &domain.App{Name: "calls", ProjectName: "voiceai", Spec: domain.AppSpec{Template: domain.AppTemplateRef{Name: "byo-chart"}}}
+	for _, name := range []string{"web", "worker"} {
+		app.Spec.Components = append(app.Spec.Components, domain.ComponentSpec{Name: name, Type: domain.ComponentWeb, Enabled: true, Template: &domain.AppTemplateRef{Name: "byo-chart"}, Values: map[string]any{"identity": "((platform.projectName))/((platform.service))", "aliases": "[[platform.project]]/[[platform.component]]"}})
+	}
+	env := gitops.AppPublishEnv{EnvName: "staging", EnvType: domain.AppEnvStaging, Order: 1, Bound: true, Namespace: "calls-staging", BaseDomain: "localhost", Clusters: []gitops.ClusterTarget{{Name: "c1", Server: "https://c1"}}}
+	if err := p.PublishComposedAppEnvForTest(context.Background(), dir, app, env); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range app.Spec.Components {
+		b, err := os.ReadFile(filepath.Join(dir, "envs", "staging", "telephony", "services", c.Name, "values.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(b), "telephony/"+c.Name) != 2 {
+			t.Errorf("unexpected identity for %s: %s", c.Name, b)
+		}
+	}
+	if app.ProjectName != "voiceai" || app.TargetProject != "" {
+		t.Fatal("publisher mutated source identity")
 	}
 }

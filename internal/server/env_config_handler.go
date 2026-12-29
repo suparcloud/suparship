@@ -38,7 +38,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/suparcloud/suparship/internal/domain"
@@ -103,13 +105,14 @@ type ResolvedEnvConfigResponse struct {
 // envConfigHandler serves the five-level env config endpoints. All fields are
 // optional (nil-guarded at runtime) so the handler can be wired incrementally.
 type envConfigHandler struct {
-	orgStore         rbac.OrgStore
-	projectStore     project.Store
-	appStore         domain.AppStore
-	stackStore       domain.StackStore              // optional: enables stack-scope env layers
-	upperLevelWriter *envconfig.UpperLevelEnvWriter // optional: writes k8s ConfigMaps
-	publisher        GitOpsPublisher                // optional: async re-publish
-	logger           *slog.Logger
+	onAppConfigurationChanged func(*http.Request)
+	orgStore                  rbac.OrgStore
+	projectStore              project.Store
+	appStore                  domain.AppStore
+	stackStore                domain.StackStore              // optional: enables stack-scope env layers
+	upperLevelWriter          *envconfig.UpperLevelEnvWriter // optional: writes k8s ConfigMaps
+	publisher                 GitOpsPublisher                // optional: async re-publish
+	logger                    *slog.Logger
 }
 
 // ── Conversion helpers ────────────────────────────────────────────────────────
@@ -146,6 +149,11 @@ func fromEnvConfigDTO(dto EnvConfigDTO) envconfig.EnvConfig {
 		cfg.SecretRefs = refs
 	}
 	return cfg
+}
+
+// Nil and empty collections serialize identically and must not start a rollout.
+func sameEnvConfig(a, b envconfig.EnvConfig) bool {
+	return maps.Equal(a.Vars, b.Vars) && slices.Equal(a.SecretRefs, b.SecretRefs)
 }
 
 func decodeEnvConfigDTO(r *http.Request) (EnvConfigDTO, bool) {
@@ -417,7 +425,7 @@ func (h *envConfigHandler) handleGetProjectEnvConfig(w http.ResponseWriter, r *h
 
 	proj, err := h.projectStore.Get(r.Context(), projectName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "project not found: " + projectName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "project not found: " + projectName})
 		return
 	}
 
@@ -472,7 +480,7 @@ func (h *envConfigHandler) handleGetProjectEnvEnvConfig(w http.ResponseWriter, r
 
 	proj, err := h.projectStore.Get(r.Context(), projectName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "project not found: " + projectName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "project not found: " + projectName})
 		return
 	}
 	writeJSON(w, http.StatusOK, toEnvConfigDTO(proj.Spec.EnvConfigByEnv[envName]))
@@ -524,7 +532,7 @@ func (h *envConfigHandler) handleGetAppEnvConfig(w http.ResponseWriter, r *http.
 
 	app, err := h.appStore.GetApp(r.Context(), projectName, appName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "app not found: " + appName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "app not found: " + appName})
 		return
 	}
 
@@ -557,13 +565,19 @@ func (h *envConfigHandler) handlePutAppEnvConfig(w http.ResponseWriter, r *http.
 		return
 	}
 
+	changed := !sameEnvConfig(app.Spec.EnvConfig, cfg)
 	app.Spec.EnvConfig = cfg
 	if err := h.appStore.SaveApp(r.Context(), projectName, app); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to save app"})
 		return
 	}
 
-	h.scheduleRepublish(projectName, appName)
+	if changed {
+		if h.onAppConfigurationChanged != nil {
+			h.onAppConfigurationChanged(r)
+		}
+		h.scheduleRepublish(projectName, appName)
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
@@ -579,7 +593,7 @@ func (h *envConfigHandler) handleGetAppEnvEnvConfig(w http.ResponseWriter, r *ht
 
 	app, err := h.appStore.GetApp(r.Context(), projectName, appName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "app not found: " + appName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "app not found: " + appName})
 		return
 	}
 
@@ -619,6 +633,7 @@ func (h *envConfigHandler) handlePutAppEnvEnvConfig(w http.ResponseWriter, r *ht
 		return
 	}
 
+	changed := !sameEnvConfig(appEnvConfig(app, envName), cfg)
 	setAppEnvConfig(app, envName, cfg)
 
 	if err := h.appStore.SaveApp(r.Context(), projectName, app); err != nil {
@@ -626,7 +641,12 @@ func (h *envConfigHandler) handlePutAppEnvEnvConfig(w http.ResponseWriter, r *ht
 		return
 	}
 
-	h.scheduleRepublish(projectName, appName)
+	if changed {
+		if h.onAppConfigurationChanged != nil {
+			h.onAppConfigurationChanged(r)
+		}
+		h.scheduleRepublish(projectName, appName)
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
@@ -643,7 +663,7 @@ func (h *envConfigHandler) handleGetAppPreviewEnvConfig(w http.ResponseWriter, r
 
 	app, err := h.appStore.GetApp(r.Context(), projectName, appName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "app not found: " + appName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "app not found: " + appName})
 		return
 	}
 	writeJSON(w, http.StatusOK, toEnvConfigDTO(app.Spec.EnvironmentDefaults[envName].PreviewEnvConfig))
@@ -677,6 +697,7 @@ func (h *envConfigHandler) handlePutAppPreviewEnvConfig(w http.ResponseWriter, r
 		app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
 	}
 	ov := app.Spec.EnvironmentDefaults[envName]
+	changed := !sameEnvConfig(ov.PreviewEnvConfig, cfg)
 	ov.PreviewEnvConfig = cfg
 	app.Spec.EnvironmentDefaults[envName] = ov
 
@@ -685,7 +706,12 @@ func (h *envConfigHandler) handlePutAppPreviewEnvConfig(w http.ResponseWriter, r
 		return
 	}
 
-	h.scheduleRepublish(projectName, appName)
+	if changed {
+		if h.onAppConfigurationChanged != nil {
+			h.onAppConfigurationChanged(r)
+		}
+		h.scheduleRepublish(projectName, appName)
+	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
@@ -716,7 +742,7 @@ func (h *envConfigHandler) handleGetResolvedEnvConfig(w http.ResponseWriter, r *
 
 	proj, err := h.projectStore.Get(ctx, projectName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "project not found: " + projectName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "project not found: " + projectName})
 		return
 	}
 	projectCfg := proj.Spec.EnvConfig
@@ -724,7 +750,7 @@ func (h *envConfigHandler) handleGetResolvedEnvConfig(w http.ResponseWriter, r *
 
 	app, err := h.appStore.GetApp(ctx, projectName, appName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: "app not found: " + appName})
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{Error: "app not found: " + appName})
 		return
 	}
 	appCfg := app.Spec.EnvConfig

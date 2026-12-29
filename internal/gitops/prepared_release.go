@@ -70,10 +70,13 @@ func activatePreparedRelease(steps []PromotionStep, app *domain.App, env domain.
 		}
 		if opts.Composed {
 			base := joinSubPath(opts.SubPath, composedAppsDir, env.EnvName, app.ProjectName, app.Name, "_targets", name)
-			if len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+			if !opts.Isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
 				activation = append(activation, activationCopy(opts, app, env, name+"-application.yaml", base+"/application.yaml"))
 			}
-			for _, c := range app.Spec.StatefulComponents() {
+			for _, c := range app.Spec.ComposedComponents() {
+				if !opts.Isolated && !c.Stateful {
+					continue
+				}
 				activation = append(activation, activationCopy(opts, app, env, name+"-"+c.Name+"-application.yaml", base+"/"+c.Name+"-application.yaml"))
 			}
 		} else {
@@ -94,13 +97,21 @@ func activatePreparedRelease(steps []PromotionStep, app *domain.App, env domain.
 func releaseArgoUpdateApps(app *domain.App, env domain.AppEnvironment, opts KargoBuildOptions) []map[string]any {
 	apps := argoUpdateApps(opts.ArgoAppNamePattern, app.ProjectName, app.Name, env.EnvName, opts.Clusters)
 
+	if suffix := app.Spec.ServiceApplicationSuffix(); suffix != "" {
+		for _, target := range apps {
+			target["name"] = fmt.Sprint(target["name"]) + suffix
+		}
+	}
 	if opts.Composed {
 		expanded := []map[string]any{}
 		for _, a := range apps {
-			if len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
+			if !opts.Isolated && len(app.Spec.ComposedComponents()) > len(app.Spec.StatefulComponents()) {
 				expanded = append(expanded, a)
 			}
-			for _, c := range app.Spec.StatefulComponents() {
+			for _, c := range app.Spec.ComposedComponents() {
+				if !opts.Isolated && !c.Stateful {
+					continue
+				}
 				expanded = append(expanded, map[string]any{"name": fmt.Sprint(a["name"]) + "-" + c.Name, "namespace": defaultArgoCDNS})
 			}
 		}
@@ -119,6 +130,10 @@ func activeApplicationPath(subPath, project, app, env, name string) string {
 	return joinSubPath(subPath, ".suparship", "releases", project, app, env, name)
 }
 func (p *Publisher) saveActiveApplication(repo string, app *domain.App, env AppPublishEnv, name string, manifest *Application) error {
+	if manifest.Metadata.Annotations == nil {
+		manifest.Metadata.Annotations = map[string]string{}
+	}
+	manifest.Metadata.Annotations[validationIdleAnnotation] = "false"
 	data, err := yaml.Marshal(manifest)
 	if err != nil {
 		return err

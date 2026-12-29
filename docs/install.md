@@ -255,21 +255,39 @@ on the onboarding page is true.
 
 ## Config as code: export with sealed credentials
 
-Once the setup checklist is green, persist the whole configuration in git:
+As an organization administrator, select **Platform → Export Configuration →
+Download GitOps values.yaml**. The API equivalent is
+`GET /api/v1/org/export?includeSecrets=1&format=yaml`. The references-only
+YAML and JSON downloads omit credential manifests.
 
-**Platform → Export Configuration → Download values.yaml (sealed
-credentials)** (`GET /api/v1/org/export?includeSecrets=1&format=yaml`,
-org_admin). The file contains the full Helm values for your install — org,
-environments, clusters, gitops, registry, secrets backend, teams, role
-bindings, OIDC — **plus every platform credential as a `SealedSecret` under
-`extraObjects`**: the gitops repo credentials, the secret-backend write token
-and per-cluster stash tokens, registry auth, the OIDC client secret, the
-admin credential, and template-source credentials. The blobs are encrypted
-for this cluster's sealed-secrets controller, so the file is safe to commit.
+The export includes organization identity, branding, naming, routing, endpoint
+security, teams and access bindings, OIDC, AI and integration references,
+environment settings, cluster overrides, GitOps, registry and template sources,
+and secret backend settings. Review regular variables and repository URLs before
+committing. These fields remain readable in Git.
 
-- `helm upgrade suparship ./charts/suparship -f exported-values.yaml`
-  reproduces the entire setup; the sealed-secrets controller unseals the
-  credentials back into the Secrets suparship reads.
+The chart renders credential manifests from `extraObjects`:
+
+- Native platform Secrets are encrypted by kubeseal for their original namespace
+  and name. This includes the saved change-review settings Secret, admin access,
+  backend write tokens and per-cluster stashes, and referenced Kubernetes
+  credentials. Missing optional Secrets are listed in YAML comments.
+- For a credential supplied by External Secrets Operator, the export keeps the
+  matching ExternalSecret spec instead of sealing its rotating output. Install
+  the referenced stores separately. Inline template data blocks export because
+  it may contain plaintext. Resolve conflicting producers before retrying.
+- Organization and environment `envConfig.secretRefs` generate per-scope
+  ExternalSecrets using the `suparship-<provider>` ClusterSecretStores.
+  Check these store names and permissions before syncing. Application resources
+  stay in the workload GitOps repository. For Vault and 1Password the platform
+  reads credential items directly. Back up those providers separately.
+- A manifest kind appears only when the source settings require it. Review the
+  rendered output with `helm template suparship ./charts/suparship -n suparship-system
+  -f exported-values.yaml` in a private terminal. Provision the controller,
+  stores and any additional credential namespaces before applying. Helm seeds
+  missing ConfigMaps and preserves live settings on connected upgrades.
+  Argo CD renders offline and applies the committed snapshot.
+
 - **Back up the sealed-secrets controller key.** The blobs decrypt only with
   it — disaster recovery onto a fresh cluster means restoring the key first.
   Re-export after any key rotation.
@@ -325,3 +343,53 @@ for this cluster's sealed-secrets controller, so the file is safe to commit.
 | Template registry + overrides (config-as-code mirror) | `_platform/template-registry.yaml`, `_platform/template-overrides/{name}.yaml` in the GitOps repo (cluster ConfigMaps stay authoritative) |
 | Per-cluster sealed token + store | `_secret-stores/{cluster}/` |
 | Connect-token stash (recovery) | Secrets in `suparship-system` |
+
+### Background UI reads and proxy configuration
+
+The chart configures independent Kubernetes request budgets for background data
+reads and live role checks. Override them in your values file when tuning for
+API-server capacity; budgets apply per client and per server replica:
+
+```yaml
+server:
+  kubernetes:
+    qps: 50
+    burst: 100
+    authorizationQps: 100
+    authorizationBurst: 200
+```
+
+All limits must be positive; burst values must be integers. The chart validates
+these values before deployment. Authorization is still checked against current
+Kubernetes data on each protected request. Use the matching application image
+when deploying this chart from a feature branch: older images do not recognize
+the new flags. Release automation updates chart and application versions together.
+
+The UI uses Server-Sent Events on existing `/api/v1/...` routes with `?watch=1`.
+Configure your ingress/proxy to stream responses without buffering or caching,
+preserve cookies and query parameters, and allow streams for at least 15 seconds
+(a 60-second read timeout provides headroom). Reconnects are intentional and
+recheck authorization. The application sets `X-Accel-Buffering: no`; ensure your
+proxy honors it or explicitly disables buffering for the API. For an existing
+NGINX ingress controller, the chart's annotations can be set as follows; use the
+equivalent settings for your controller:
+
+```yaml
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+```
+
+Do not cache cold `503` responses or substitute a proxy error page for their JSON
+body and `Retry-After` header. Health probes remain `/healthz` and `/readyz`;
+individual views warming up must not cause pod restarts. Each replica rebuilds
+its disposable views after restart and retains up to 64 MiB of projection payloads
+in addition to normal application memory. More than one replica still requires
+a shared session store; read projections do not provide one.
+
+After upgrading, confirm the service account can get/list/watch Deployments,
+StatefulSets, DaemonSets and ReplicaSets. The bundled ClusterRole includes these
+permissions. For a reproducible local rehearsal and measured limits, see
+[Fast UI read model](read-model.md). Run `bash hack/test-helm.sh` to validate the
+default chart, Tilt overlay, custom budgets, invalid inputs and packaging.

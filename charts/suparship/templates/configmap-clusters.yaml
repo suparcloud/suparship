@@ -24,11 +24,9 @@ data:
          Secret. To register a fully-functional cluster use the UI, the API, or:
            suparship cluster add --name … --api-server … --kubeconfig … */}}
   cluster.json: |
-    {
-      "name": {{ .name | quote }},
-      "displayName": {{ default .name .displayName | quote }},
-      "apiServer": {{ default "" .apiServer | quote }},
-      "status": "registered"
-    }
+    {{- $cluster := pick . "name" "apiServer" "esoNamespace" "baseDomain" "routingProfiles" }}
+    {{- $_ := set $cluster "displayName" (default .name .displayName) }}
+    {{- $_ := set $cluster "status" "registered" }}
+    {{ mustToJson $cluster }}
 {{- end }}
 {{- end }}

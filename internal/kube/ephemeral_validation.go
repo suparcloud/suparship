@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
 )
 
@@ -22,6 +23,7 @@ const validationRunAnnotation = "suparship.io/validation-run"
 const validationLeaseAnnotation = "suparship.io/validation-lease"
 
 var ErrValidationLeaseBusy = errors.New("validation lifecycle is busy")
+var ErrValidationStageMissing = errors.New("validation stage has not been published")
 
 type validationLease struct {
 	Token string    `json:"token"`
@@ -31,7 +33,11 @@ type validationLease struct {
 // Every lifecycle action (including settings transitions) uses a Stage CAS lease.
 // Work has a shorter deadline than the lease; expired owners cannot save progress.
 func (s *KargoStore) WithValidationLease(ctx context.Context, project, app, env string, fn func(context.Context, *domain.ValidationRun) error) error {
-	resource := s.dynamic.Resource(kargoStageGVR).Namespace(kargoNamespaceForProject(project))
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return routeErr
+	}
+	resource := s.dynamic.Resource(kargoStageGVR).Namespace(deliveryNS)
 	name := kargoStageName(app, env)
 	tokenBytes := make([]byte, 16)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -41,6 +47,9 @@ func (s *KargoStore) WithValidationLease(ctx context.Context, project, app, env 
 	var run domain.ValidationRun
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		obj, err := resource.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("%w: %v", ErrValidationStageMissing, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -105,7 +114,11 @@ func (s *KargoStore) WithValidationLease(ctx context.Context, project, app, env 
 }
 
 func (s *KargoStore) NextValidationFreight(ctx context.Context, project, app string, cursor time.Time) (string, time.Time, error) {
-	list, err := s.dynamic.Resource(kargoFreightGVR).Namespace(kargoNamespaceForProject(project)).List(ctx, metav1.ListOptions{})
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return "", time.Time{}, routeErr
+	}
+	list, err := s.dynamic.Resource(kargoFreightGVR).Namespace(deliveryNS).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -124,8 +137,12 @@ func (s *KargoStore) NextValidationFreight(ctx context.Context, project, app str
 }
 
 func (s *KargoStore) ObserveValidation(ctx context.Context, project, app, env, freight string) (domain.ValidationObservation, error) {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return domain.ValidationObservation{}, routeErr
+	}
 	var out domain.ValidationObservation
-	ns, stageName := kargoNamespaceForProject(project), kargoStageName(app, env)
+	ns, stageName := deliveryNS, kargoStageName(app, env)
 	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
 		return out, err
@@ -198,6 +215,10 @@ func (s *KargoStore) ObserveValidation(ctx context.Context, project, app, env, f
 }
 
 func (s *KargoStore) PromoteValidationFreight(ctx context.Context, project, app, env, freight string) error {
+	deliveryNS, routeErr := s.deliveryNamespace(ctx, project, app, "")
+	if routeErr != nil {
+		return routeErr
+	}
 	ready, err := s.DownstreamSchedulerReady(ctx, project, app, env)
 	if err != nil {
 		return err
@@ -205,7 +226,7 @@ func (s *KargoStore) PromoteValidationFreight(ctx context.Context, project, app,
 	if !ready {
 		return fmt.Errorf("waiting for validation scheduler handoff")
 	}
-	ns, stageName := kargoNamespaceForProject(project), kargoStageName(app, env)
+	ns, stageName := deliveryNS, kargoStageName(app, env)
 	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, stageName, metav1.GetOptions{})
 	if err != nil {
 		return err
@@ -243,10 +264,62 @@ func (s *KargoStore) PromoteValidationFreight(ctx context.Context, project, app,
 	return err
 }
 
-// Applications must exist before Kargo syncs; deletion must finish before reuse.
-// Application finalizers perform cascading workload cleanup. Never delete a namespace.
-func (s *KargoStore) ValidationApplicationsReady(ctx context.Context, names []string, present bool) (bool, error) {
-	resource := s.dynamic.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).Namespace("argocd")
+// ValidationApplicationsReady checks the same targets Kargo will sync. Their
+// names can change independently of the source project when services migrate.
+func (s *KargoStore) ValidationApplicationsReady(ctx context.Context, project, app, env string, present bool) (bool, error) {
+	ns, err := s.deliveryNamespace(ctx, project, app, "")
+	if err != nil {
+		return false, err
+	}
+	stage, err := s.dynamic.Resource(kargoStageGVR).Namespace(ns).Get(ctx, kargoStageName(app, env), metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	names, err := validationApplicationNames(stage)
+	if err != nil {
+		return false, err
+	}
+	return s.validationTargetsReady(ctx, names, present)
+}
+
+func validationApplicationNames(stage *unstructured.Unstructured) ([]string, error) {
+	steps, _, err := unstructured.NestedSlice(stage.Object, "spec", "promotionTemplate", "spec", "steps")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, raw := range steps {
+		step, _ := raw.(map[string]any)
+		if step["uses"] != "argocd-update" {
+			continue
+		}
+		apps, _, err := unstructured.NestedSlice(step, "config", "apps")
+		if err != nil || len(apps) == 0 {
+			return nil, fmt.Errorf("validation stage %s has an empty or invalid argocd-update step", stage.GetName())
+		}
+		for _, entry := range apps {
+			target, _ := entry.(map[string]any)
+			name, _ := target["name"].(string)
+			ns, found, err := unstructured.NestedString(target, "namespace")
+			if err != nil || (found && ns != argoCDNS) || len(validation.IsDNS1123Subdomain(name)) != 0 {
+				return nil, fmt.Errorf("validation stage %s has an invalid Argo CD target", stage.GetName())
+			}
+			if !seen[name] {
+				names = append(names, name)
+				seen[name] = true
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("validation stage %s has no Argo CD targets", stage.GetName())
+	}
+	return names, nil
+}
+
+// Applications must exist before Kargo syncs. Cleanup must finish before reuse.
+func (s *KargoStore) validationTargetsReady(ctx context.Context, names []string, present bool) (bool, error) {
+	resource := s.dynamic.Resource(argoCDAppGVR).Namespace(argoCDNS)
 	for _, name := range names {
 		obj, err := resource.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -258,7 +331,40 @@ func (s *KargoStore) ValidationApplicationsReady(ctx context.Context, names []st
 		if err != nil {
 			return false, err
 		}
-		if !present || obj.GetDeletionTimestamp() != nil {
+		if obj.GetDeletionTimestamp() != nil {
+			return false, nil
+		}
+		idle := obj.GetAnnotations()["suparship.io/validation-idle"] == "true"
+		if present {
+			// Do not promote against the healthy empty shell from the preceding run.
+			if idle {
+				return false, nil
+			}
+			automated, _, _ := unstructured.NestedMap(obj.Object, "spec", "syncPolicy", "automated")
+			if automated != nil {
+				return false, nil
+			}
+			continue
+		}
+		if !idle {
+			return false, nil
+		}
+		sync, _, _ := unstructured.NestedString(obj.Object, "status", "sync", "status")
+		health, _, _ := unstructured.NestedString(obj.Object, "status", "health", "status")
+		resources, _, _ := unstructured.NestedSlice(obj.Object, "status", "resources")
+		operation, _, _ := unstructured.NestedMap(obj.Object, "operation")
+		if sync != "Synced" || health != "Healthy" || len(resources) != 0 || operation != nil {
+			return false, nil
+		}
+		// Status can still describe the old workload source immediately after spec
+		// changes. Require Argo to have reconciled the empty source itself.
+		field := "source"
+		if sources, _, _ := unstructured.NestedSlice(obj.Object, "spec", "sources"); len(sources) > 0 {
+			field = "sources"
+		}
+		desired, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", field)
+		observed, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "sync", "comparedTo", field)
+		if desired == nil || !reflect.DeepEqual(desired, observed) {
 			return false, nil
 		}
 	}
