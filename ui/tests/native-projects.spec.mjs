@@ -92,12 +92,13 @@ test("catalog authorization errors do not fall back to legacy access",async({pag
   expect(reads.some(path=>path.includes("/projects/"))).toBe(false);
 });
 
-async function templateFixture(page, mode) {
+async function templateFixture(page, mode, form = {}) {
   const result = await mock(page, {mode});
   const template = {
     name: "studio.worker", title: "Queue worker", category: "worker", version: "1",
     engine: "helm", secretInputs: [], inputs: [], advancedInputs: [], presets: [],
     developerValues: [{path:"replicaCount", title:"Replicas", type:"number", mirrors:["secondary.count"]}],
+    ...form,
   };
   await page.route("**/api/v1/templates**", route => {
     const path = new URL(route.request().url()).pathname;
@@ -109,6 +110,45 @@ async function templateFixture(page, mode) {
   });
   return result;
 }
+
+test("developer sections preserve edits and reveal missing required fields", async ({page}) => {
+  await templateFixture(page, "native", {
+    developerValueSections: [
+      {id:"limits",title:"Limits"},
+      {id:"network",title:"Networking",expanded:true},
+      {id:"missing",title:"Required settings"},
+    ],
+    developerValues: [
+      {path:"replicaCount",type:"number",default:5},
+      {path:"limit",section:"limits",type:"number",default:0},
+      {path:"public",section:"network",type:"boolean",default:false},
+      {path:"host",section:"missing",required:true,type:"string"},
+    ],
+  });
+  await page.goto("http://127.0.0.1:5188/templates?target="+projectID);
+  const main = page.locator("main");
+  await main.getByText("Queue worker",{exact:true}).first().click();
+  await main.getByRole("button",{name:"Preview",exact:true}).click();
+  await expect(main.getByText("2",{exact:true}).first()).toBeVisible();
+  await expect(main.getByRole("button",{name:"Required settings"})).toHaveAttribute("aria-expanded","true");
+  await expect(main.getByRole("button",{name:"Networking"})).toHaveAttribute("aria-expanded","true");
+  await expect(main.locator("p").filter({hasText:/^false$/})).toBeVisible();
+  const limits = main.getByRole("button",{name:"Limits",exact:true});
+  await expect(limits).toHaveAttribute("aria-expanded","false");
+  await limits.click();
+  const group = limits.locator("..");
+  await expect(group.getByText("0",{exact:true})).toBeVisible();
+  await group.getByRole("button",{name:"Override"}).click();
+  const input = group.locator("input");
+  await input.fill("7");
+  await limits.click();
+  await expect(input).toBeHidden();
+  await expect(main.locator("pre").first()).toContainText("limit: 7");
+  await limits.click();
+  await expect(input).toHaveValue("7");
+  await group.getByTitle("Reset to default").click();
+  await expect(group.getByText("0",{exact:true})).toBeVisible();
+});
 
 test("template preview and native handoff open an unpublished Service draft", async ({page}) => {
   const {writes} = await templateFixture(page, "native");

@@ -385,7 +385,15 @@ export interface TemplateInput {
 // dotted Helm values path the developer owns, plus presentation metadata. Today it
 // drives the commented YAML the editor is seeded with; the same declaration is what
 // a future form renderer will read, which is why it carries type/options/bounds.
+export interface ValueSection {
+  id: string;
+  title: string;
+  description?: string;
+  expanded?: boolean;
+}
+
 export interface ValueField {
+  section?: string;
   path: string;
   // Additional dotted paths that receive the SAME value as path (one question,
   // many keys — e.g. containerPort mirrored to service.port). Editor-only
@@ -438,6 +446,7 @@ export interface TemplateDetail {
   images?: TemplateImage[];
   // The developer-facing values projection (org override applied). Empty/absent =
   // no projection; editors seed from the full concise platform base.
+  developerValueSections?: ValueSection[];
   developerValues?: ValueField[];
   // Default app delivery mode: "pipeline" (Kargo + promotion) or "direct"
   // (deploy each env from values, no Kargo). "" means pipeline.
@@ -474,6 +483,7 @@ export interface TemplateMetadataPatch {
   // (synced/built-in) templates store it as a sync-safe override that shadows
   // the source's own list. Send [] to clear (override → revert to source's
   // projection; in-place → no projection at all).
+  developerValueSections?: ValueSection[];
   developerValues?: ValueField[];
 }
 
@@ -511,6 +521,7 @@ export interface EffectiveValuesResponse {
   // The template's developer-facing values projection (org override applied).
   // Rides this response so the seeding call sites need no extra round trip.
   // Omitted/empty when the template declares none.
+  developerValueSections?: ValueSection[];
   developerValues?: ValueField[];
 }
 

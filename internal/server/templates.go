@@ -70,7 +70,8 @@ type TemplateDetailDTO struct {
 	// set of Helm value paths the app-creation editor seeds from, leaving the rest
 	// of the chart/platform values out of the developer's way. Empty = no
 	// projection; the editor seeds from the full concise platform base.
-	DeveloperValues []ValueFieldDTO `json:"developerValues,omitempty"`
+	DeveloperValueSections []domain.ValueSection `json:"developerValueSections,omitempty"`
+	DeveloperValues        []ValueFieldDTO       `json:"developerValues,omitempty"`
 	// DeliveryMode is the template's default app delivery mode: "pipeline"
 	// (Kargo + promotion) or "direct" (deploy each env from values, no Kargo).
 	// "" means pipeline. The create wizard pre-selects this.
@@ -103,6 +104,7 @@ type TemplateImageDTO struct {
 // value path plus the metadata the editor renders as comments today and a form
 // will render as a control later.
 type ValueFieldDTO struct {
+	Section     string   `json:"section,omitempty"`
 	Path        string   `json:"path"`
 	Mirrors     []string `json:"mirrors,omitempty"`
 	Title       string   `json:"title,omitempty"`
@@ -492,6 +494,9 @@ func (th *templateHandler) handleDetail(w http.ResponseWriter, r *http.Request) 
 			}
 			// A curated developer-values projection (set from the UI on a read-only
 			// template) replaces the template's own.
+			if len(ov.DeveloperValueSections) > 0 {
+				dto.DeveloperValueSections = ov.DeveloperValueSections
+			}
 			if len(ov.DeveloperValues) > 0 {
 				dto.DeveloperValues = developerValuesOverrideToDTO(ov.DeveloperValues)
 			}
@@ -571,21 +576,22 @@ func (th *templateHandler) templateProvenance(ctx context.Context, name string) 
 
 func templateToDetail(t *tpl.Template) TemplateDetailDTO {
 	return TemplateDetailDTO{
-		Name:            t.Metadata.Name,
-		Version:         t.Metadata.Version,
-		Title:           t.Spec.Title,
-		Description:     t.Spec.Description,
-		Category:        t.Spec.Category,
-		Engine:          t.Spec.Engine.Type,
-		Inputs:          inputsToDTO(t.Spec.Inputs),
-		AdvancedInputs:  inputsToDTO(t.Spec.AdvancedInputs),
-		SecretInputs:    secretInputsToDTO(t.Spec.SecretInputs),
-		Presets:         presetsToDTO(t.Spec.Presets),
-		DefaultValues:   t.Spec.DefaultValues,
-		EnvValues:       t.Spec.EnvValues,
-		Images:          imagesToDTO(t.Spec.Images),
-		DeveloperValues: developerValuesToDTO(t.Spec.DeveloperValues),
-		DeliveryMode:    t.Spec.DeliveryMode,
+		Name:                   t.Metadata.Name,
+		Version:                t.Metadata.Version,
+		Title:                  t.Spec.Title,
+		Description:            t.Spec.Description,
+		Category:               t.Spec.Category,
+		Engine:                 t.Spec.Engine.Type,
+		Inputs:                 inputsToDTO(t.Spec.Inputs),
+		AdvancedInputs:         inputsToDTO(t.Spec.AdvancedInputs),
+		SecretInputs:           secretInputsToDTO(t.Spec.SecretInputs),
+		Presets:                presetsToDTO(t.Spec.Presets),
+		DefaultValues:          t.Spec.DefaultValues,
+		EnvValues:              t.Spec.EnvValues,
+		Images:                 imagesToDTO(t.Spec.Images),
+		DeveloperValueSections: t.Spec.DeveloperValueSections,
+		DeveloperValues:        developerValuesToDTO(t.Spec.DeveloperValues),
+		DeliveryMode:           t.Spec.DeliveryMode,
 	}
 }
 
@@ -674,6 +680,7 @@ func developerValuesToDTO(fields []tpl.ValueField) []ValueFieldDTO {
 	out := make([]ValueFieldDTO, len(fields))
 	for i, f := range fields {
 		out[i] = ValueFieldDTO{
+			Section:     f.Section,
 			Path:        f.Path,
 			Mirrors:     f.Mirrors,
 			Title:       f.Title,
@@ -697,6 +704,7 @@ func developerValuesFromDTO(dtos []ValueFieldDTO) []tpl.ValueField {
 	out := make([]tpl.ValueField, len(dtos))
 	for i, d := range dtos {
 		out[i] = tpl.ValueField{
+			Section:     d.Section,
 			Path:        d.Path,
 			Mirrors:     d.Mirrors,
 			Title:       d.Title,
@@ -720,6 +728,7 @@ func developerValuesToOverride(dtos []ValueFieldDTO) []domain.ValueFieldOverride
 	out := make([]domain.ValueFieldOverride, len(dtos))
 	for i, d := range dtos {
 		out[i] = domain.ValueFieldOverride{
+			Section:     d.Section,
 			Path:        d.Path,
 			Mirrors:     d.Mirrors,
 			Title:       d.Title,
@@ -743,6 +752,7 @@ func developerValuesOverrideToDTO(ovs []domain.ValueFieldOverride) []ValueFieldD
 	out := make([]ValueFieldDTO, len(ovs))
 	for i, o := range ovs {
 		out[i] = ValueFieldDTO{
+			Section:     o.Section,
 			Path:        o.Path,
 			Mirrors:     o.Mirrors,
 			Title:       o.Title,

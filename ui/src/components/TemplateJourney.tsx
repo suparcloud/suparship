@@ -123,7 +123,13 @@ export function UseTemplate({
   );
 }
 
-export function DeveloperPreview({ template }: { template: TemplateDetail }) {
+export function DeveloperPreview({
+  template,
+  editing,
+}: {
+  template: TemplateDetail;
+  editing?: boolean;
+}) {
   const draft = useContext(DraftContext);
   const [envs, setEnvs] = useState<string[]>([]);
   const [env, select] = useState("");
@@ -164,9 +170,11 @@ export function DeveloperPreview({ template }: { template: TemplateDetail }) {
       <p className="text-sm text-gray-600">
         {draft?.creating
           ? "Form trial only. Chart defaults become available after import."
-          : draft
-            ? "Test applied changes."
-            : "Test the saved template."}{" "}
+          : editing
+            ? "Test your unsaved form."
+            : draft
+              ? "Test applied changes."
+              : "Test the saved template."}{" "}
         Changes here are temporary. Deployment resolves platform variables and
         secret references.
       </p>
@@ -230,6 +238,7 @@ function FormTrial({
         <div className="min-w-0">
           {fields.length ? (
             <ProjectionForm
+              sections={template.developerValueSections}
               fields={fields}
               effectiveFull={base.values}
               overlay={overlay}

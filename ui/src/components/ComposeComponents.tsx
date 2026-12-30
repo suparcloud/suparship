@@ -20,6 +20,7 @@ import type {
   EffectiveValuesResponse,
   TemplateSummary,
   ValueField,
+  ValueSection,
 } from "../types";
 import { inferType,hasProjection, stringifyProjection } from "../lib/valuesProjection";
 import { setAtPath, deleteAtPath } from "../lib/valuesTree";
@@ -342,6 +343,7 @@ export function ComposeComponents({
   //     defaults (image, port, size) live in the chart layer that the concise base
   //     drops, so the projection has to read them from here. Fetched only for
   //     templates that declare a projection, so nothing else pays for it.
+  const [sections, setSections] = useState<Record<string, ValueSection[]>>({});
   const [projections, setProjections] = useState<Record<string, ValueField[]>>({});
   const [fullBases, setFullBases] = useState<
     Record<string, Record<string, unknown>>
@@ -400,6 +402,7 @@ export function ComposeComponents({
             // pull the chart-inclusive base too — that's where the projected keys'
             // real defaults live.
             const fields = res.developerValues ?? [];
+            setSections((prev) => ({ ...prev, [name]: res.developerValueSections ?? [] }));
             setProjections((prev) => ({ ...prev, [name]: fields }));
             if ((wizard || hasProjection(fields)) && !fetchedFull.current.has(k)) {
               fetchedFull.current.add(k);
@@ -817,7 +820,8 @@ export function ComposeComponents({
                                   </div>
                                 ) : (
                                   <ProjectionForm service={service}
-                                    key={`${i}:${env}`}
+                                    key={`${i}:${env}:${c.template}`}
+                                    sections={sections[c.template]}
                                     fields={fields}
                                     overlay={rowOverlay}
                                     effectiveFull={mergeOverlay(full, c.values)}

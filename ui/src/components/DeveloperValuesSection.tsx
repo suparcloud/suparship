@@ -1,3 +1,4 @@
+import { DeveloperPreview } from "./TemplateJourney";
 import { useContext } from "react";
 import { DraftContext } from "../components/TemplateDraft";
 import { useEffect, useMemo, useState } from "react";
@@ -15,6 +16,7 @@ import { getAtPath, stringifyWithLinePaths } from "../lib/valuesTree";
 import type {
   TemplateDetail as TemplateDetailType,
   ValueField,
+  ValueSection,
 } from "../types";
 
 // DeveloperValuesSection curates the template's developer-facing values
@@ -27,6 +29,7 @@ import type {
 // Row keeps every input as text so typing never fights coercion; toField()
 // converts to the wire shape on save.
 interface Row {
+  section?: string;
   path: string;
   mirrorsText: string;
   title: string;
@@ -49,6 +52,7 @@ function parseMirrors(text: string): string[] {
 
 function toRow(f: ValueField): Row {
   return {
+    section: f.section,
     path: f.path,
     mirrorsText: (f.mirrors ?? []).join(", "),
     title: f.title ?? "",
@@ -75,7 +79,10 @@ function scalarFromText(text: string): unknown {
 }
 
 function toField(r: Row): ValueField {
-  const f: ValueField = { path: r.path.trim() };
+  const f: ValueField = {
+    section: r.section || undefined,
+    path: r.path.trim(),
+  };
   const mirrors = parseMirrors(r.mirrorsText);
   if (mirrors.length > 0) f.mirrors = mirrors;
   if (r.title.trim()) f.title = r.title.trim();
@@ -136,6 +143,8 @@ function rowError(r: Row, all: Row[], i: number): string | null {
       .split(",")
       .map((o) => o.trim())
       .filter((o) => o !== "");
+    if (r.defaultText && !opts.includes(r.defaultText))
+      return "Select a default from the options";
     if (opts.length === 0) return "enum needs at least one option";
   }
   if (r.type === "number") {
@@ -180,6 +189,20 @@ export function DeveloperValuesSection({
   const draft = useContext(DraftContext);
   const inPlace = template.editable === true;
 
+  const [sections, setSections] = useState<ValueSection[]>(
+    template.developerValueSections ?? [],
+  );
+  function changeSection(index: number, patch: Partial<ValueSection>) {
+    setSections((current) =>
+      current.map((s, i) => (i === index ? { ...s, ...patch } : s)),
+    );
+  }
+  function moveSection(index: number, delta: number) {
+    const next = [...sections];
+    next.splice(index + delta, 0, ...next.splice(index, 1));
+    setSections(next);
+  }
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rows, setRows] = useState<Row[]>(
@@ -187,6 +210,7 @@ export function DeveloperValuesSection({
   );
 
   function reset() {
+    setSections(template.developerValueSections ?? []);
     setRows((template.developerValues ?? []).map(toRow));
     setEditing(false);
   }
@@ -207,7 +231,8 @@ export function DeveloperValuesSection({
   }
 
   const errors = rows.map((r, i) => rowError(r, rows, i));
-  const hasErrors = errors.some((e) => e !== null);
+  const hasErrors =
+    sections.some((s) => !s.title.trim()) || errors.some((e) => e !== null);
 
   async function saveList(list: ValueField[], successMsg: string) {
     setSaving(true);
@@ -215,6 +240,7 @@ export function DeveloperValuesSection({
       const updated = await (draft?.stage ?? updateTemplateMetadata)(
         template.name,
         {
+          developerValueSections: list.length ? sections : [],
           developerValues: list,
         },
       );
@@ -297,6 +323,7 @@ export function DeveloperValuesSection({
             onClick={() => {
               // Reseed from the latest template — another section's save may
               // have refreshed it since mount.
+              setSections(template.developerValueSections ?? []);
               setRows((template.developerValues ?? []).map(toRow));
               setEditing(true);
             }}
@@ -359,6 +386,7 @@ export function DeveloperValuesSection({
                 <tr>
                   <th className="py-1 pr-3 font-medium">Path</th>
                   <th className="py-1 pr-3 font-medium">Title</th>
+                  <th className="py-1 pr-3 font-medium">Section</th>
                   <th className="py-1 pr-3 font-medium">Type</th>
                   <th className="py-1 pr-3 font-medium">Required</th>
                   <th className="py-1 pr-3 font-medium">Default</th>
@@ -381,6 +409,11 @@ export function DeveloperValuesSection({
                       )}
                     </td>
                     <td className="py-1 pr-3">{f.title || "—"}</td>
+                    <td>
+                      {template.developerValueSections?.find(
+                        (s) => s.id === f.section,
+                      )?.title ?? "Basic"}
+                    </td>
                     <td className="py-1 pr-3">{f.type || "free-form"}</td>
                     <td className="py-1 pr-3">{f.required ? "yes" : "—"}</td>
                     <td className="py-1 pr-3 font-mono">
@@ -405,6 +438,90 @@ export function DeveloperValuesSection({
               projection — developers fall back to the full platform base.
             </p>
           )}
+          <div className="space-y-2 rounded-lg bg-gray-50 p-3 text-xs">
+            <h3 className="font-semibold">Sections</h3>
+            <p>
+              Basic fields stay visible. Removing a section moves its fields to
+              Basic.
+            </p>
+            {sections.map((s, i) => (
+              <div key={s.id} className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="Section title"
+                  className="rounded border bg-white p-2"
+                  placeholder="Section title"
+                  required
+                  value={s.title}
+                  onChange={(e) => changeSection(i, { title: e.target.value })}
+                />
+                <input
+                  aria-label="Section description"
+                  className="flex-1 rounded border bg-white p-2"
+                  placeholder="Description (optional)"
+                  value={s.description ?? ""}
+                  onChange={(e) =>
+                    changeSection(i, { description: e.target.value })
+                  }
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!s.expanded}
+                    onChange={(e) =>
+                      changeSection(i, { expanded: e.target.checked })
+                    }
+                  />{" "}
+                  Expanded by default
+                </label>
+                <button
+                  type="button"
+                  aria-label="Move section up"
+                  disabled={i === 0}
+                  onClick={() => moveSection(i, -1)}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move section down"
+                  disabled={i === sections.length - 1}
+                  onClick={() => moveSection(i, 1)}
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  className="text-red-700"
+                  onClick={() => {
+                    setSections(sections.filter((item) => item.id !== s.id));
+                    setRows(
+                      rows.map((row) =>
+                        row.section === s.id
+                          ? { ...row, section: undefined }
+                          : row,
+                      ),
+                    );
+                  }}
+                >
+                  Remove section
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="rounded border bg-white px-3 py-1"
+              onClick={() => {
+                let id = "section-" + (sections.length + 1);
+                while (sections.some((s) => s.id === id)) id += "-new";
+                setSections([...sections, { id, title: "", expanded: false }]);
+              }}
+            >
+              + Add section
+            </button>
+          </div>
+          <p className="text-xs text-gray-600">
+            Field defaults apply when the chart and platform provide no value.
+          </p>
           {rows.map((r, i) => (
             <div
               key={i}
@@ -442,9 +559,13 @@ export function DeveloperValuesSection({
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   className="rounded-md border border-gray-300 px-2 py-1 text-xs"
+                  aria-label="Field type"
                   value={r.type}
                   onChange={(e) =>
-                    setRow(i, { type: e.target.value as Row["type"] })
+                    setRow(i, {
+                      type: e.target.value as Row["type"],
+                      defaultText: "",
+                    })
                   }
                 >
                   {TYPE_OPTIONS.map((t) => (
@@ -461,12 +582,45 @@ export function DeveloperValuesSection({
                   />
                   required
                 </label>
-                <input
-                  className="w-36 rounded-md border border-gray-300 px-2 py-1 font-mono text-xs"
-                  placeholder="default"
-                  value={r.defaultText}
-                  onChange={(e) => setRow(i, { defaultText: e.target.value })}
-                />
+                <select
+                  aria-label="Field section"
+                  className="rounded-md border px-2 py-1 text-xs"
+                  value={r.section ?? ""}
+                  onChange={(e) => setRow(i, { section: e.target.value })}
+                >
+                  <option value="">Basic</option>
+                  {sections.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title || s.id}
+                    </option>
+                  ))}
+                </select>
+                {r.type === "boolean" || r.type === "enum" ? (
+                  <select
+                    aria-label="Default value"
+                    className="rounded-md border px-2 py-1 text-xs"
+                    value={r.defaultText}
+                    onChange={(e) => setRow(i, { defaultText: e.target.value })}
+                  >
+                    <option value="">No default</option>
+                    {(r.type === "boolean"
+                      ? ["true", "false"]
+                      : parseMirrors(r.optionsText)
+                    ).map((o) => (
+                      <option key={o}>{o}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    aria-label="Default value"
+                    type={r.type === "number" ? "number" : "text"}
+                    step="any"
+                    className="w-36 rounded-md border border-gray-300 px-2 py-1 font-mono text-xs"
+                    placeholder="default"
+                    value={r.defaultText}
+                    onChange={(e) => setRow(i, { defaultText: e.target.value })}
+                  />
+                )}
                 {r.type === "enum" && (
                   <input
                     className="min-w-48 flex-1 rounded-md border border-gray-300 px-2 py-1 font-mono text-xs"
@@ -553,6 +707,23 @@ export function DeveloperValuesSection({
             + Add field
           </button>
 
+          {rows.length > 0 && !hasErrors && (
+            <details onToggle={(e) => setPreviewOpen(e.currentTarget.open)}>
+              <summary className="cursor-pointer text-sm font-medium">
+                Preview form
+              </summary>
+              {previewOpen && (
+                <DeveloperPreview
+                  editing
+                  template={{
+                    ...template,
+                    developerValueSections: sections,
+                    developerValues: rows.map(toField),
+                  }}
+                />
+              )}
+            </details>
+          )}
           {!draft?.creating && (
             <ExposeValuesBrowser
               templateName={template.name}

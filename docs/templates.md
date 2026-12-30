@@ -214,6 +214,11 @@ A chart plus its platform overlays can carry far more than a developer should ha
 to read. `developerValues` declares the small, ordered subset that is theirs:
 
 ```yaml
+  developerValueSections:
+    - id: network
+      title: Networking
+      description: Configure the container listener
+      expanded: false
   developerValues:
     - path: image.repository                  # dotted Helm values path — the CHART's own shape
       title: Image Repository
@@ -221,12 +226,23 @@ to read. `developerValues` declares the small, ordered subset that is theirs:
       required: true
       description: Container image, e.g. ghcr.io/org/app
     - path: containerPort
+      section: network
+      default: 8080
       title: Port
       type: number
     - path: schedule                          # e.g. for a cronjob chart
       title: Schedule
       type: string
 ```
+
+Fields without a `section` stay visible above the sections. Sections appear in
+declaration order and start collapsed unless `expanded: true`. Each needs a
+unique `id` and a `title`. A section opens when a field fails validation.
+Collapsing it preserves edits and has no effect on deployment.
+
+A field's `default` is a form fallback when its path is absent from the effective
+values. Explicit values, including `false` and `0`, take precedence. To apply
+a value at deployment even when nobody edits the form, use `defaultValues`.
 
 The app-creation editor seeds from exactly these paths, prefilled with each key's
 current effective value. **Required** entries (and any whose effective value is

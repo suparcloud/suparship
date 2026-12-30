@@ -213,3 +213,31 @@ test("metadata edits always require publication", async ({page}) => {
   await expect(button(page, "Review publication")).toBeEnabled();
   expect(writes).toHaveLength(0);
 });
+
+test("builder previews and publishes a section with a typed default", async ({ page }) => {
+  const writes = await setup(page);
+  await page.goto(url);
+  await page.getByText("Edit in builder").click();
+  await button(page, "Form").click();
+  const editor = page.locator("#developer-values");
+  await button(editor, "Edit").click();
+  await button(editor, "+ Add section").click();
+  await editor.getByLabel("Section title").fill("Autoscaling");
+  await editor.getByLabel("Expanded by default").check();
+  await button(editor, "+ Add field").click();
+  await editor.getByPlaceholder(/values path/).fill("autoscaling.enabled");
+  await editor.getByLabel("Field type").selectOption("boolean");
+  await editor.getByLabel("Default value").selectOption("false");
+  await editor.getByLabel("Field section").selectOption({ label: "Autoscaling" });
+  await editor.getByText("Preview form").click();
+  await expect(button(editor, "Autoscaling")).toHaveAttribute("aria-expanded", "true");
+  await button(editor, "Apply to draft").click();
+  await button(page, "Review publication").click();
+  await button(page, "Publish template").click();
+  await expect(page.getByText("Availability and deletion")).toBeVisible();
+  const patch = JSON.parse(writes[0][1]);
+  expect(patch.developerValueSections[0]).toMatchObject({title:"Autoscaling",expanded:true});
+  expect(patch.developerValues[0]).toMatchObject({
+    section: patch.developerValueSections[0].id, default:false, type:"boolean",
+  });
+});

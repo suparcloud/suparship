@@ -41,6 +41,7 @@ import type {
   TemplateImage,
   TemplateSummary,
   ValueField,
+  ValueSection,
 } from "../types";
 import { declaredPaths, hasProjection, splitPath, stringifyProjection } from "../lib/valuesProjection";
 import { ProjectionForm } from "../components/ProjectionForm";
@@ -6196,6 +6197,7 @@ function ComponentValuesPanel({
   // The template's developer-facing values projection, and the chart-INCLUSIVE base
   // used only to prefill it (the projected keys' defaults live in the chart layer
   // that baseByScope drops). fullByScope is fetched only when a projection exists.
+  const [sections, setSections] = useState<ValueSection[]>([]);
   const [projection, setProjection] = useState<ValueField[]>([]);
   const [fullByScope, setFullByScope] = useState<
     Record<string, Record<string, unknown>>
@@ -6368,6 +6370,7 @@ function ComponentValuesPanel({
         // pull the chart-INCLUSIVE base for prefilling it — the projected keys'
         // real defaults live in the chart layer that skipChart drops above.
         const fields = res.developerValues ?? [];
+        setSections(res.developerValueSections ?? []);
         setProjection(fields);
         if ((!service && !hasProjection(fields)) || fullByScope[scope] !== undefined) return;
         const fullReq = appLevel
@@ -6722,6 +6725,7 @@ function ComponentValuesPanel({
             </div>
           ) : (
             <ProjectionForm
+              sections={sections}
               service={!!service}
               key={scope}
               fields={fields}

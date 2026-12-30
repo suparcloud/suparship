@@ -44,7 +44,8 @@ type EffectiveValuesDTO struct {
 	// base, so the developer sees the handful of keys that are theirs. Empty = no
 	// projection declared; callers keep today's full-base seeding. Rides this
 	// response so the seeding call sites need no extra round trip.
-	DeveloperValues []ValueFieldDTO `json:"developerValues,omitempty"`
+	DeveloperValueSections []domain.ValueSection `json:"developerValueSections,omitempty"`
+	DeveloperValues        []ValueFieldDTO       `json:"developerValues,omitempty"`
 }
 
 // chartDefaults reads the template's chart bundle (.tgz stored as a cluster
@@ -170,6 +171,7 @@ func effectiveValuesDTO(chartVals map[string]any, available bool, t *tpl.Templat
 		Interpolated:           false,
 		Layers:                 layers,
 		DiscoveredImages:       imagesToDTO(annotateDeclaredImages(chartimport.DetectImageMappings(values), effectiveTemplateImageSlots(t, ov))),
+		DeveloperValueSections: effectiveSections(t, ov),
 		DeveloperValues:        developerValuesToDTO(EffectiveDeveloperValues(t, ov)),
 	}
 }
@@ -382,6 +384,16 @@ func effectiveTemplateImageSlots(t *tpl.Template, ov *domain.TemplateOverride) [
 	return nil
 }
 
+func effectiveSections(t *tpl.Template, ov *domain.TemplateOverride) []domain.ValueSection {
+	if ov != nil && len(ov.DeveloperValueSections) > 0 {
+		return ov.DeveloperValueSections
+	}
+	if t != nil {
+		return t.Spec.DeveloperValueSections
+	}
+	return nil
+}
+
 // EffectiveDeveloperValues returns the developer-facing values projection — the org
 // override's DeveloperValues when set (it REPLACES the template's own list, so an
 // operator can curate a read-only synced template without editing its source), else
@@ -394,6 +406,7 @@ func EffectiveDeveloperValues(t *tpl.Template, ov *domain.TemplateOverride) []tp
 		out := make([]tpl.ValueField, len(ov.DeveloperValues))
 		for i, f := range ov.DeveloperValues {
 			out[i] = tpl.ValueField{
+				Section:     f.Section,
 				Path:        f.Path,
 				Mirrors:     f.Mirrors,
 				Title:       f.Title,
