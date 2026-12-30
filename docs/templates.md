@@ -257,8 +257,10 @@ This is a **view, not a permission boundary** — the editor offers a "Show all
 platform values" escape hatch and the API still accepts any key.
 
 Operators can curate the projection for a read-only synced/built-in template with
-`PATCH /api/v1/templates/{name}` (`developerValues`); it is stored sync-safe and
-REPLACES the template's own list.
+`PATCH /api/v1/templates/{name}`. Send `developerValueSections` and
+`developerValues` together when changing field assignments. Each supplied list
+replaces its source list and survives chart sync. Send both as empty arrays
+to return to the synced template's form.
 
 `path` is dotted, so it cannot express a key containing a dot — the same constraint
 `images[].tagKey` carries. A path resolving to a map projects that whole subtree.

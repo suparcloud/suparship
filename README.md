@@ -185,16 +185,17 @@ Runs the whole backend in-process with seeded demo data, so you can click throug
 the UI immediately.
 
 ```bash
-git clone https://github.com/suparcloud/suparship && cd suparship
+git clone --branch develop https://github.com/suparcloud/suparship && cd suparship
 cp .env.example .env          # SUPARSHIP_DEV_MODE=local; admin@local / admin123
 task dev                      # backend (fake) on :8080 + UI on :5173
 ```
 
-Open the UI and sign in with **`admin@local` / `admin123`**. Details in
+Open [the UI](http://localhost:5173) and sign in with **`admin@local` / `admin123`**. Details in
 [Local Fake Mode](#local-fake-mode-contributor-default).
 
 Want the real thing — a kind cluster with GitOps, CI, previews, and promotion,
-plus a **working demo app** to poke at? (macOS and Linux)
+plus a **working demo app** to poke at? On macOS or Linux, stop `task dev`
+with Ctrl+C first. Both modes use ports 5173 and 8080.
 
 ```bash
 task dev:dns          # once per machine: *.localhost → 127.0.0.1 (no-op if it already resolves)
@@ -400,13 +401,10 @@ custom dev identity.
 |----------|-------|
 | Login | `admin@local` / `admin123` |
 | Org | `default` — My Organization |
-| Project | `demo` — Demo Project |
-| Environments | `staging` (Order=1), `prod` (Order=2) — seeded from org config |
-| Templates | `web`, `worker`, `cronjob`, `postgres` (mirroring `examples/charts/`) |
-| Apps | `notes-web` (single `web` chart), `api-gateway` (composed) |
-| Preview | `pr-42` (on `notes-web`) |
-| Runtime status | `healthy` with fake ingress URLs |
-| Logs | Sample log lines (deterministic) |
+| Projects | API Gateway (three services) and Notes Web (one service) under the `demo` source project |
+| Environments | `staging` and `prod` |
+| Templates | Empty in fake mode. The [cluster demo](docs/try-suparship.md) seeds the example charts. |
+| Runtime status | Simulated data. Services may show **Not deployed** or **Unknown**. |
 
 All writes (new services, previews, etc.) are **in-memory only** and reset on
 the next restart.

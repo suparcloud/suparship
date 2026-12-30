@@ -1,31 +1,42 @@
 # Try suparship
 
-The fastest honest way to evaluate suparship: a real cluster on your laptop
-running the full golden path — Git push → CI → preview environments →
-staging → promotion to prod — on a working demo app. Works on **macOS** and
-**Linux** (Ubuntu/Debian and RHEL/CentOS/Fedora).
+Choose a local tour. For the current development UI and sectioned forms, use
+the `develop` branch. Run these commands once and use this checkout in both terminals.
 
-Two speeds:
+```bash
+git clone --branch develop https://github.com/suparcloud/suparship
+cd suparship
+```
 
-- **60 seconds, no cluster** — the UI with seeded data, backend in-process:
+## Explore the UI without Kubernetes
 
-  ```bash
-  git clone https://github.com/suparcloud/suparship && cd suparship
-  cp .env.example .env
-  task dev        # → http://localhost:5173  (admin@local / admin123)
-  ```
+Install Go (see [go.mod](../go.mod)), Node.js with npm and [Task](https://taskfile.dev/installation/).
+In a fresh checkout run the following commands.
 
-  Good for a feel of the surfaces; nothing actually deploys.
+```bash
+cp .env.example .env
+task dev
+```
 
-- **The real thing (~15 minutes)** — everything below.
+Open [suparship](http://localhost:5173) and sign in with `admin@local` and
+`admin123`. Open **API Gateway** to compare its three services, then **Notes Web**
+to see a single service. Fake mode has no template registry or running workloads.
+Changes reset on restart. Press **Ctrl+C** before switching to the cluster tour
+to release ports 5173 and 8080.
 
-## Prerequisites
+## Run Shipnotes on a local kind cluster
+
+Allow time for the first image pulls and CI builds. For just the React, FastAPI
+and Postgres app, use the [standalone Compose demo](https://github.com/suparcloud/suparship-demo/tree/develop#run-it-locally-no-kubernetes).
+
+### Prerequisites
 
 | Tool | macOS | Ubuntu / Debian | RHEL / CentOS / Fedora |
 |---|---|---|---|
 | Docker (rootful¹) | [OrbStack](https://orbstack.dev) or Docker Desktop | `docker.io` / [docker-ce](https://docs.docker.com/engine/install/) | [docker-ce](https://docs.docker.com/engine/install/) |
 | kind, ctlptl, tilt | `brew install kind tilt-dev/tap/ctlptl tilt-dev/tap/tilt` | release binaries / curl installers (links in the check below) | same |
 | kubectl, helm | `brew install kubectl helm` | vendor repos or release binaries | same |
+| Python 3 and Git | `brew install python git` | `python3 git` | `python3 git` |
 | Node.js (npm) | `brew install node` | `nodesource` / distro package | same |
 | htpasswd | preinstalled | `apache2-utils` | `httpd-tools` |
 | go-task | `brew install go-task` | [taskfile.dev/install](https://taskfile.dev/installation/) | same |
@@ -35,29 +46,36 @@ Two speeds:
 `task up` runs a preflight first and prints exactly what's missing with
 install links — you don't need to pre-check this table.
 
-## Start it
+### Start it
+
+Start Docker. In terminal 1, leave Tilt running.
 
 ```bash
-git clone https://github.com/suparcloud/suparship && cd suparship
-task dev:dns          # once per machine: *.localhost → 127.0.0.1
-                      # (no-op on distros where it already resolves)
-task up               # kind cluster + ArgoCD, Kargo, Gitea+CI, Vault, ingress,
-                      # registries + suparship itself (first run: a few minutes)
-task demo:shipnotes   # second terminal (or ▶ demo-shipnotes in the Tilt UI):
-                      # deploys the shipnotes demo end-to-end
+task dev:dns
+task up
 ```
 
-`task up` prints an endpoints table with every URL and credential (one dev
-password everywhere: **`admin123`**; suparship login **`admin@local`**). The
+Once the [Tilt dashboard](http://localhost:10350) shows the platform, Gitea,
+runner and template seed ready, run this in terminal 2 from the same checkout.
+
+```bash
+task demo:shipnotes
+```
+
+You can also trigger **demo-shipnotes** in Tilt. Use a dedicated local demo
+installation. The task seeds template overrides and writes demo configuration
+and credentials to the `demo/shipnotes` app, including on reruns.
+
+`task up` prints the local URLs and credentials. Sign in to suparship with
+**`admin@local` / `admin123`**. Gitea uses a separate account. The
 same table lives on the `endpoints` resource in the Tilt UI
 (<http://localhost:10350>) with clickable links.
 
 `task demo:shipnotes` mirrors the
 [shipnotes demo app](https://github.com/suparcloud/suparship-demo) (React +
-FastAPI + Postgres) into the local Gitea, wires its CI, waits for the first
+FastAPI + Postgres) from `develop` to the local Gitea `main` branch, wires CI, waits for the first
 image build, and creates it as a composed app — three components: `frontend`
-(routed), `api` (internal), `db` (stateful Postgres). It prints the tour when
-done.
+(routed), `api` (internal), `db` (stateful Postgres). It checks the staging frontend, API build and database read before printing the tour.
 
 ## The tour
 
@@ -66,40 +84,44 @@ done.
    through the api into Postgres, with `DATABASE_URL` delivered from Vault
    through the platform's secret contract — the app itself has zero
    platform-specific code.
-2. **The app in suparship** — <http://localhost:5173> → `demo` → `shipnotes`:
-   the environment pipeline, per-component status, deployments, logs.
-3. **Variables & secrets** — Settings → Variables & secrets: `POSTGRES_DB`
-   is an app *variable*; `DATABASE_URL`, `POSTGRES_USER`, and
-   `POSTGRES_PASSWORD` are Vault-backed *secrets* (values never shown, never
-   in git). The db component maps the credentials into its own curated
-   `shipnotes-db-config` / `shipnotes-db-secrets` objects — see the db card's
-   **Variables** panel — and its chart just `envFrom`s two names. Nothing
-   sensitive lives in chart values.
+2. **Explore the project** — open [Projects](http://localhost:5173) → **Shipnotes**.
+   Inspect the three services. Under **Variables & secrets**, look for
+   `POSTGRES_DB` and the Vault-backed `DATABASE_URL`, `POSTGRES_USER` and
+   `POSTGRES_PASSWORD`. The database receives its own mapped credentials.
+3. **Try the developer form** — open **Templates → web → Preview**.
+   The image repository and health check stay visible. **Networking** starts
+   expanded. Open **Runtime**, override replicas, collapse it and reopen it.
+   Check the override YAML, then reset the field. Preview changes are temporary.
+   In **Edit in builder → Form → Edit**, try changing **Expanded by default**
+   or a field default and open **Preview form**. Cancel to leave the template
+   unchanged. [Field defaults](templates.md#developervalues--the-values-projection)
+   apply only where chart and platform values are absent.
 4. **Preview environments** — open a PR in the Gitea mirror
    (<http://localhost:3000/gitops/suparship-demo>, `gitops` /
    `gitops-dev-only`): edit any file on a branch → open the PR → CI builds
    both images at `pr-<n>-<7sha>` and a preview appears at
    `http://pr-<n>.shipnotes-frontend.preview.localhost`. Every push re-points
-   it; closing the PR tears it down.
+   it. Closing the PR tears it down. See [preview routing](previews.md).
 5. **Staging follows main** — merge the PR: CI builds `main-<7sha>`, the
    app's Warehouse discovers the tag, and staging rolls to it (CD managed).
-6. **Promote to prod** — in the app UI hit **Promote** (staging → prod).
+6. **Promote to prod** — open **Shipnotes**, review the staging release and use **Promote** for prod once the release is eligible.
    <http://shipnotes-frontend.prod.localhost> then serves the *same immutable
    tag* — promotion moves the artifact, it never rebuilds.
-7. **Keep going** — per-component values and variables (the component cards),
-   rollback (re-promote a previous freight from the deployment history), the
-   Kargo UI's freight timeline (<http://localhost:8083>), ArgoCD's view of
-   the composed app (<http://localhost:8081>), and
-   [bring-your-own-charts](byo-charts.md) — that IS the model: every one of
-   the demo's components (the `web` chart behind frontend/api, the Postgres
-   behind db) is a plain Helm chart imported from `examples/charts/` via the
-   template registry, configured purely through its own values with
-   `((platform.*))` tokens.
+7. **Verify the rollout** — run the read-only checks below. Compare the two
+   build tags after promotion. You can also inspect [Kargo](http://localhost:8083)
+   and [Argo CD](http://localhost:8081).
+
+```bash
+hack/dev/check-shipnotes.sh
+hack/dev/check-shipnotes.sh http://shipnotes-frontend.prod.localhost
+```
 
 ## When something doesn't look right
 
 - **A `.localhost` URL doesn't resolve** → run `task dev:dns` once (the
   endpoints table warns about this).
+- **Missing build** — retry the matching main commit in [Gitea Actions](http://localhost:3000/gitops/suparship-demo/actions). Pushing an unchanged branch does not start CI.
+- **Staging check fails** — inspect `kubectl --context kind-suparship-dev -n shipnotes-staging get pods,ingress`, then repeat `hack/dev/check-shipnotes.sh`.
 - **CI runs sit queued** → re-trigger the `act-runner` resource in the Tilt
   UI.
 - **First runs are slow on purpose**: `task up` pulls images and installs
@@ -111,9 +133,10 @@ done.
 ## Tear it down
 
 ```bash
-task down            # stop the dev loop (keeps the cluster)
-task cluster:delete  # delete the cluster + local registry entirely
+task down  # remove Tilt workloads and keep the cluster
 ```
+
+Run `task cluster:delete` only to discard dev clusters, local registry and their data.
 
 When you're ready for a real install on your own cluster:
 [docs/install.md](install.md).

@@ -4,7 +4,7 @@
 # Usage:
 #   hack/preflight.sh local    # checks: go, npm
 #   hack/preflight.sh cluster  # checks: go, npm, kind, kubectl, helm
-#   hack/preflight.sh tilt     # checks: docker, ctlptl, tilt, kubectl, helm, npm, htpasswd
+#   hack/preflight.sh tilt     # checks: docker, ctlptl, tilt, kubectl, helm, npm, htpasswd, git, python3
 #
 # Exits 0 when all required tools are present.
 # Exits 1 and prints an install-hint table when any are missing.
@@ -49,6 +49,7 @@ if [ "$MODE" = "tilt" ]; then
   need kubectl  "https://kubernetes.io/docs/tasks/tools/"
   need helm     "https://helm.sh/docs/intro/install/"
   need htpasswd "macOS: preinstalled · Ubuntu/Debian: apache2-utils · RHEL/Fedora: httpd-tools"
+  need python3  "https://www.python.org/downloads/"
   need git      "https://git-scm.com/downloads"
 fi
 

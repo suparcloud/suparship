@@ -38,7 +38,7 @@ explicit `host-gateway` mapping (native Linux docker doesn't provide it).
 ## Quickstart
 
 ```bash
-git clone https://github.com/suparcloud/suparship.git
+git clone --branch develop https://github.com/suparcloud/suparship.git
 cd suparship
 task dev:dns   # once per machine: *.localhost → 127.0.0.1 (no-op if it already resolves)
 task up
@@ -256,10 +256,10 @@ task demo:shipnotes   # second terminal — or press ▶ on the demo-shipnotes
 [docs/try-suparship.md](../try-suparship.md)** — this section is the
 contributor's view of the machinery.
 
-The command is idempotent and does everything: mirrors
+The command mirrors
 [suparship-demo](https://github.com/suparcloud/suparship-demo) into the dev
 Gitea + wires its Gitea Actions CI, registers the example-charts template
-source (for the `postgres` template), waits for the first `main-<7sha>`
+source (for the `postgres` template), waits for both `main-<7sha>`
 images, creates the composed app (`frontend` external + `api` internal +
 `db` stateful) with CD managed and per-component image bindings, sets the
 `DATABASE_URL` app secret (Vault-backed), and prints the tour.
@@ -282,8 +282,11 @@ How the plumbing works (and what to check when it doesn't):
 - Job containers reach Gitea and the suparship API at
   `host.docker.internal` (native on Docker Desktop / OrbStack; the runner
   adds a `host-gateway` mapping for Linux).
-- `task demo:shipnotes` is idempotent — re-run it to push a fresh mirror or
-  rotate the CI token.
+- Rerunning `task demo:shipnotes` mints a new project token, updates the CI
+  secret, reseeds template overrides and writes the demo database settings.
+  It preserves an existing app definition and fast-forwards the mirror when
+  possible. Resolve divergent main branches before retrying. To check a
+  running demo without writing anything, run `hack/dev/check-shipnotes.sh`.
 
 ---
 

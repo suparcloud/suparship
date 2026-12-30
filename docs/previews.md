@@ -1,14 +1,16 @@
 # Previews
 
-A **preview** is an ephemeral, isolated deployment of an app — typically one per
-pull request or branch — that lets you exercise a change end-to-end before it
-reaches a stable environment. A preview gets its own namespace (default
-`{project}-{app}-preview-{name}`, e.g. `voiceai-api-preview-pr-42`; configurable
-per project — see below) and a deterministic URL
-(`http://{previewName}.{app}.preview.{baseDomain}`, only when the app exposes an
-HTTP route), runs at a single replica by default, and is **not** part of the
-staging → prod promotion chain (it has `Order = 0`). Delete it when the PR closes
-and it's gone — no lingering state.
+A **preview** is a temporary deployment for a pull request or branch.
+It gets a namespace such as `voiceai-api-preview-pr-42` and runs outside
+the staging → prod promotion chain. Delete the preview when the PR closes.
+
+The preview API returns an ordered `urls` array for exposed routes. A
+single-chart app uses `{previewName}.{app}.preview.{baseDomain}`. In a
+composed app, each exposed service enabled for previews gets its own host
+when the chart uses `((platform.routingHost))`. For example, the Shipnotes
+frontend for PR 42 uses `pr-42.shipnotes-frontend.preview.localhost`.
+Services appear in name order. A preview without an exposed service returns
+an empty array. Check the Ingress rules if your chart sets a custom domain.
 
 **Namespace pattern.** The preview namespace is configurable per project in
 **Project → Settings → Namespace patterns → Preview namespace**, or via
@@ -109,7 +111,7 @@ Charts can also branch on the platform token **`((platform.envType))`** (which i
 Open **Projects → your project → Previews → Create preview** → enter a preview name (e.g.
 `pr-42`), optionally pick a **Base env** and an **Image tag** (leave the tag
 blank to inherit the base env's image) → **Create**. The preview appears under
-the project's **Previews** tab and on the global [Previews](/previews) page.
+the project's **Previews** tab and on the global **Previews** (`/previews`) page.
 
 ### From the API
 
