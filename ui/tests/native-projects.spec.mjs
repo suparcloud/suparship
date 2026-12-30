@@ -288,6 +288,28 @@ test("workspace promotion only submits verified freight and the target",async ({
   await expect.poll(()=>payloads).toEqual([{targetEnvironment:"production",freight:"tested-build"}]);
 });
 
+test("late template values preserve the service name and duplicate warning", async ({page}) => {
+  await templateFixture(page, "native");
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/templates/*/effective-values**", async route => {
+    if (route.request().method() === "POST") await pending;
+    await route.fallback();
+  });
+  await page.goto("http://127.0.0.1:5188/projects/" + projectID + "/services/new");
+  const main = page.locator("main");
+  await main.getByText("Queue worker", {exact:true}).first().click();
+  await main.getByRole("button", {name:"Configure service"}).click();
+  const name = main.getByLabel("Service name");
+  await name.fill("api");
+  release();
+  await expect(main.getByRole("spinbutton", {name:"Replicas per cluster"})).toHaveValue("2");
+  await expect(name).toHaveValue("api");
+  await expect(main.getByText(/already has a service/)).toBeVisible();
+  await name.fill("queue");
+  await expect(main.getByText(/already has a service/)).toHaveCount(0);
+});
+
 test("project Add service opens a scoped creation page and an unpublished draft",async ({page})=>{
   const {writes}=await templateFixture(page,"native");
   const path="/projects/"+projectID;

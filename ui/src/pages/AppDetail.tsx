@@ -5711,7 +5711,11 @@ export function ComponentsTable({
             focusedIndex={addingService ? 0 : focusedManageIndex}
             templates={templates}
             components={addingService ? drafts.slice(components.length) : drafts}
-            onChange={addingService ? next=>setDrafts(prev=>[...prev.slice(0,components.length),...next]) : setDrafts}
+            onChange={addingService ? change => setDrafts(prev => {
+              const pending = prev.slice(components.length);
+              const next = typeof change === "function" ? change(pending) : change;
+              return next === pending ? prev : [...prev.slice(0, components.length), ...next];
+            }) : setDrafts}
             configVars={manageConfigVars}
             environments={addingService ? [baseName] : manageEnvs}
             // Open the canvas on the env selected in the page header (a preview

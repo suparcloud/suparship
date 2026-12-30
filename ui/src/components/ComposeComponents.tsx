@@ -298,7 +298,7 @@ export function ComposeComponents({
   focusedIndex?: number | null;
   templates: TemplateSummary[];
   components: ComponentDraft[];
-  onChange: (next: ComponentDraft[]) => void;
+  onChange: React.Dispatch<React.SetStateAction<ComponentDraft[]>>;
   configVars?: ConfigVariables | null;
   // The env scopes to edit values for. Create passes just the base deploy env
   // (e.g. ["staging"]); manage passes the app's stable envs. Values are per-env.
@@ -432,36 +432,40 @@ export function ComposeComponents({
   // that already carries values keeps the plain base ⊕ overlay seed — we never
   // rewrite work someone has already done.
   useEffect(() => {
-    let changed = false;
-    const next = components.map((c, i) => {
-      let text = c.envValuesText;
-      let mutated = false;
-      const fields = projections[c.template] ?? [];
-      const projected = hasProjection(fields) && !showAll[i];
-      for (const env of envs) {
-        const base = seedBaseFor(c, env);
-        if (!base) continue;
-        const stored = c.envValues[env] ?? {};
-        const cur = text[env] ?? "";
-        if (cur !== stringifyOverlay(stored)) continue; // edited or seeded
-        const full = fullBases[baseKey(c.template, env)];
-        const useProjection = projected && Object.keys(stored).length === 0;
-        if (useProjection && full === undefined) continue; // wait for the full base
-        const seeded = useProjection
-          ? stringifyProjection(mergeOverlay(full, c.values), fields)
-          : stringifyOverlay(mergeOverlay(base, stored));
-        if (seeded === cur) continue;
-        if (!mutated) {
-          text = { ...text };
-          mutated = true;
+    // A response can land between a keystroke and its React commit. Seed
+    // only untouched buffers on the latest draft, preserving subsequent edits.
+    onChange((current) => {
+      let changed = false;
+      const next = current.map((c, i) => {
+        let text = c.envValuesText;
+        let mutated = false;
+        const fields = projections[c.template] ?? [];
+        const projected = hasProjection(fields) && !showAll[i];
+        for (const env of envs) {
+          const base = seedBaseFor(c, env);
+          if (!base) continue;
+          const stored = c.envValues[env] ?? {};
+          const cur = text[env] ?? "";
+          if (cur !== stringifyOverlay(stored)) continue; // edited or seeded
+          const full = fullBases[baseKey(c.template, env)];
+          const useProjection = projected && Object.keys(stored).length === 0;
+          if (useProjection && full === undefined) continue; // wait for the full base
+          const seeded = useProjection
+            ? stringifyProjection(mergeOverlay(full, c.values), fields)
+            : stringifyOverlay(mergeOverlay(base, stored));
+          if (seeded === cur) continue;
+          if (!mutated) {
+            text = { ...text };
+            mutated = true;
+          }
+          text[env] = seeded;
         }
-        text[env] = seeded;
-      }
-      if (!mutated) return c;
-      changed = true;
-      return { ...c, envValuesText: text };
+        if (!mutated) return c;
+        changed = true;
+        return { ...c, envValuesText: text };
+      });
+      return changed ? next : current;
     });
-    if (changed) onChange(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conciseBases, fullBases, projections, showAll, components, envKey]);
 
@@ -484,7 +488,7 @@ export function ComposeComponents({
   }
 
   function update(i: number, patch: Partial<ComponentDraft>) {
-    onChange(components.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
+    onChange(current => current.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
   }
 
   // editRowValues applies a structural edit (the form's set/inherit fan-out) to
