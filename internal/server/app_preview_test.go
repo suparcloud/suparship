@@ -105,7 +105,10 @@ const testProject = "api"
 
 func TestCreateAppPreviewValid(t *testing.T) {
 	mux, ah, store := newTestAppPreviewMux(testProject)
-	store.addApp(previewTestAppForProject(testProject))
+	app := previewTestAppForProject(testProject)
+	app.Spec.BackfillComponentTemplates()
+	app.Spec.Components[0].ExposeMode = domain.ExposeExternal
+	store.addApp(app)
 
 	rec := postAppPreviewJSON(mux, sessionCookieFor(ah, "bob", "developer"), testProject, "my-app",
 		CreateAppPreviewRequest{Name: "PR-42"})
@@ -139,8 +142,8 @@ func TestCreateAppPreviewValid(t *testing.T) {
 	if dto.Status.Phase != domain.StatusNotDeployed {
 		t.Errorf("Status.Phase = %q, want %q", dto.Status.Phase, domain.StatusNotDeployed)
 	}
-	if dto.URLs == nil {
-		t.Error("URLs should be non-nil")
+	if len(dto.URLs) != 1 || dto.URLs[0] != "https://pr-42.my-app-web.preview.localhost" {
+		t.Errorf("expected web preview route, got %v", dto.URLs)
 	}
 }
 

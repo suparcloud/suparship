@@ -862,6 +862,20 @@ func (s AppSpec) ComposedComponents() []ComponentSpec {
 	return out
 }
 
+// PreviewComponents returns the ordered chart sources rendered for a composed preview.
+func (s AppSpec) PreviewComponents() []ComponentSpec {
+	var included []ComponentSpec
+	for _, c := range s.ComposedComponents() {
+		if c.Template != nil && c.EnabledInPreview() {
+			included = append(included, c)
+		}
+	}
+	return included
+}
+
+// ComponentRouteName is the instance name used for a composed service's host.
+func (a *App) ComponentRouteName(c ComponentSpec) string { return a.Name + "-" + c.Name }
+
 // StatefulComponents returns the composed components marked Stateful (name-sorted).
 // Each renders as its own prune-disabled ArgoCD Application rather than a source in
 // the shared multi-source Application.

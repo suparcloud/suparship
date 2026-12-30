@@ -3383,12 +3383,7 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 	// variable settings (app-wide ⊕ base env ⊕ preview band), so a component
 	// that extends or curates its variables in the base env does so in the
 	// preview too.
-	var included []domain.ComponentSpec
-	for _, c := range domain.AppForPreviewComponentEnvVars(app, preview.BaseEnv).Spec.ComposedComponents() {
-		if c.Template != nil && c.EnabledInPreview() {
-			included = append(included, c)
-		}
-	}
+	included := domain.AppForPreviewComponentEnvVars(app, preview.BaseEnv).Spec.PreviewComponents()
 	previewBand := app.Spec.EnvironmentDefaults[domain.PreviewOverrideKey]
 
 	// Platform values per component, computed up front: the first one doubles

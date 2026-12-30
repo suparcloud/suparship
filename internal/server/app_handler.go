@@ -1817,10 +1817,6 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 		return nil, nil, nil, false, fmt.Errorf("delete the preview before changing its base environment")
 	}
 
-	urls := []string{}
-	if inst.URL != "" {
-		urls = []string{inst.URL}
-	}
 	env = &domain.AppEnvironment{
 		AppName:     inst.AppName,
 		ProjectName: inst.ProjectName,
@@ -1828,7 +1824,7 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 		EnvType:     inst.EnvType,
 		BaseEnv:     baseEnv, // the stable env this preview clones (grouping + delete)
 		Namespace:   inst.Namespace,
-		URLs:        urls,
+		URLs:        previewResult.URLs,
 		Status:      inst.Status,
 	}
 	if existed {

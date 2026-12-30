@@ -56,6 +56,10 @@ type PreviewResult struct {
 	// and preview name.
 	Instance *domain.EnvironmentInstance
 
+	// URLs contains all exposed preview routes. Instance.URL retains the first
+	// route for callers that only support one link.
+	URLs []string
+
 	// ArgoApp is the generated ArgoCD Application manifest for this preview.
 	// Callers that commit to a GitOps repository should serialise this to
 	// YAML and write it to the gitops-output tree.
@@ -96,17 +100,22 @@ func CreatePreview(req PreviewRequest) (*PreviewResult, error) {
 
 	ns := domain.GeneratePreviewNamespaceFromPattern(req.App.Name, req.PreviewName, req.App.ProjectName, req.NamespacePattern)
 
-	// A preview gets a routing URL only when the app actually exposes an HTTP
-	// route — a worker/agent with no ingress (e.g. a LiveKit agent) gets none,
-	// so the UI shows no "Open" link. The host uses the base env's real domain
-	// (matching what the chart renders), not a fabricated localhost default.
-	url := ""
-	if AppHasIngressRoute(req.App) {
-		base := req.BaseDomain
-		if base == "" {
-			base = "localhost"
+	base := req.BaseDomain
+	if base == "" {
+		base = "localhost"
+	}
+	urls := []string{}
+	addRoute := func(name string) {
+		urls = append(urls, domain.GenerateURLWithDomain(name, req.PreviewName, domain.AppEnvPreview, base, req.Secure))
+	}
+	if req.App.Spec.IsComposed() {
+		for _, c := range req.App.Spec.PreviewComponents() {
+			if c.ExposeMode == domain.ExposeExternal || c.ExposeMode == domain.ExposeInternal {
+				addRoute(req.App.ComponentRouteName(c))
+			}
 		}
-		url = domain.GenerateURLWithDomain(req.App.Name, req.PreviewName, domain.AppEnvPreview, base, req.Secure)
+	} else if AppHasIngressRoute(req.App) {
+		addRoute(req.App.Name)
 	}
 
 	inst := &domain.EnvironmentInstance{
@@ -115,14 +124,18 @@ func CreatePreview(req PreviewRequest) (*PreviewResult, error) {
 		EnvType:     domain.AppEnvPreview,
 		EnvName:     req.PreviewName,
 		Namespace:   ns,
-		URL:         url,
 		Status:      domain.AppRuntimeStatus{Phase: domain.StatusNotDeployed},
+	}
+
+	if len(urls) > 0 {
+		inst.URL = urls[0]
 	}
 
 	argoApp := gitops.BuildArgoApplicationFromInstance(req.App, inst, req.BuildOpts)
 
 	return &PreviewResult{
 		Instance: inst,
+		URLs:     urls,
 		ArgoApp:  argoApp,
 	}, nil
 }

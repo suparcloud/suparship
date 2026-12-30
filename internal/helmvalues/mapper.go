@@ -160,7 +160,7 @@ func MapComponentPlatformValuesForEnv(
 	// org tier precedence) the app-level mapper already baked into BaseDomain.
 	// Only consumed when the component is exposed; overriding unconditionally
 	// keeps the context self-consistent.
-	instanceName := app.Name + "-" + comp.Name
+	instanceName := app.ComponentRouteName(comp)
 	platform.RoutingHost = stripScheme(domain.GenerateURLWithDomain(instanceName, envName, envType, platform.BaseDomain, false))
 	if app.Spec.CD.ManagedValidation() && envName == domain.ManagedValidationEnv {
 		platform.RoutingHost = domain.ValidationIdentity(app.ProjectName, secrets.DedupProjectPrefix(app.Name, comp.Name)) + "." + platform.BaseDomain
