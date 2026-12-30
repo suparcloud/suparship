@@ -74,8 +74,10 @@ same table lives on the `endpoints` resource in the Tilt UI
 `task demo:shipnotes` mirrors the
 [shipnotes demo app](https://github.com/suparcloud/suparship-demo) (React +
 FastAPI + Postgres) from `develop` to the local Gitea `main` branch, wires CI, waits for the first
-image build, and creates it as a composed app — three components: `frontend`
-(routed), `api` (internal), `db` (stateful Postgres). It checks the staging frontend, API build and database read before printing the tour.
+image build, and creates it as a composed app — four components: `frontend`
+(routed), `api` (internal), `worker` (background word counts), `db` (stateful Postgres). It checks the staging frontend, API build and database read before printing the tour.
+
+The seed keeps existing projects intact. Older three-service projects need the worker added separately. On a fresh install, if the first staging promotion fails because Argo CD has not discovered the applications yet, wait for discovery and retry the staging promotion in Kargo.
 
 ## The tour
 
@@ -85,7 +87,7 @@ image build, and creates it as a composed app — three components: `frontend`
    through the platform's secret contract — the app itself has zero
    platform-specific code.
 2. **Explore the project** — open [Projects](http://localhost:5173) → **Shipnotes**.
-   Inspect the three services. Under **Variables & secrets**, look for
+   Inspect the four services. Add a note and watch its word count appear. Open **worker → Logs** to see the batch size. Under **Variables & secrets**, look for
    `POSTGRES_DB` and the Vault-backed `DATABASE_URL`, `POSTGRES_USER` and
    `POSTGRES_PASSWORD`. The database receives its own mapped credentials.
 3. **Try the developer form** — open **Templates → web → Preview**.

@@ -261,7 +261,7 @@ The command mirrors
 Gitea + wires its Gitea Actions CI, registers the example-charts template
 source (for the `postgres` template), waits for both `main-<7sha>`
 images, creates the composed app (`frontend` external + `api` internal +
-`db` stateful) with CD managed and per-component image bindings, sets the
+`worker` using the API image + `db` stateful) with CD managed and per-component image bindings, sets the
 `DATABASE_URL` app secret (Vault-backed), and prints the tour.
 
 Tag scheme (deliberate): immutable, prefix + 7-char sha. There are **no

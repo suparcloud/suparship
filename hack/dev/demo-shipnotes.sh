@@ -8,7 +8,7 @@
 #      hack/dev/seed-example-charts.sh; Tilt's `seed-templates` resource
 #      normally already ran it)
 #   3. waits for CI's first main-<7sha> images in the local registry
-#   4. creates the composed `shipnotes` app (frontend + api + db) with CD
+#   4. creates the composed `shipnotes` app (frontend + api + worker + db) with CD
 #      managed and per-component image bindings
 #   5. sets the DATABASE_URL app secret
 #   6. prints the tour: browse staging, open a PR → preview, promote to prod
@@ -146,7 +146,7 @@ if [ "$app_code" = "200" ]; then
   ok "app $APP already exists — keeping its service definitions"
 else
   [ "$app_code" = 404 ] || die "checking app failed (HTTP $app_code)"
-  info "creating composed app $APP (frontend + api + db)..."
+  info "creating composed app $APP (frontend + api + worker + db)..."
   # Top-level heredoc (not inside $()): macOS bash 3.2 can't parse heredocs
   # nested in command substitution.
   python3 - "$MAIN_TAG" "$REGISTRY_HOST" >"$tmp/create.json" <<'PY'
@@ -195,6 +195,20 @@ frontend["values"]["securityContext"] = {
     "capabilities": {"add": ["CHOWN", "SETGID", "SETUID", "NET_BIND_SERVICE"]},
 }
 api = web("api", "demo/shipnotes-api", 8000, "/healthz", "disabled")
+# Share the API image and tag, but run the queue consumer without a Service.
+worker = {
+    "name": "worker", "type": "worker", "enabled": True, "exposeMode": "disabled",
+    "template": {"name": "worker"},
+    "values": {
+        "fullnameOverride": "shipnotes-worker",
+        "image": api["values"]["image"],
+        "command": ["python", "-m", "app.worker"],
+        "envFrom": {"secrets": ["((platform.secretName))"]},
+    },
+    "images": [dict(api["images"][0], name="worker")],
+    "inheritAppVars": False,
+    "envVars": [{"name": "DATABASE_URL", "fromSecret": "DATABASE_URL"}],
+}
 db = {
     "name": "db", "type": "worker", "enabled": True, "stateful": True,
     "inheritAppVars": False,
@@ -228,8 +242,8 @@ db = {
 print(json.dumps({
     "name": "shipnotes",
     "displayName": "Shipnotes",
-    "description": "Demo: React + FastAPI + Postgres through the whole golden path",
-    "components": [frontend, api, db],
+    "description": "React frontend, FastAPI backend, word count worker and Postgres",
+    "components": [frontend, api, worker, db],
     "cd": {"managed": True, "autoPromote": False},
 }))
 PY
