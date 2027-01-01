@@ -123,7 +123,7 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 }
 
 func shouldNotifySlack(cfg rbac.SlackIntegration, event cdNotification) bool {
-	return cfg.Enabled && (event.Kind == "preview-deleted" && event.Removal != nil && cfg.NotifyOnSuccess || event.Kind == "preview-warning" || (event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
+	return cfg.Enabled && (event.Kind == "preview-deleted" && event.Removal != nil || event.Kind == "preview-warning" || (event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
 }
 
 func postNotification(ctx context.Context, client *http.Client, endpoint, token string, payload any) ([]byte, error) {

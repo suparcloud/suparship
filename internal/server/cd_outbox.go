@@ -27,6 +27,7 @@ const cdOutboxLimit = 128
 const cdDeploymentGracePeriod = 10 * time.Minute
 
 type cdObservation struct {
+	LastHealthyPreview string `json:",omitempty"`
 	LastHealthyFreight string `json:",omitempty"`
 	Promotion          string
 	ContextID          string
@@ -167,7 +168,10 @@ func queueCD(state *cdOutbox, key string, app *domain.App, event cdNotification)
 	if _, exists := state.Pending[key]; !exists && len(state.Pending) >= cdOutboxLimit {
 		return false
 	}
-	if event.ContextID == "" {
+	// Removal needs its own channel post, independent of the deployment thread.
+	if event.Kind == "preview-deleted" {
+		event.ContextID = "removal/" + string(uuid.NewUUID())
+	} else if event.ContextID == "" {
 		event.ContextID = state.Observed[key].ContextID
 		if event.ContextID == "" {
 			event.ContextID = "deployment/" + string(uuid.NewUUID())
@@ -270,6 +274,19 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	// A stage can briefly lose readiness during reconciliation. Only a new
 	// healthy Freight merits a success. Delivered failures recover independently.
 	successChanged := previous.State != observation.state
+	if observation.event.Kind == "preview-status" && observation.healthy {
+		// A readiness dip or refreshed LastDeployed timestamp isn't a new attempt.
+		// Legacy leases lack an attempt timestamp, so use the release within the lease.
+		attempt := "release/" + observation.release
+		if t := observation.event.Timeline; t != nil {
+			attempt = "request/" + t.RequestedAt.UTC().Format(time.RFC3339Nano)
+		}
+		successChanged = attempt != previous.LastHealthyPreview
+		if previous.LastHealthyPreview == "" && strings.HasPrefix(previous.State, domain.StatusHealthy+"/") && previous.Release == observation.release && observation.event.Timeline == nil {
+			successChanged = false
+		}
+		next.LastHealthyPreview = attempt
+	}
 	if observation.kargoStage {
 		// Seed pre-upgrade records even if the first poll catches a transient dip.
 		if next.LastHealthyFreight == "" && previous.Release != "" && previous.State == "Steady/Healthy/"+previous.Release+"/false" {
@@ -555,15 +572,28 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 		ah.finishCDEntry(ctx, entry, fmt.Errorf("notification app unavailable"))
 		return
 	}
-	// A renewal or deletion can supersede a warning while a provider is down.
-	if entry.Event.Timeline != nil && entry.Event.Kind != "preview-deleted" && entry.Event.Timeline.PublishedAt != nil {
+	// Discard queued reports from deleted or superseded preview attempts.
+	published := entry.Event.Timeline != nil && entry.Event.Timeline.PublishedAt != nil
+	parts := strings.SplitN(entry.Key, "/", 4)
+	runtimeReport := len(parts) == 4 && parts[2] == "preview" && (entry.Event.Kind == "success" || entry.Event.Kind == "recovery" || entry.Event.Kind == "preview-status" || entry.Event.Kind == "failure" && entry.Event.Timeline == nil)
+	if entry.Event.Kind != "preview-deleted" && (published || runtimeReport) {
 		env, err := ah.appStore.GetAppEnvironment(deliveryCtx, entry.Project, entry.App, entry.Event.Environment)
 		var missing *domain.NotFoundError
 		if err != nil && !errors.As(err, &missing) {
 			ah.finishCDEntry(ctx, entry, err)
 			return
 		}
-		if env == nil || previewTimeline(env) == nil || !previewTimeline(env).RequestedAt.Equal(entry.Event.Timeline.RequestedAt) {
+		stale := env == nil
+		if !stale && entry.Event.PreviewCreatedAt != nil {
+			created := previewCreatedAt(env)
+			stale = created == nil || !created.Equal(*entry.Event.PreviewCreatedAt)
+		}
+		if !stale && published {
+			timeline := previewTimeline(env)
+			stale = timeline == nil || !timeline.RequestedAt.Equal(entry.Event.Timeline.RequestedAt)
+		}
+		if stale {
+			entry.SlackDelivered, entry.GitHubDelivered = true, true
 			ah.finishCDEntry(ctx, entry, nil)
 			return
 		}

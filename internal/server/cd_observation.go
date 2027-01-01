@@ -104,13 +104,16 @@ func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObs
 		detail += " · " + notificationDetail(env.Status.Diagnostics[0].Title)
 	}
 	event := cdNotification{SlackDetail: detail, Environment: env.EnvName, Tag: tag, PullRequest: env.PullRequest, URLs: env.URLs, Message: message}
+	deployed := env.Status.LastDeployed
 	if env.EnvType == domain.AppEnvPreview {
+		// Preview attempts are identified by the timeline or legacy release tag.
+		deployed = ""
 		event.Kind = "preview-status"
 		event.PreviewCreatedAt = previewCreatedAt(env)
 		event.Timeline = timeline
 		event.Message += leaseMessage(env)
 	}
-	return cdLiveObservation{app: app, key: notificationKey(app, event), state: env.Status.Phase + "/" + tag + "/" + env.Status.LastDeployed + suffix, release: tag, event: event, failed: failed, healthy: healthy}
+	return cdLiveObservation{app: app, key: notificationKey(app, event), state: env.Status.Phase + "/" + tag + "/" + deployed + suffix, release: tag, event: event, failed: failed, healthy: healthy}
 }
 
 func notificationDetail(value string) string {

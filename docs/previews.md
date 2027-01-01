@@ -218,7 +218,7 @@ Send a Developer-authorized POST to `/api/v2/projects/{projectID}/previews` with
 
 Omitting services on creation selects all eligible services. Subsequent requests preserve membership. Change the selection by deleting and recreating the preview. To renew, POST `{"duration":"24h"}` to `/api/v2/projects/{projectID}/previews/pr-42/extend`. An empty object uses the organization default. The app-scoped v1 endpoints support the same fields and extension suffix.
 
-The preview card shows elapsed time from the request through GitOps publication, Argo CD sync and workload readiness. Polling can delay observations. Redeploying starts a new deployment timer and preserves the original preview creation time. GitHub and Slack show timing snapshots.
+The preview card shows elapsed time from the request through GitOps publication, Argo CD sync and workload readiness. Polling can delay observations. Redeploying starts a new deployment timer and preserves the original preview creation time. GitHub and Slack show timing snapshots. When success alerts are enabled, Slack announces readiness once per deployment attempt. With Slack enabled, removal gets a separate channel post even when success alerts are off.
 
 For a linked PR, SuparShip updates one status comment throughout the preview’s lifetime. Removal leaves the deployment comment intact and posts a separate summary with the preview lifetime and cleanup request duration. Cleanup timing ends when SuparShip finishes GitOps and lease removal, before Argo CD necessarily finishes pruning.
 

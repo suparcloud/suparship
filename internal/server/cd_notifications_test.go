@@ -63,8 +63,8 @@ func TestSlackNotificationPolicy(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		for _, success := range []bool{false, true} {
 			for _, kind := range []string{"configuration-requested", "failure", "recovery", "success", "promotion", "image-build", "preview-published", "preview-deleted"} {
-				want := enabled && (kind == "configuration-requested" || kind == "failure" || kind == "recovery" || (success && kind == "success"))
-				if got := shouldNotifySlack(rbac.SlackIntegration{Enabled: enabled, NotifyOnSuccess: success}, cdNotification{Kind: kind}); got != want {
+				want := enabled && (kind == "preview-deleted" || kind == "configuration-requested" || kind == "failure" || kind == "recovery" || (success && kind == "success"))
+				if got := shouldNotifySlack(rbac.SlackIntegration{Enabled: enabled, NotifyOnSuccess: success}, cdNotification{Kind: kind, Removal: &previewRemoval{}}); got != want {
 					t.Fatalf("enabled=%v success=%v kind=%s", enabled, success, kind)
 				}
 			}
