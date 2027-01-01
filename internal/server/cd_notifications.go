@@ -213,20 +213,15 @@ func upsertPreviewComment(ctx context.Context, client *http.Client, repository, 
 	}
 	if event.Kind == "preview-deleted" {
 		event.URLs = nil
-		archived := event
-		archived.Removal = nil
-		archived.Message = "Preview removed. Links are no longer available."
-		if err := writePreviewComment(ctx, client, repository, token, event.PullRequest, marker, githubNotification(app, archived), false); err != nil {
-			return err
-		}
+		// Keep the deployment record intact, including its original links.
 		marker = strings.Replace(marker, "suparship-preview:", "suparship-removed:", 1)
 		event.Timeline = nil
 		event.Message = ""
 	}
-	return writePreviewComment(ctx, client, repository, token, event.PullRequest, marker, githubNotification(app, event), true)
+	return writePreviewComment(ctx, client, repository, token, event.PullRequest, marker, githubNotification(app, event))
 }
 
-func writePreviewComment(ctx context.Context, client *http.Client, repository, token string, pr int, marker, text string, create bool) error {
+func writePreviewComment(ctx context.Context, client *http.Client, repository, token string, pr int, marker, text string) error {
 	body := marker + "\n" + text
 	// A public marker alone is not proof of ownership: PR participants can copy
 	// it. Only update comments belonging to the configured integration account.
@@ -266,9 +261,6 @@ func writePreviewComment(ctx context.Context, client *http.Client, repository, t
 			}
 		}
 		if len(comments) < 100 {
-			if !create {
-				return nil
-			}
 			_, err := postNotification(ctx, client, endpoint, token, map[string]string{"body": body})
 			return err
 		}

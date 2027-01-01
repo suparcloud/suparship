@@ -115,12 +115,13 @@ func TestPreviewRemovalCommentRetry(t *testing.T) {
 		}
 	}
 	send()
+	original := comments[0]["body"].(string)
 	event.Kind = "preview-deleted"
 	event.Actor = "alice"
 	event.Removal = &previewRemoval{Started: created.Add(time.Hour), Finished: created.Add(time.Hour + 14*time.Second), Services: []string{"web"}}
 	send()
 	send()
-	if fmt.Sprint(writes) != "[POST PATCH POST]" || strings.Contains(fmt.Sprint(comments), "preview.example.org") {
+	if fmt.Sprint(writes) != "[POST POST]" || len(comments) != 2 || comments[0]["body"] != original || !strings.Contains(original, "preview.example.org") || strings.Contains(comments[1]["body"].(string), "preview.example.org") {
 		t.Fatal(writes, comments)
 	}
 	body := comments[1]["body"].(string)

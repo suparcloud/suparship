@@ -220,7 +220,7 @@ Omitting services on creation selects all eligible services. Subsequent requests
 
 The preview card shows elapsed time from the request through GitOps publication, Argo CD sync and workload readiness. Polling can delay observations. Redeploying starts a new deployment timer and preserves the original preview creation time. GitHub and Slack show timing snapshots.
 
-For a linked PR, SuparShip updates one status comment throughout the preview’s lifetime. Removal retires the links in that comment and posts a separate summary with the preview lifetime and cleanup request duration. Cleanup timing ends when SuparShip finishes GitOps and lease removal, before Argo CD necessarily finishes pruning.
+For a linked PR, SuparShip updates one status comment throughout the preview’s lifetime. Removal leaves the deployment comment intact and posts a separate summary with the preview lifetime and cleanup request duration. Cleanup timing ends when SuparShip finishes GitOps and lease removal, before Argo CD necessarily finishes pruning.
 
 The server checks leases every minute. Within the final hour it queues a GitHub reminder for linked PRs and a Slack warning when enabled. A renewal schedules another warning for the new deadline. At expiry the server requests GitOps removal and retries failed cleanup. Argo CD pruning is asynchronous. The preview disappearing from SuparShip does not confirm that all cluster resources have terminated.
 
