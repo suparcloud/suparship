@@ -19,7 +19,7 @@ def main():
     nfs.add_argument("--export", required=True)
     efs = providers.add_parser("efs")
     efs.add_argument("--filesystem", required=True)
-    efs.add_argument("--access-point", required=True, help="dedicated preview access point")
+    efs.add_argument("--access-point", required=True, help="approved EFS access point")
     azure = providers.add_parser("azure-files")
     azure.add_argument("--resource-group", required=True)
     azure.add_argument("--account", required=True)

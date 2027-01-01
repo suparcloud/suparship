@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -1423,4 +1424,18 @@ func (h *PublisherHolder) ProjectCleanup(ctx context.Context, name, action, revi
 		return gitops.DeletionPlan{}, fmt.Errorf("publisher does not support safe cleanup")
 	}
 	return cleaner.ProjectCleanup(ctx, name, action, revision)
+}
+
+type sharedPublisher interface {
+	PublishSharedBinding(context.Context, string, *corev1.PersistentVolume, *corev1.PersistentVolumeClaim) error
+}
+
+func (h *PublisherHolder) PublishSharedBinding(ctx context.Context, ref string, pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim) error {
+	h.mu.RLock()
+	p, ok := h.p.(sharedPublisher)
+	h.mu.RUnlock()
+	if !ok {
+		return errors.New("GitOps publisher unavailable")
+	}
+	return p.PublishSharedBinding(ctx, ref, pv, pvc)
 }

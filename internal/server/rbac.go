@@ -449,6 +449,8 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 			mux.HandleFunc(route, rh.auth.requireAuth(rh.handleProductCatalog))
 		}
 		mux.HandleFunc("GET /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleViewer, rh.appHandler.handleListAppPreviews))
+		mux.HandleFunc("GET /api/v2/projects/{projectID}/preview-storage", rh.projectPreviews(rbac.RoleProjectAdmin, rh.discoverSharedStorage))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/preview-storage/approve", rh.projectPreviews(rbac.RoleProjectAdmin, rh.requireOrgAdmin(rh.appHandler.approveSharedStorage)))
 		mux.HandleFunc("POST /api/v2/projects/{projectID}/preview-storage", rh.projectPreviews(rbac.RoleProjectAdmin, rh.appHandler.handlePreviewStorage))
 		mux.HandleFunc("POST /api/v2/projects/{projectID}/services/{serviceID}/preview-settings", rh.projectPreviews(rbac.RoleProjectAdmin, rh.appHandler.handleServicePreviewSettings))
 		mux.HandleFunc("POST /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleCreateAppPreview))

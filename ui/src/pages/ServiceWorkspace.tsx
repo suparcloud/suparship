@@ -310,7 +310,7 @@ export function ServiceWorkspace({
           </section>
         )}
         {project.canManage && app && isPVC && env.envType !== "preview" && (
-          <PreviewStorage key={service.id} projectID={project.id}
+          <PreviewStorage key={service.id} projectID={project.id} environments={envs.filter(e=>e.envType==="staging").map(e=>e.envName)}
             service={storageOwner} owner={app.project+"/"+app.name}
             saved={app.previewStorage?.[storageOwner]??[]} reload={reload} />
         )}

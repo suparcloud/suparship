@@ -1377,6 +1377,22 @@ test("service settings save preview storage separately from stable releases", as
   await expect(form.getByText(/private directory/)).toBeVisible();
   await form.getByLabel("Storage strategy").selectOption("shared-read-write");
   await expect(form.getByText(/Every preview can change/)).toBeVisible();
+  let approval;
+  await page.route("**/preview-storage/approve",route=>{
+    approval=route.request().postDataJSON();
+    return route.fulfill({json:{approved:true}});
+  });
+  await page.route("**/preview-storage?*",route=>route.fulfill({json:{source:"demo/worker",driver:"efs.csi.aws.com",capacity:"5Gi",namespace:"shipnotes-previews",claim:"files",status:"Bound",...(!approval?{approvalID:"reviewed",canApprove:true,volume:"pvc-demo"}:{})}}));
+  await form.getByLabel("Binding").selectOption("staging");
+  await expect(form.getByText(/efs.csi.aws.com/)).toBeVisible();
+  await form.getByRole("button",{name:"Approve and save preview storage"}).click();
+  expect(saved).toBeUndefined();
+  expect(approval).toBeUndefined();
+  await form.getByLabel(/I approve preview writes/).check();
+  await form.getByRole("button",{name:"Approve and save preview storage"}).click();
+  await expect(form.getByRole("status")).toHaveText("Saved for new previews.");
+  expect(saved).toEqual({service:"worker",approveWrites:true,mounts:[{mode:"shared-read-write",sourceEnv:"staging"}]});
+  expect(approval).toEqual({service:"worker",sourceEnv:"staging",mode:"shared-read-write",approvalID:"reviewed",approveWrites:true});
   await form.getByLabel("Storage strategy").selectOption("shared-read-only");
   await form.getByLabel("Preview namespace").fill("demo-previews");
   await form.getByLabel("Existing RWX claim").fill("files");

@@ -83,6 +83,7 @@ export interface PreviewDependency {
 }
 
 export interface PreviewMount {
+  sourceEnv?: string;
   resource?: string;
   name: string;
   mountPath: string;

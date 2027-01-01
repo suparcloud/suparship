@@ -10,11 +10,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 )
 
 var errPreviewStorage = errors.New("preview storage")
@@ -23,8 +27,9 @@ var errPreviewStorage = errors.New("preview storage")
 // request writable access or change the storage class at deployment time.
 func (ah *appHandler) handlePreviewStorage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Service string                `json:"service"`
-		Mounts  []domain.PreviewMount `json:"mounts"`
+		ApproveWrites bool                  `json:"approveWrites"`
+		Service       string                `json:"service"`
+		Mounts        []domain.PreviewMount `json:"mounts"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
 	dec.DisallowUnknownFields()
@@ -43,7 +48,20 @@ func (ah *appHandler) handlePreviewStorage(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, 422, errorResponse{Error: "choose a PVC service and at most one storage strategy"})
 		return
 	}
-	for _, m := range req.Mounts {
+	for i, m := range req.Mounts {
+		if m.SourceEnv != "" {
+			if !m.Shared() || m.Mode == domain.PreviewSharedRW && !req.ApproveWrites || m.Name != "" || m.MountPath != "" || m.Resource != "" || m.SourceClaim != "" || m.Size != "" || m.StorageClass != "" {
+				writeJSON(w, 422, errorResponse{Error: "Select shared storage and explicitly approve any writes"})
+				return
+			}
+			info, err := ah.sharedStorage(r.Context(), app, req.Service, m.SourceEnv, m.Mode, true)
+			if err != nil {
+				writeJSON(w, 422, errorResponse{Error: err.Error()})
+				return
+			}
+			m.Namespace, m.Claim = info.Namespace, info.Claim
+			req.Mounts[i] = m
+		}
 		if m.Name != "" || m.MountPath != "" || m.Resource != "" || m.SourceClaim != "" || m.ValidatePolicy() != nil {
 			writeJSON(w, 422, errorResponse{Error: "invalid PVC preview policy. Check the storage class and capacity or shared claim and namespace."})
 			return
@@ -84,28 +102,9 @@ func (ah *appHandler) checkPreviewStorage(ctx context.Context, a *domain.App, ba
 	if lease == nil || len(lease.Storage) == 0 {
 		return nil
 	}
-	client := ah.kubeClient
-	if ah.orgProvider != nil {
-		org, err := ah.orgProvider.GetOrg(ctx)
-		if err != nil || org == nil {
-			return fmt.Errorf("%w: cannot resolve cluster", errPreviewStorage)
-		}
-		for _, e := range org.Environments {
-			if e.Name != base || e.EffectiveClusterRef() == "" {
-				continue
-			}
-			if ah.clusterPool == nil {
-				return fmt.Errorf("%w: cluster unavailable", errPreviewStorage)
-			}
-			client, err = ah.clusterPool.Get(ctx, e.EffectiveClusterRef())
-			if err != nil {
-				return fmt.Errorf("%w: cluster unavailable", errPreviewStorage)
-			}
-			break
-		}
-	}
-	if client == nil {
-		return fmt.Errorf("%w: workload cluster unavailable", errPreviewStorage)
+	client, _, err := ah.storageClient(ctx, a, base)
+	if err != nil {
+		return err
 	}
 	for service, mounts := range lease.Storage {
 		if err := domain.ValidatePreviewMounts(mounts); err != nil {
@@ -122,10 +121,37 @@ func (ah *appHandler) checkPreviewStorage(ctx context.Context, a *domain.App, ba
 				}
 				continue
 			}
+			if m.SourceEnv != "" && m.SourceEnv != base {
+				return fmt.Errorf("%w: select %s as the base environment for %s", errPreviewStorage, m.SourceEnv, m.Resource)
+			}
 			if ns != m.Namespace {
 				return fmt.Errorf("%w: %s requires namespace %s", errPreviewStorage, service, m.Namespace)
 			}
-			claim, err := client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, m.Claim, metav1.GetOptions{})
+			var claim *corev1.PersistentVolumeClaim
+			if m.SourceEnv != "" {
+				err = wait.PollUntilContextTimeout(ctx, time.Second, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+					var getErr error
+					claim, getErr = client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, m.Claim, metav1.GetOptions{})
+					if apierrors.IsNotFound(getErr) {
+						return false, nil
+					}
+					if getErr != nil {
+						return false, getErr
+					}
+					if claim.Spec.VolumeName != m.Claim || claim.DeletionTimestamp != nil || claim.Status.Phase == corev1.ClaimLost {
+						return false, fmt.Errorf("invalid destination binding")
+					}
+					return claim.Status.Phase == corev1.ClaimBound, nil
+				})
+				if errors.Is(err, context.DeadlineExceeded) {
+					return fmt.Errorf("%w: waiting for GitOps binding %s/%s. Check Argo CD and retry once Bound", errPreviewStorage, ns, m.Claim)
+				}
+				if err != nil {
+					return fmt.Errorf("%w: cannot verify %s/%s: %v", errPreviewStorage, ns, m.Claim, err)
+				}
+			} else {
+				claim, err = client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, m.Claim, metav1.GetOptions{})
+			}
 			if err != nil || claim.DeletionTimestamp != nil || claim.Status.Phase != corev1.ClaimBound || !slices.Contains(claim.Status.AccessModes, corev1.ReadWriteMany) || claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode == corev1.PersistentVolumeBlock {
 				return fmt.Errorf("%w: %s must be a bound ReadWriteMany filesystem claim", errPreviewStorage, m.Claim)
 			}
@@ -136,4 +162,26 @@ func (ah *appHandler) checkPreviewStorage(ctx context.Context, a *domain.App, ba
 		}
 	}
 	return nil
+}
+
+func (ah *appHandler) storageClient(ctx context.Context, a *domain.App, base string) (kubernetes.Interface, string, error) {
+	if ah.orgProvider == nil && ah.kubeClient != nil {
+		return ah.kubeClient, "", nil
+	}
+	if ah.orgProvider == nil || ah.clusterPool == nil {
+		return nil, "", fmt.Errorf("%w: workload cluster unavailable", errPreviewStorage)
+	}
+	org, err := ah.orgProvider.GetOrg(ctx)
+	if err != nil || org == nil {
+		return nil, "", fmt.Errorf("%w: cannot resolve cluster", errPreviewStorage)
+	}
+	ref, err := org.PreviewTarget(a, base)
+	if err != nil || ref == "" {
+		return nil, "", fmt.Errorf("%w: cannot resolve preview target for %s", errPreviewStorage, base)
+	}
+	client, err := ah.clusterPool.Get(ctx, ref)
+	if err != nil || client == nil {
+		return nil, "", fmt.Errorf("%w: cluster %s unavailable", errPreviewStorage, ref)
+	}
+	return client, ref, nil
 }

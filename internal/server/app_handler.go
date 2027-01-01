@@ -1816,6 +1816,15 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	if !a.Spec.CanPreview() {
 		return nil, nil, nil, false, fmt.Errorf("app %q: %w", a.Name, errPreviewsDisabled)
 	}
+	if namespacePattern == "" && a.RenderingPreview != nil {
+		for _, mounts := range a.RenderingPreview.Storage {
+			for _, m := range mounts {
+				if m.Shared() {
+					namespacePattern = "{app}-previews"
+				}
+			}
+		}
+	}
 	previewResult, err := domainapp.CreatePreview(domainapp.PreviewRequest{
 		App:              a,
 		PreviewName:      previewName,

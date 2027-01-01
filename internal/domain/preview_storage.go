@@ -12,6 +12,7 @@ import (
 // PreviewMount describes a volume slot on a consuming workload. The storage
 // service itself never needs to run as part of a PR.
 type PreviewMount struct {
+	SourceEnv    string `json:"sourceEnv,omitempty" yaml:"sourceEnv,omitempty"`
 	Resource     string `json:"resource,omitempty" yaml:"resource,omitempty"`
 	SourceClaim  string `json:"sourceClaim,omitempty" yaml:"sourceClaim,omitempty"`
 	Name         string `json:"name,omitempty" yaml:"name,omitempty"`

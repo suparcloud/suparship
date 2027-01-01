@@ -2262,6 +2262,32 @@ func (a *gitOpsPublisherAdapter) buildPreviewSpec(ctx context.Context, app *doma
 		org, _ = a.orgProvider.GetOrg(ctx)
 	}
 
+	if len(app.Spec.EnvironmentDefaults[baseEnv].TargetClusters) > 0 {
+		if org == nil {
+			return gitops.PreviewPublishSpec{}, fmt.Errorf("cannot resolve project preview cluster")
+		}
+		ref, err := org.PreviewTarget(app, baseEnv)
+		if err != nil {
+			return gitops.PreviewPublishSpec{}, err
+		}
+		targets := selectClusterTargets(res.allClusters, []string{ref})
+		if len(targets) != 1 || targets[0].Server == "" {
+			return gitops.PreviewPublishSpec{}, fmt.Errorf("cannot resolve preview cluster %s", ref)
+		}
+		res.clusterServer = targets[0].Server
+		if targets[0].BaseDomain != "" {
+			res.baseDomain = targets[0].BaseDomain
+		}
+		// Use the same target for secret scopes and cluster values without changing the org.
+		local := *org
+		local.Environments = append([]rbac.OrgEnvironment(nil), org.Environments...)
+		for i, e := range local.Environments {
+			if e.Name == baseEnv {
+				local.Environments[i].ActiveClusterRef = ref
+			}
+		}
+		org = &local
+	}
 	// Reuse the stable-env secret wiring for the base env (resolves ClusterRef +
 	// global/env/project/stack ScopeKeys and ensures their items exist), then add
 	// the preview bands on top.
@@ -3468,4 +3494,15 @@ func (a *gitOpsPublisherAdapter) serviceSecretKeys(ctx context.Context, org *rba
 		}
 	}
 	return nil
+}
+
+func (a *gitOpsPublisherAdapter) PublishSharedBinding(ctx context.Context, ref string, pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim) error {
+	if ref == "" || a.clusterStore == nil {
+		return fmt.Errorf("source environment needs a registered cluster")
+	}
+	cluster, err := a.clusterStore.GetCluster(ctx, ref)
+	if err != nil || cluster == nil || cluster.APIServer == "" {
+		return fmt.Errorf("cannot resolve source cluster %s", ref)
+	}
+	return a.inner.PublishSharedBinding(ctx, cluster.APIServer, pv, pvc)
 }
