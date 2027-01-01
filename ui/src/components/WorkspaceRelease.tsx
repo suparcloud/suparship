@@ -6,6 +6,7 @@ export type ReleaseContext = {
   projectId: string;
   previewsOnly?: boolean;
   previews?: AppEnvironmentSummary[];
+  canManage?: boolean;
   previewService?: string;
   previewPolicy?: {defaultHours:number;maxHours:number};
   app: Details;

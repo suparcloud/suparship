@@ -2379,7 +2379,15 @@ func (a *gitOpsPublisherAdapter) buildPreviewSpec(ctx context.Context, app *doma
 		templatePreviewValues = helmvalues.DeepMerge(templatePreviewValues, helmvalues.DeepCopyMap(tmplOv.PreviewDefaultValues))
 	}
 
+	var profiles domain.RoutingProfiles
+	for _, cluster := range res.allClusters {
+		if cluster.Name == clusterRef {
+			profiles = cluster.RoutingProfiles
+			break
+		}
+	}
 	spec := gitops.PreviewPublishSpec{
+		ClusterProfiles:         profiles,
 		PreviewName:             preview.EnvName,
 		BaseEnv:                 baseEnv,
 		ClusterServer:           res.clusterServer,

@@ -919,6 +919,7 @@ func New(cfg Config) *Server {
 				rh.appHandler.logsProvider = cfg.LogsProvider
 				cfg.Logger.Info("app logs endpoint enabled")
 			}
+			rh.appHandler.clusterStore = cfg.ClusterStore
 			if cfg.ClusterPool != nil {
 				rh.appHandler.clusterPool = cfg.ClusterPool
 				cfg.Logger.Info("workload-cluster routing enabled — live status + logs read from each env's workload cluster")

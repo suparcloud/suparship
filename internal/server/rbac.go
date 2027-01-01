@@ -470,6 +470,7 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments", viewProject(rh.reads.wrap(rh.appHandler.handleListAppEnvironments)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}", viewProject(rh.reads.wrap(rh.appHandler.handleGetAppEnvironment)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/previews", viewProject(rh.appHandler.handleListAppPreviews))
+		rh.appHandler.authorizeOverride = rh.authorizeProject
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews", devProject(rh.appHandler.handleCreateAppPreview))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/previews/{name}", devProject(rh.appHandler.handleDeleteAppPreview))
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews/{name}/extend", devProject(rh.appHandler.handleExtendPreview))

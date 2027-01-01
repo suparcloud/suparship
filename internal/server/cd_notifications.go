@@ -23,6 +23,7 @@ import (
 type previewPullRequestKey struct{}
 
 type cdNotification struct {
+	PreviewCreatedAt                *time.Time `json:",omitempty"`
 	Kind, Environment, Tag, Message string
 	SlackDetail                     string `json:",omitempty"`
 	ContextID                       string
@@ -213,7 +214,11 @@ func waitNotification(ctx context.Context, delay time.Duration) error {
 // Requests use only fixed GitHub API destinations and validated repository names.
 func upsertPreviewComment(ctx context.Context, client *http.Client, repository, token string, app *domain.App, event cdNotification, text string) error {
 	marker := fmt.Sprintf("<!-- suparship-preview:%s/%s/%s -->", app.ProjectName, app.Name, event.Environment)
-	if event.Kind == "preview-warning" {
+	if created := event.PreviewCreatedAt; created != nil {
+		// Recreating a preview on the same PR starts a new timeline entry.
+		marker = fmt.Sprintf("<!-- suparship-preview:%s/%s/%s/%s -->", app.ProjectName, app.Name, event.Environment, created.UTC().Format(time.RFC3339Nano))
+		text = "Preview created " + created.UTC().Format(time.RFC1123) + "\n" + text
+	} else if event.Kind == "preview-warning" {
 		marker = fmt.Sprintf("<!-- suparship-warning:%s/%s/%s/%s -->", app.ProjectName, app.Name, event.Environment, event.ContextID)
 	}
 	// Render untrusted values as code, avoiding mentions and Markdown injection.

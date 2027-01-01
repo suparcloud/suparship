@@ -1515,3 +1515,65 @@ test("preview form resolves shared PVCs by workload and base, retaining existing
   await expect(storage).toContainText("Shared read-only");
   await expect(create).toBeEnabled();
 });
+
+test("service preview defaults and named redeploy overrides stay separate",async({page})=>{
+  await mock(page);
+  let patch,redeploy;
+  const configured={...app,previewsEnabled:true,components:app.components.map(c=>({...c,enabledInPreview:true}))};
+  await page.route("**/projects/demo/apps/shipnotes*",r=>{
+    if(r.request().method()==="PATCH"){
+      const repeat=!!patch;
+      patch=r.request().postDataJSON();
+      if(repeat) configured.components.find(c=>c.name==="api").previewOverrides={staging:patch.previewOverride.override};
+    }
+    return r.fulfill({json:{app:configured}});
+  });
+  await page.route("**/api/v2/projects/*/previews",r=>{
+    if(r.request().method()==="POST")redeploy=r.request().postDataJSON();
+    return r.fulfill({json:{previews:[{...environment,name:"pr-9",baseEnv:"staging",lease:{
+      services:["api"],owner:"alice",expiresAt:new Date(Date.now()+3600000).toISOString(),
+      overrides:{api:{vars:{LOG_LEVEL:"trace"}}}
+    }}]}});
+  });
+  const base="http://127.0.0.1:5188/projects/"+projectID;
+  await page.goto(base+"/services/"+apiID+"?env=staging");
+  await page.getByRole("link",{name:"Configure Service",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible");
+  await drawer.getByRole("button",{name:"Settings",exact:true}).click();
+  await drawer.getByText("Preview overrides · staging").click();
+  const yaml='albIngress:\n  enabled: false\nroutes:\n  - name: internal\n    host: "((platform.routingHost))"';
+  const values=drawer.getByLabel("Helm values (YAML)");
+  await values.fill(yaml);
+  await expect(drawer.getByText(/Unsaved changes · staging previews/)).toBeVisible();
+  await drawer.getByRole("button",{name:"Save preview overrides"}).click();
+  await expect(drawer.getByText(/server did not return/)).toBeVisible();
+  await expect(values).toHaveValue(yaml);
+  expect(patch).toEqual({previewOverride:{service:"api",baseEnv:"staging",override:{values:{albIngress:{enabled:false},routes:[{name:"internal",host:"((platform.routingHost))"}]},vars:{}}}});
+  await drawer.getByRole("button",{name:/Review changes/}).click();
+  await page.getByRole("button",{name:"Publish changes",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Publish changes",exact:true})).toHaveCount(0);
+  await page.goto(base+"/services/"+apiID+"?env=staging");
+  await page.getByRole("link",{name:"Configure Service",exact:true}).click();
+  await drawer.getByRole("button",{name:"Settings",exact:true}).click();
+  await drawer.getByText(/staging · configured/).click();
+  await expect(drawer.getByText("No unsaved changes")).toBeVisible();
+  await expect(values).toHaveValue(/platform.routingHost/);
+  await page.goto(base+"?tab=previews");
+  await page.getByRole("button",{name:"Create preview",exact:true}).click();
+  const form=page.locator("form").filter({has:page.locator("#preview-name")});
+  await form.getByLabel("Preview name").fill("pr-8");
+  await form.getByText("Overrides for this preview only").click();
+  await form.locator("summary").filter({hasText:/^api$/}).click();
+  await form.locator('[name="values:api"]').fill("replicaCount: 2");
+  await form.locator('[name="vars:api"]').fill('LOG_LEVEL: info');
+  await form.getByRole("button",{name:"Create",exact:true}).click();
+  await expect.poll(()=>redeploy?.overrides).toEqual({api:{values:{replicaCount:2},vars:{LOG_LEVEL:"info"}}});
+  await page.getByText("Redeploy",{exact:true}).click();
+  await page.getByText("Overrides for this preview only").click();
+  await page.getByText("api · overridden").click();
+  const vars=page.getByLabel("Environment variables (optional YAML)");
+  await expect(vars).toHaveValue(/trace/);
+  await vars.fill("");
+  await page.getByRole("button",{name:"Redeploy preview"}).click();
+  await expect.poll(()=>redeploy).toEqual({name:"pr-9",baseEnv:"staging",overrides:{}});
+});

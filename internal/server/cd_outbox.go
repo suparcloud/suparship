@@ -156,6 +156,9 @@ func notificationKey(app *domain.App, event cdNotification) string {
 	kind := "stage"
 	if event.PullRequest > 0 || strings.HasPrefix(event.Kind, "preview") {
 		kind = "preview"
+		if event.PreviewCreatedAt != nil {
+			return app.ProjectName + "/" + app.Name + "/preview/" + event.Environment + "/" + event.PreviewCreatedAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	return app.ProjectName + "/" + app.Name + "/" + kind + "/" + event.Environment
 }

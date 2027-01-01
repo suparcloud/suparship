@@ -170,6 +170,7 @@ func (m ExposeMode) Valid() bool {
 // (image, replicas, resources, scaling, ports) lives in the component's own
 // Values overlay, in the shape ITS chart expects.
 type ComponentSpec struct {
+	PreviewOverrides map[string]PreviewOverride `json:"previewOverrides,omitempty" yaml:"previewOverrides,omitempty"`
 	// Name uniquely identifies the component within the app (e.g. "web", "worker").
 	Name string `json:"name" yaml:"name"`
 	// Type classifies the runtime role. One of web, worker, cron.
@@ -376,9 +377,8 @@ func applyComponentEnvOverride(c *ComponentSpec, ov ComponentEnvOverride) {
 
 // AppForPreviewComponentEnvVars returns the app as a PREVIEW of baseEnv renders
 // it: every component carries its base-env effective variable settings
-// (app-wide ⊕ EnvironmentDefaults[baseEnv]) with the all-previews band
-// (EnvironmentDefaults["preview"].ComponentEnvVars) layered on top — the same
-// base env → preview band order the app-level preview vars use. Returns app
+// (app-wide ⊕ EnvironmentDefaults[baseEnv]), the all-previews band,
+// followed by the service defaults for this base and the lease overrides. Returns app
 // itself when nothing overrides.
 func AppForPreviewComponentEnvVars(app *App, baseEnv string) *App {
 	if app == nil {
@@ -386,7 +386,15 @@ func AppForPreviewComponentEnvVars(app *App, baseEnv string) *App {
 	}
 	base := AppForEnvComponentEnvVars(app, baseEnv)
 	band := app.Spec.EnvironmentDefaults[PreviewOverrideKey].ComponentEnvVars
-	if len(band) == 0 {
+	scoped := false
+	for _, c := range base.Spec.Components {
+		for _, o := range app.PreviewLayers(c, baseEnv) {
+			if len(o.Vars) > 0 {
+				scoped = true
+			}
+		}
+	}
+	if len(band) == 0 && !scoped {
 		return base
 	}
 	out := *base
@@ -396,6 +404,16 @@ func AppForPreviewComponentEnvVars(app *App, baseEnv string) *App {
 		c := &out.Spec.Components[i]
 		if ov, ok := band[c.Name]; ok {
 			applyComponentEnvOverride(c, ov)
+		}
+		for _, o := range app.PreviewLayers(*c, baseEnv) {
+			entries := make([]ComponentEnvVar, 0, len(o.Vars))
+			for k, v := range o.Vars {
+				entries = append(entries, ComponentEnvVar{Name: k, Value: v})
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+			if len(entries) > 0 {
+				c.EnvVars = MergeComponentEnvVars(c.EnvVars, entries)
+			}
 		}
 	}
 	return &out
@@ -1252,10 +1270,12 @@ func (s AppSpec) StandaloneServiceName() string {
 }
 
 type PreviewLease struct {
-	Storage   map[string][]PreviewMount `json:"storage,omitempty"`
-	StorageID string                    `json:"storageID,omitempty"`
-	Services  []string                  `json:"services,omitempty"`
-	Owner     string                    `json:"owner"`
-	ExpiresAt time.Time                 `json:"expiresAt"`
-	Warned    bool                      `json:"warned,omitempty"`
+	CreatedAt *time.Time                 `json:"createdAt,omitempty"`
+	Overrides map[string]PreviewOverride `json:"overrides,omitempty"`
+	Storage   map[string][]PreviewMount  `json:"storage,omitempty"`
+	StorageID string                     `json:"storageID,omitempty"`
+	Services  []string                   `json:"services,omitempty"`
+	Owner     string                     `json:"owner"`
+	ExpiresAt time.Time                  `json:"expiresAt"`
+	Warned    bool                       `json:"warned,omitempty"`
 }

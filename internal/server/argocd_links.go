@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -59,7 +60,7 @@ func applicationURL(base, namespace, name string) string {
 	return strings.TrimRight(base, "/") + "/applications/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
 }
 
-func liveArgoLinks(base string, app *domain.App, items []unstructured.Unstructured) []argoLink {
+func liveArgoLinks(base string, app *domain.App, items []unstructured.Unstructured, previewName string) []argoLink {
 	links := []argoLink{}
 	for i := range items {
 		obj := &items[i]
@@ -68,6 +69,9 @@ func liveArgoLinks(base string, app *domain.App, items []unstructured.Unstructur
 		}
 		labels := obj.GetLabels()
 		cluster := labels["suparship.io/cluster"]
+		if cluster == "" {
+			cluster = previewName
+		}
 		if cluster == "" || obj.GetNamespace() == "" {
 			continue
 		}
@@ -107,20 +111,24 @@ func liveArgoLinks(base string, app *domain.App, items []unstructured.Unstructur
 func (ah *appHandler) argoLinks(ctx context.Context, base string, app *domain.App, env *domain.AppEnvironment) []argoLink {
 	preview := env.EnvType == domain.AppEnvPreview
 	var targets []argoClusterApp
+	if reader, ok := ah.argoAppGate.(environmentApplicationReader); ok && app.Spec.IsComposed() {
+		items, err := reader.EnvironmentApplications(ctx, app.ProjectName, app.Name, env.EnvName)
+		if err == nil {
+			previewName := ""
+			if preview {
+				previewName = env.EnvName
+			}
+			if links := liveArgoLinks(base, app, items, previewName); len(links) > 0 {
+				return links
+			}
+		}
+		if !preview && app.TargetProject != "" {
+			return []argoLink{}
+		}
+	}
 	if preview {
 		targets = []argoClusterApp{{cluster: env.EnvName, name: app.Name + "-" + env.EnvName}}
 	} else {
-		if reader, ok := ah.argoAppGate.(environmentApplicationReader); ok && app.Spec.IsComposed() {
-			items, err := reader.EnvironmentApplications(ctx, app.ProjectName, app.Name, env.EnvName)
-			if err == nil {
-				if links := liveArgoLinks(base, app, items); len(links) > 0 {
-					return links
-				}
-			}
-			if app.TargetProject != "" {
-				return []argoLink{}
-			}
-		}
 		targets = ah.argoAppNamesForEnv(ctx, app.ProjectName, app.Name, env.EnvName)
 		app = domain.AppForReleaseValidation(app, env.EnvName)
 	}
@@ -131,10 +139,10 @@ func (ah *appHandler) argoLinks(ctx context.Context, base string, app *domain.Ap
 	shared := []string{}
 	var dedicated []string
 	for _, c := range components {
-		if app.Spec.IsComposed() && preview && !c.EnabledInPreview() {
+		if app.Spec.IsComposed() && preview && (!c.EnabledInPreview() || (env.PreviewLease != nil && len(env.PreviewLease.Services) > 0 && !slices.Contains(env.PreviewLease.Services, c.Name))) {
 			continue
 		}
-		if app.Spec.IsComposed() && (c.Stateful || (app.Spec.ServiceApplications && !preview)) {
+		if app.Spec.IsComposed() && (preview || c.Stateful || app.Spec.ServiceApplications) {
 			dedicated = append(dedicated, c.Name)
 		} else {
 			shared = append(shared, c.Name)

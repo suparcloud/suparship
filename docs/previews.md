@@ -34,12 +34,9 @@ fullnameOverride: "((platform.project))-((platform.app))-((platform.previewName)
 
 Without this, two previews of the same app would collide in the shared namespace.
 
-**Design principle: clone a base env, don't reconfigure.** A preview is meant to
-be cheap and opinionated. Rather than carrying its own full configuration, it
-**clones one stable environment** ("the base env") and reuses that env's cluster,
-config, and secrets. You layer small, app-wide preview overrides on top — you do
-not hand-configure each PR. The bias is toward a sensible default over a
-per-preview knob.
+Each preview inherits its base environment’s cluster, configuration and secrets.
+Set reusable preview defaults per service and base environment, then override
+individual values or variables for a particular PR when needed.
 
 ## Preview storage
 
@@ -72,17 +69,17 @@ and its **secrets** — exactly what the base env itself resolves.
 
 ## Overlays (values, env vars, secrets)
 
-On top of the base env, a preview applies a reserved per-app **preview band** —
-one configuration that applies to *every* preview of the app — and, optionally, a
-**per-PR** override. Precedence is **template preview values → base env →
-preview band → per-PR** (later wins):
+For Helm values and plain-text variables, later layers win. Helm maps merge
+recursively, lists replace inherited lists, and variables override by name.
+Explicit PR image tags and managed storage bindings still apply after Helm overrides.
 
 | Layer | Where it's stored |
 |-------|-------------------|
 | Template preview values | the template's `previewDefaultValues` (template.yaml ⊕ the org template override's) — the template's generic preview shape (one replica, smaller resources). Sits **below** the app's own values so a preview still looks like the env it clones |
 | Base env | the stable env's own values (app values ⊕ per-env / per-component overrides) / `<app>-config` ConfigMap / `<app>-env-<baseEnv>` vault item |
 | Preview band (all previews) | `EnvironmentDefaults["preview"]` (values + env vars) and the `<app>-env-preview` item **inside the base env vault** |
-| Per-PR (one preview) | `<app>-env-preview-pr-<name>` item inside the base env vault (read if present) |
+| Service preview defaults | The service’s `previewOverrides[baseEnv]` for previews cloned from that stable environment |
+| Per-PR (one preview) | The lease’s `overrides[service]` and the `<app>-env-preview-pr-<name>` item inside the base env vault (read if present) |
 
 **No per-preview vault is ever created.** Preview secrets are extra *items*
 inside the base env's existing vault and are read through its existing
@@ -95,13 +92,46 @@ Charts can also branch on the platform token **`((platform.envType))`** (which i
 
 ### Configuring the overlays in the UI
 
-- **Values:** Overview → **VALUES** dropdown → **"preview overrides (all
-  previews)"** (shown when previews are enabled).
-- **Env vars & secrets:** the **Env Vars** tab → the **"Preview band"** box
-  (labelled with the base env). *Preview variables* edits the env-var band;
-  *Preview secrets* writes the `<app>-env-preview` vault item.
+Select the base environment, then open **Configure Service → Settings →
+Preview overrides**. Saving republishes matching active previews and sets
+defaults for future previews. For the web chart, this example disables ALB
+and uses the preview hostname for the internal HTTPRoute. Check that the
+gateway accepts routes from the preview namespace and that DNS points to it.
+
+```yaml
+albIngress:
+  enabled: false
+routes:
+  - name: internal
+    host: "((platform.routingHost))"
+    gateway:
+      create: false
+      name: envoy-internal
+      namespace: envoy-gateway-system
+      sectionName: https
+    tls:
+      enabled: false
+```
+
+The shared Gateway owns TLS. Configure its name, namespace and HTTPS listener
+in the cluster routing profile to omit the gateway block. For public routes,
+use `external` and `envoy-external` and restrict paths as appropriate. With
+a cluster base domain for the selected tier, an attached route using the
+routing host token gets one DNS label such as `pr-42-demo-web` under that
+domain, suitable for the listener’s wildcard certificate.
+
+In the separate variables field, use a YAML mapping such as `LOG_LEVEL: "debug"`.
+Keep secrets in the vault. For a single PR, open **Previews → Create preview**
+or **Redeploy → Overrides for this preview only**. Clear fields to inherit again.
+Project administrators can edit overrides. Developers can redeploy using saved settings.
 
 ### Configuring the overlays via the API
+
+PATCH the app with `{"previewOverride":{"service":"web","baseEnv":"staging","override":{"values":{"albIngress":{"enabled":false}},"vars":{"LOG_LEVEL":"debug"}}}}`.
+An empty override clears that service’s defaults for the base environment.
+When creating or redeploying a project preview, include `"overrides":{"web":{"vars":{"LOG_LEVEL":"trace"}}}`
+to replace the lease override map. Omit the field to preserve it or send
+`"overrides":{}` to clear it.
 
 - Preview secrets band:
   `POST /api/v1/projects/{project}/apps/{app}/secrets/env/{baseEnv}/preview`

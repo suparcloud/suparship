@@ -62,6 +62,7 @@ type ServiceSpec struct {
 	InheritProjectVars          *bool                                 `json:"inheritProjectVars,omitempty"`
 	EnvVars                     []domain.ComponentEnvVar              `json:"envVars,omitempty"`
 	Images                      []domain.ComponentImage               `json:"images,omitempty"`
+	PreviewOverrides            map[string]domain.PreviewOverride     `json:"previewOverrides,omitempty"`
 	PreviewEnabled              *bool                                 `json:"previewEnabled,omitempty"`
 	ReleaseValidationEnabled    *bool                                 `json:"releaseValidationEnabled,omitempty"`
 	ReleaseValidationDataPolicy string                                `json:"releaseValidationDataPolicy,omitempty"`

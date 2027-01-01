@@ -298,12 +298,12 @@ func applyConfigurationObservation(state *cdOutbox, key string, rollout configRo
 // as value publication, including preview-band overrides.
 func (ah *appHandler) appConfigurationChanged(r *http.Request, req updateAppRequest) {
 	all := req.Values != nil || req.RawValues != nil || req.Components != nil || req.ComponentValues != nil || req.ComponentEnvVars != nil || req.EnvRawValues != nil
-	if !all && len(req.ClusterOverrides) == 0 && len(req.EnvComponentValues) == 0 && len(req.EnvComponentEnvVars) == 0 {
+	if req.PreviewOverride == nil && !all && len(req.ClusterOverrides) == 0 && len(req.EnvComponentValues) == 0 && len(req.EnvComponentEnvVars) == 0 {
 		return
 	}
 	ah.configurationChanged(r, func(env *domain.AppEnvironment) bool {
 		if previewValuesOnly(req) {
-			return env.EnvType == domain.AppEnvPreview
+			return req.PreviewOverride.appliesTo(env)
 		}
 		if all {
 			return env.EnvType != domain.AppEnvPreview

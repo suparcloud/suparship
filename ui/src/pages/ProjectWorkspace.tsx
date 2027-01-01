@@ -810,6 +810,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
         <WorkspaceRelease
           projectId={p.id}
           key={previewService}
+          canManage={p.canManage}
           previewPolicy={policy}
           previewService={previewService || undefined}
           previewsOnly

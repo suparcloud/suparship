@@ -149,3 +149,61 @@ func TestPreviewLockAcrossReplicas(t *testing.T) {
 	}
 	unlock()
 }
+
+func TestPreviewOverrides(t *testing.T) {
+	mux, auth, store := newTestAppPreviewMux(testProject)
+	a := previewTestAppForProject(testProject)
+	store.addApp(a)
+	admin := sessionCookieFor(auth, "alice", "admin")
+	dev := sessionCookieFor(auth, "bob", "developer")
+	patch := func(raw string, want int) {
+		t.Helper()
+		res := patchAppJSON(mux, admin, testProject, a.Name, json.RawMessage(raw))
+		if res.Code != want {
+			t.Fatalf("patch %d %s", res.Code, res.Body.String())
+		}
+	}
+	patch(`{"previewOverride":{"service":"web","baseEnv":"no-such-env","override":{}}}`, 422)
+	patch(`{"previewOverride":{"service":"web","baseEnv":"staging","override":{"vars":{"BAD NAME":"1"}}}}`, 422)
+	patch(`{"previewOverride":{"service":"web","baseEnv":"staging","override":{"vars":{"LOG_LEVEL":"debug"},"values":{"albIngress":{"enabled":false}}}}}`, 200)
+	saved, err := store.GetApp(t.Context(), testProject, a.Name)
+	if err != nil || saved.Spec.Components[0].PreviewOverrides["staging"].Vars["LOG_LEVEL"] != "debug" {
+		t.Fatalf("missing default %v", err)
+	}
+	body := json.RawMessage(`{"name":"pr-2","services":["web"],"overrides":{"web":{"vars":{"LOG_LEVEL":"trace"},"values":{"replicaCount":2}}}}`)
+	if res := postAppPreviewJSON(mux, dev, testProject, a.Name, body); res.Code != 403 {
+		t.Fatal(res.Code)
+	}
+	if res := postAppPreviewJSON(mux, admin, testProject, a.Name, body); res.Code != 201 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	res := postAppPreviewJSON(mux, dev, testProject, a.Name, json.RawMessage(`{"name":"pr-2","imageTag":"next"}`))
+	var dto AppPreviewSummaryDTO
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &dto) != nil || dto.Lease == nil || dto.Lease.Overrides["web"].Vars["LOG_LEVEL"] != "trace" {
+		t.Fatal(res.Body.String())
+	}
+	res = postAppPreviewJSON(mux, admin, testProject, a.Name, json.RawMessage(`{"name":"pr-2","overrides":{}}`))
+	if res.Code != 200 || strings.Contains(res.Body.String(), "trace") {
+		t.Fatal(res.Body.String())
+	}
+	patch(`{"previewOverride":{"service":"web","baseEnv":"staging","override":{}}}`, 200)
+}
+
+func TestServicePreviewPatchScope(t *testing.T) {
+	patch := &previewOverridePatch{BaseEnv: "staging", Service: "web"}
+	for _, tc := range []struct {
+		kind          domain.AppEnvironmentType
+		base, service string
+		want          bool
+	}{
+		{domain.AppEnvPreview, "staging", "web", true},
+		{domain.AppEnvStaging, "staging", "web", false},
+		{domain.AppEnvPreview, "prod", "web", false},
+		{domain.AppEnvPreview, "staging", "worker", false},
+	} {
+		env := &domain.AppEnvironment{EnvType: tc.kind, BaseEnv: tc.base, PreviewLease: &domain.PreviewLease{Services: []string{tc.service}, ExpiresAt: time.Now().Add(time.Hour)}}
+		if patch.appliesTo(env) != tc.want {
+			t.Errorf("wrong publication scope for %+v", tc)
+		}
+	}
+}

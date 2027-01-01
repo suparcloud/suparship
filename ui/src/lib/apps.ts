@@ -94,6 +94,7 @@ export interface ClusterValueOverride {
 }
 
 export interface UpdateAppRequest {
+  previewOverride?: { service:string; baseEnv:string; override:import("../types").PreviewOverride };
   removeComponent?: string;
   deploymentAlertDelayMinutes?: number;
   slackChannel?: string;

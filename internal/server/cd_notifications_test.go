@@ -221,3 +221,47 @@ func TestSlackTargetProject(t *testing.T) {
 		t.Fatalf("payload %s, %v", raw, err)
 	}
 }
+
+func TestRecreatedPreviewComment(t *testing.T) {
+	app := &domain.App{ProjectName: "p", Name: "a"}
+	first := time.Unix(100, 0).UTC()
+	second := first.Add(time.Hour)
+	event := cdNotification{Environment: "pr-1", PullRequest: 7, Kind: "preview-published", PreviewCreatedAt: &first}
+	key := notificationKey(app, event)
+	comments := "[]"
+	var writes []string
+	client := &http.Client{Transport: notificationTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/user" {
+			return notificationResponse(200, `{"id":42}`), nil
+		}
+		if req.Method == "GET" {
+			return notificationResponse(200, comments), nil
+		}
+		writes = append(writes, req.Method)
+		var body map[string]string
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body["body"], "Preview created "+event.PreviewCreatedAt.Format(time.RFC1123)) {
+			t.Fatal(body)
+		}
+		data, _ := json.Marshal(body["body"])
+		comments = `[{"id":1,"user":{"id":42},"body":` + string(data) + `}]`
+		return notificationResponse(200, "{}"), nil
+	})}
+	for i, kind := range []string{"preview-published", "preview-warning", "preview-extended", "preview-published", "preview-status"} {
+		event.Kind = kind
+		if i == 3 {
+			event.PreviewCreatedAt = &second
+			if key == notificationKey(app, event) {
+				t.Fatal("reused lease key")
+			}
+		}
+		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", app, event, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(writes, ",") != "POST,PATCH,PATCH,POST,PATCH" {
+		t.Fatal(writes)
+	}
+}

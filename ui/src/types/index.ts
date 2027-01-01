@@ -55,6 +55,7 @@ export interface CreatePreviewRequest {
 
 /** Body for the app-scoped preview create endpoint. */
 export interface CreateAppPreviewRequest {
+  overrides?: Record<string, PreviewOverride>;
   duration?: string;
   services?: string[];
   /** GitHub pull request to update with preview deployment status. */
@@ -94,7 +95,13 @@ export interface PreviewMount {
   claim?: string;
 }
 
+export interface PreviewOverride {
+  values?: Record<string, unknown>;
+  vars?: Record<string, string>;
+}
+
 export interface PreviewLease {
+  overrides?: Record<string, PreviewOverride>;
   storage?: Record<string,PreviewMount[]>;
   services?: string[];
   owner: string;
@@ -659,6 +666,7 @@ export interface AppSecretRef {
 }
 
 export interface ComponentSummary {
+  previewOverrides?: Record<string, PreviewOverride>;
   enabled?: boolean;
   name: string;
   type: "web" | "worker" | "cron" | "job";

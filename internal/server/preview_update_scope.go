@@ -2,14 +2,34 @@ package server
 
 import (
 	"reflect"
+	"slices"
+	"time"
 
 	"github.com/suparcloud/suparship/internal/domain"
 )
+
+func (p *previewOverridePatch) appliesTo(env *domain.AppEnvironment) bool {
+	if env.EnvType != domain.AppEnvPreview {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	if p.BaseEnv != env.BaseEnv {
+		return false
+	}
+	lease := env.PreviewLease
+	return lease == nil || (lease.ExpiresAt.After(time.Now()) && slices.Contains(lease.Services, p.Service))
+}
 
 // Preview-band overlays do not change stable or validation inputs. Keep these
 // saves out of stable publication and its validation lifecycle lease. Unknown or
 // mixed request fields conservatively retain the full publication path.
 func previewValuesOnly(req updateAppRequest) bool {
+	if req.PreviewOverride != nil {
+		req.PreviewOverride = nil
+		return reflect.DeepEqual(req, updateAppRequest{})
+	}
 	if len(req.EnvRawValues)+len(req.EnvComponentValues)+len(req.EnvComponentEnvVars) == 0 {
 		return false
 	}

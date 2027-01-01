@@ -251,7 +251,7 @@ func (rh *rbacHandler) handleCreateStackPreview(w http.ResponseWriter, r *http.R
 // record is rolled back.
 func (rh *rbacHandler) createStackPreviewExec(ctx context.Context, project, name string, members []*domain.App, preview, ns, baseEnv, imageTag string) stackBatchResponse {
 	ah := rh.appHandler
-	baseDomain, secure := ah.previewRoutingForEnv(ctx, baseEnv)
+	baseDomain, secure := ah.previewRoutingForEnv(ctx, baseEnv, nil)
 
 	type previewPrep struct {
 		app     *domain.App

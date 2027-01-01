@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { storageModes } from "./PreviewStorage";
 import { nativeServicePath, type NativeProject } from "../lib/nativeProjects";
-import { projectPreviewPath, extendProjectPreview, deleteProjectPreview } from "../lib/previews";
+import { PreviewExceptions, readOverrides } from "./PreviewOverrides";
+import { createProjectPreview, projectPreviewPath, extendProjectPreview, deleteProjectPreview } from "../lib/previews";
 import type { AppEnvironmentSummary } from "../types";
 import github from "../workflows/github.yml?raw";
 import gitlab from "../workflows/gitlab.yml?raw";
@@ -64,6 +65,21 @@ export function ProjectPreviews({project, items, hours, manage}: Props) {
           {remaining>0 ? Math.floor(remaining/60)+"h "+remaining%60+"m left":"Awaiting cleanup"} · {lease.owner}
         </span>}
         {project.canDevelop && <div className="ml-auto flex flex-wrap gap-2">
+          {lease && remaining>0 && env.preview?.baseEnv && <details>
+            <summary className="pw-btn cursor-pointer">Redeploy</summary>
+            <form className="mt-2 max-w-lg space-y-3 rounded border p-3" onSubmit={e=>{
+              e.preventDefault();
+              const form=e.currentTarget;
+              void manage(()=>createProjectPreview(project.id,{
+                name, baseEnv:env.preview?.baseEnv,
+                overrides:project.canManage?readOverrides(form,members):undefined,
+              }));
+            }}>
+              <p>Redeploy {name} from {env.preview.baseEnv} with its current services, image selection, storage and expiry.</p>
+              {project.canManage && <PreviewExceptions key={JSON.stringify(lease.overrides)} services={members} saved={lease.overrides}/>}
+              <button className="pw-btn pw-main">Redeploy preview</button>
+            </form>
+          </details>}
           {lease && remaining>0 && <details>
             <summary className="pw-btn cursor-pointer">Extend lease</summary>
             <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={e=>{

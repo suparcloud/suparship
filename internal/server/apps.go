@@ -31,10 +31,11 @@ type AppSecretRefDTO struct {
 // (e.g. "web", "worker", "cron"). It is a read-only view; mutations go through
 // the app spec update endpoint.
 type ComponentSummaryDTO struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	Enabled    bool   `json:"enabled"`
-	ExposeMode string `json:"exposeMode,omitempty"`
+	PreviewOverrides map[string]domain.PreviewOverride `json:"previewOverrides,omitempty"`
+	Name             string                            `json:"name"`
+	Type             string                            `json:"type"`
+	Enabled          bool                              `json:"enabled"`
+	ExposeMode       string                            `json:"exposeMode,omitempty"`
 	// Template is the component's own template name (every component carries one
 	// in the unified model).
 	Template string `json:"template,omitempty"`
@@ -534,15 +535,22 @@ type createAppResponse struct {
 // = clear). Only metadata + template input Values are editable here; the
 // template name is immutable and the version is changed via the dedicated
 // upgrade-template endpoint. Components/addons/namespace are not yet editable.
+type previewOverridePatch struct {
+	Service  string                 `json:"service"`
+	BaseEnv  string                 `json:"baseEnv"`
+	Override domain.PreviewOverride `json:"override"`
+}
+
 type updateAppRequest struct {
-	RemoveComponent             string            `json:"removeComponent,omitempty"`
-	DeploymentAlertDelayMinutes *int              `json:"deploymentAlertDelayMinutes,omitempty"`
-	SlackChannel                *string           `json:"slackChannel,omitempty"`
-	GitHubRepository            *string           `json:"githubRepository,omitempty"`
-	ComponentValidationPolicies map[string]string `json:"componentValidationPolicies,omitempty"`
-	DisplayName                 *string           `json:"displayName,omitempty"`
-	Description                 *string           `json:"description,omitempty"`
-	Values                      *map[string]any   `json:"values,omitempty"`
+	PreviewOverride             *previewOverridePatch `json:"previewOverride,omitempty"`
+	RemoveComponent             string                `json:"removeComponent,omitempty"`
+	DeploymentAlertDelayMinutes *int                  `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                *string               `json:"slackChannel,omitempty"`
+	GitHubRepository            *string               `json:"githubRepository,omitempty"`
+	ComponentValidationPolicies map[string]string     `json:"componentValidationPolicies,omitempty"`
+	DisplayName                 *string               `json:"displayName,omitempty"`
+	Description                 *string               `json:"description,omitempty"`
+	Values                      *map[string]any       `json:"values,omitempty"`
 	// Template, when set, must equal the current template name — editing the
 	// template here is rejected (use upgrade-template for the version).
 	Template string `json:"template,omitempty"`
@@ -661,8 +669,9 @@ type AppPreviewsResponse struct {
 // or PR ref ("PR-42"). It is sanitized deterministically via
 // domain.SanitizePreviewName before validation and storage.
 type CreateAppPreviewRequest struct {
-	Services []string `json:"services,omitempty"`
-	Duration string   `json:"duration,omitempty"`
+	Overrides map[string]domain.PreviewOverride `json:"overrides,omitempty"`
+	Services  []string                          `json:"services,omitempty"`
+	Duration  string                            `json:"duration,omitempty"`
 	// PullRequest optionally links this preview to a GitHub PR in the configured repository.
 	PullRequest int    `json:"pullRequest,omitempty"`
 	Name        string `json:"name"`

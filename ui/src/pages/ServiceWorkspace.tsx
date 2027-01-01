@@ -1,4 +1,5 @@
 import { TargetSettings } from "../components/DeploymentPlan";
+import { ServicePreviewDefaults } from "../components/PreviewOverrides";
 import { PreviewStorage, storageModes } from "../components/PreviewStorage";
 import { writeV2 } from "../lib/api";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
@@ -293,6 +294,8 @@ export function ServiceWorkspace({
             {previewError && <p role="alert" className="text-red-700">{previewError}</p>}
           </div>
         )}
+        {app && mapped && project.canManage && previewEnabled && !isPVC && previewComponent && env.envType !== "preview" &&
+          <ServicePreviewDefaults key={JSON.stringify([storageOwner,name])} app={app} service={previewComponent.name} baseEnv={name} reload={reload}/>}
         {app && (isPVC || dependencies.length > 0) && env.envType !== "preview" && (
           <section className="space-y-2 border-t border-slate-200 pt-4 text-sm">
             <h3 className="font-semibold">{isPVC ? "Used by" : "Inherited preview storage"} · {name}</h3>

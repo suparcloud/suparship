@@ -68,6 +68,7 @@ import {
   draftsToEnvComponentEnvVars,
   toComponentCreate,
 } from "../components/ComposeComponents";
+import { PreviewExceptions, readOverrides } from "../components/PreviewOverrides";
 import { createAppPreview, createProjectPreview, deleteAppPreview } from "../lib/previews";
 import {
   getAppEnvConfig,
@@ -1361,7 +1362,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
   const existingLease = (release?.previews ?? data.environments)
     .find(e => e.envType === "preview" && e.envName === lookupName)?.preview?.lease;
   const storageRows = release && showPreviewForm
-    ? previewDependencies(data, baseEnv, previewServices ?? eligible, existingLease) : [];
+    ? previewDependencies(data, baseEnv, existingLease?.services ?? previewServices ?? eligible, existingLease) : [];
   const storageBlocked = storageRows.some(row => !row.mode);
 
   return (
@@ -1659,14 +1660,18 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!previewName.trim() || !project || !appName || storageBlocked) return;
-                  if (previewServices?.length===0) {setPreviewError("Select at least one service.");return;}
+                  if (!existingLease && previewServices?.length===0) {setPreviewError("Select at least one service.");return;}
                   setPreviewSubmitting(true);
                   setPreviewError(null);
                   try {
+                    const overrides = release?.canManage && !existingLease
+                      ? readOverrides(e.currentTarget, previewServices ?? eligible)
+                      : undefined;
                     const request = {
                       name: previewName.trim(),
                       duration: previewHours ? previewHours+"h" : undefined,
-                      services: previewServices,
+                      services: existingLease?.services ?? previewServices,
+                      overrides: overrides && Object.keys(overrides).length ? overrides : undefined,
                       pullRequest: previewPullRequest ? Number(previewPullRequest) : undefined,
                       // Omit baseEnv to default to the first stable env (staging).
                       baseEnv: previewBaseEnv || undefined,
@@ -1693,13 +1698,16 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                 {release && <fieldset className="flex w-full flex-wrap items-center gap-3 text-sm">
                   <legend className="mb-2 font-medium">Services sharing this preview lease</legend>
                   {eligible.map(name=><label className="flex items-center gap-1" key={name}>
-                    <input type="checkbox" checked={previewServices?.includes(name)??true} onChange={e=>{
+                    <input type="checkbox" disabled={!!existingLease} checked={(existingLease?.services ?? previewServices)?.includes(name)??true} onChange={e=>{
                       const active=previewServices??eligible;
                       setPreviewServices(e.target.checked?[...active,name]:active.filter(n=>n!==name));
                     }}/>{name}</label>)}
                   <label>Lease hours <input type="number" min="1" max={release.previewPolicy?.maxHours} placeholder={String(release.previewPolicy?.defaultHours??8)} value={previewHours} onChange={e=>setPreviewHours(e.target.value)} className="w-24 rounded border p-1"/></label>
                   <small>Redeploying preserves the current expiry.</small>
                 </fieldset>}
+                {release?.canManage && (existingLease
+                  ? <p className="w-full text-sm">This preview already exists. Use Redeploy on its card to edit overrides.</p>
+                  : <PreviewExceptions services={previewServices ?? eligible}/>)}
                 {release && <PreviewDependencies rows={storageRows} existing={!!existingLease} />}
                 <div className="flex-1">
                   <label

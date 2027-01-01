@@ -10,7 +10,26 @@ import { ValuesDiff } from "./ReviewDiff";
 import { ValuesReviewRequest } from "./ValuesReviewRequest";
 import { EditorVisibility } from "./EditorVisibility";
 
+type PreviewPatch = NonNullable<UpdateAppRequest["previewOverride"]>;
+
+export function previewSnapshot(app: AppDetail, service: string, baseEnv: string) {
+  const saved = app.components?.find(c => c.name === service)?.previewOverrides?.[baseEnv];
+  return {values: saved?.values ?? {}, vars: saved?.vars ?? {}};
+}
+
+export async function savePreviewDefaults(app: AppDetail, patch: PreviewPatch, before: Record<string, unknown>) {
+  const {service, baseEnv, override} = patch;
+  const read = async () => previewSnapshot((await getApp(app.project,app.name)).app, service, baseEnv);
+  const current = await read();
+  if (deepEqual(current, override)) return;
+  if (!deepEqual(current, before)) throw new Error("Preview defaults changed. Reload before replacing them.");
+  await updateApp(app.project,app.name,{previewOverride:patch});
+  if (!deepEqual(await read(), override))
+    throw new Error("The server did not return the saved preview overrides. Your edits are still here.");
+}
+
 export interface ComponentDraftEntry {
+  previewDraft?: {patch: PreviewPatch; values: string; vars: string};
   definition?: (latest: AppDetail, mixed: boolean) => UpdateAppRequest;
   variables?: ComponentEnvOverride;
   component: string;
@@ -21,6 +40,7 @@ export interface ComponentDraftEntry {
 }
 export const ComponentDraftContext = createContext<{
   report: (key: string, entry: ComponentDraftEntry | null) => void;
+  entries: Record<string, ComponentDraftEntry>;
   savedVersion: number;
   locked: boolean;
   review: () => void;
@@ -48,7 +68,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   const report = useCallback((key: string, entry: ComponentDraftEntry | null) => {
     setEntries(old => {
       if (!entry) {if (!old[key]) return old; const next={...old}; delete next[key]; return next;}
-      if (!entry.definition && old[key] && deepEqual(old[key].scopes,entry.scopes)) return old;
+      if (!entry.previewDraft && !entry.definition && old[key] && deepEqual(old[key].scopes,entry.scopes)) return old;
       return {...old,[key]:entry};
     });
   }, []);
@@ -57,7 +77,8 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   const count = drafts.reduce((n,d)=>n+Object.keys(d.scopes).length,0);
   const invalid = drafts.some(d=>Object.values(d.scopes).some(s=>s.error));
   const envs = [...new Set(drafts.flatMap(d=>Object.keys(d.scopes)))];
-  const requiresPublish = drafts.some(d=>d.variables || d.definition);
+  const previewDraft = drafts.find(d=>d.previewDraft);
+  const requiresPublish = !!previewDraft || drafts.some(d=>d.variables || d.definition);
   const [startPreview, setStartPreview] = useState(false);
   function submit(forceReview = false, preview = false) {
     if (!count || invalid || busy || reviewing) return;
@@ -70,7 +91,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
     if(!window.confirm("Discard all pending changes?"))return;
     drafts.forEach(d=>d.discard()); setEntries({});setError("");
   }
-  const context = {count,summary: invalid?"Fix invalid fields":count ? "Unsaved changes · "+envs.join(", ") : "No unsaved changes",discard,report, savedVersion, review: () => submit(true),
+  const context = {entries,count,summary: invalid?"Fix invalid fields":count ? "Unsaved changes · "+envs.join(", ") : "No unsaved changes",discard,report, savedVersion, review: () => submit(true),
     preview: !requiresPublish && envs.length === 1 && envs[0] !== "preview" ? () => submit(true, true) : undefined,
     canReview: !!count && !invalid && !busy && !reviewing, locked:busy || reviewing};
   const bar = useRef<HTMLDivElement>(null);
@@ -102,6 +123,12 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
   async function save() {
     setBusy(true); setError("");
     try {
+      if (previewDraft?.previewDraft) {
+        if (drafts.length > 1) throw new Error("Save each preview override separately using its Save preview overrides button in Settings.");
+        await savePreviewDefaults(data, previewDraft.previewDraft.patch, Object.values(previewDraft.scopes)[0]!.before);
+        await finishSave();
+        return;
+      }
       const {app: latest} = await getApp(data.project,data.name);
       const definition = drafts.find(d => d.definition);
       const request = definition?.definition?.(latest, drafts.length > 1) ?? {};
@@ -167,7 +194,7 @@ export function ComponentDraftWorkspace({data, onSaved, children}: {data: AppDet
       }}>
       <section role="dialog" aria-modal="true" aria-label={reviewTitle} className="max-h-[85vh] w-full max-w-5xl overflow-auto rounded-xl bg-white p-6 shadow-xl">
         <h2 className="text-xl font-semibold">{reviewTitle}</h2>
-        <p className="my-3 text-sm text-gray-500">Applying publishes to GitOps and may restart workloads. {requiresPublish && "ArgoCD diff supports values only. Review service definitions and variables separately to preview values."}</p>
+        <p className="my-3 text-sm text-gray-500">{previewDraft ? "Preview overrides apply only to matching previews." : "Applying publishes to GitOps and may restart workloads."} {!previewDraft && requiresPublish && "ArgoCD diff supports values only. Review service definitions and variables separately to preview values."}</p>
         {!impact && Object.entries(entries).map(([key,d])=><div key={key}>{Object.entries(d.scopes).map(([env,change])=><section key={env} className="my-4 rounded-lg border border-gray-200 p-4">
           <h3 className="mb-3 font-semibold">{d.component} · {env}{d.variables?" · Variables":""}</h3>
           <ValuesDiff before={change.before} after={change.after}/>

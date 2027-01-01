@@ -91,7 +91,8 @@ func (ah *appHandler) planPreview(ctx context.Context, a *domain.App, name strin
 	if err != nil {
 		return nil, nil, err
 	}
-	lease := &domain.PreviewLease{Owner: notificationActor(ctx), ExpiresAt: time.Now().UTC().Add(d)}
+	now := time.Now().UTC()
+	lease := &domain.PreviewLease{CreatedAt: &now, Owner: notificationActor(ctx), ExpiresAt: now.Add(d)}
 	existing, err := ah.appStore.ListAppPreviews(ctx, a.ProjectName, a.Name)
 	if err != nil {
 		return nil, nil, err
@@ -105,7 +106,7 @@ func (ah *appHandler) planPreview(ctx context.Context, a *domain.App, name strin
 				return nil, nil, fmt.Errorf("preview expired, wait for cleanup")
 			}
 			lease = env.PreviewLease
-		} else if req.Duration == "" && req.Services == nil {
+		} else if req.Duration == "" && req.Services == nil && req.Overrides == nil {
 			return a, nil, nil
 		}
 		break
@@ -113,6 +114,17 @@ func (ah *appHandler) planPreview(ctx context.Context, a *domain.App, name strin
 	target, next, err := selectPreviewServices(a, lease, req.Services)
 	if err != nil {
 		return nil, nil, err
+	}
+	if req.Overrides != nil {
+		for service, override := range req.Overrides {
+			if !slices.Contains(next.Services, service) || len(a.Spec.Components) == 0 {
+				return nil, nil, fmt.Errorf("unknown or unselected preview service %q", service)
+			}
+			if err := override.Validate(service); err != nil {
+				return nil, nil, err
+			}
+		}
+		next.Overrides = req.Overrides
 	}
 	// Freeze bindings for the lifetime of a lease. A later policy edit must
 	// never redirect an existing PR to a different dataset on redeploy.
@@ -194,6 +206,13 @@ func selectPreviewServices(a *domain.App, lease *domain.PreviewLease, requested 
 	return &target, &next, nil
 }
 
+func previewCreatedAt(env *domain.AppEnvironment) *time.Time {
+	if env.PreviewLease == nil {
+		return nil
+	}
+	return env.PreviewLease.CreatedAt
+}
+
 func leaseMessage(env *domain.AppEnvironment) string {
 	if l := env.PreviewLease; l != nil {
 		return "\nServices: " + strings.Join(l.Services, ", ") + "\nExpires: " + l.ExpiresAt.UTC().Format(time.RFC1123)
@@ -242,7 +261,7 @@ func (ah *appHandler) handleExtendPreview(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if app, err := ah.appStore.GetApp(ctx, p, a); err == nil {
-		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-extended", Environment: n, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview lease extended" + leaseMessage(&next)})
+		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-extended", PreviewCreatedAt: previewCreatedAt(env), Environment: n, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview lease extended" + leaseMessage(&next)})
 	}
 	writeJSON(w, 200, appPreviewToDTO(&next))
 }
@@ -260,7 +279,7 @@ func (ah *appHandler) removePreview(ctx context.Context, p, a, n string, env *do
 		return fmt.Errorf("failed to delete preview")
 	}
 	if app, err := ah.appStore.GetApp(ctx, p, a); err == nil {
-		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-deleted", Environment: n, PullRequest: env.PullRequest, Message: "Preview removed"})
+		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-deleted", PreviewCreatedAt: previewCreatedAt(env), Environment: n, PullRequest: env.PullRequest, Message: "Preview removed"})
 	}
 	return nil
 }
@@ -296,7 +315,7 @@ func (ah *appHandler) reconcilePreview(ctx context.Context, app *domain.App, nam
 		message += " With the GitHub workflow installed, comment /preview extend."
 	}
 	err = ah.enqueueCD(ctx, app, cdNotification{
-		Kind: "preview-warning", Environment: name, ContextID: l.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		Kind: "preview-warning", PreviewCreatedAt: previewCreatedAt(env), Environment: name, ContextID: l.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		PullRequest: env.PullRequest, URLs: env.URLs, Message: message + leaseMessage(env),
 	})
 	if err != nil {
