@@ -11,12 +11,14 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/suparcloud/suparship/internal/assistant"
 	"github.com/suparcloud/suparship/internal/audit"
 	"github.com/suparcloud/suparship/internal/auth"
+	"github.com/suparcloud/suparship/internal/changerequest"
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/envconfig"
 	"github.com/suparcloud/suparship/internal/gitops"
@@ -80,22 +82,11 @@ type GitOpsPublisher interface {
 	// ArgoCD prunes that env's workload, leaving other envs and apps intact.
 	// The explicit "remove from cluster" action for a direct-delivery env.
 	RemoveAppEnv(ctx context.Context, projectName, appName, envName string) error
-	// UnpublishProjectApps removes the project's app directories, preview
-	// trees, and Kargo CRs (phase 1 of project deletion). The AppProject is
-	// intentionally kept — ArgoCD needs it to cascade-delete the generated
-	// Applications it prunes. No-op if no files exist.
-	UnpublishProjectApps(ctx context.Context, projectName string) error
-	// UnpublishProjectInfra removes the project's ArgoCD AppProject (phase 2
-	// of project deletion). Call only after the project's Applications have
-	// been pruned. No-op if absent.
-	UnpublishProjectInfra(ctx context.Context, projectName string) error
+	ProjectNameChecker
 }
 
-// ProjectAppCounter counts the live ArgoCD Applications that reference a
-// project via spec.project. Used to sequence the two phases of project
-// deletion: the AppProject is only removed once this reaches zero.
-type ProjectAppCounter interface {
-	CountProjectApplications(ctx context.Context, projectName string) (int, error)
+type ProjectNameChecker interface {
+	ProjectExists(context.Context, string) (bool, error)
 }
 
 // ArgoAppGate reports whether a generated ArgoCD Application exists for an
@@ -152,6 +143,8 @@ type KargoPipelineReader interface {
 
 // KargoStageStatusResult is the DTO returned by KargoPipelineReader.
 type KargoStageStatusResult struct {
+	// PromotionName identifies the active or last completed promotion.
+	PromotionName string
 	// StageName is the full Kargo Stage name, e.g. "color-app-staging".
 	StageName string
 	// EnvName is the suparship environment name derived from the stage name.
@@ -339,30 +332,6 @@ func (h *PublisherHolder) RemoveAppEnv(ctx context.Context, projectName, appName
 	return p.RemoveAppEnv(ctx, projectName, appName, envName)
 }
 
-// UnpublishProjectApps implements GitOpsPublisher. It delegates to the
-// currently held publisher; if none is set it returns nil (no-op).
-func (h *PublisherHolder) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	h.mu.RLock()
-	p := h.p
-	h.mu.RUnlock()
-	if p == nil {
-		return nil
-	}
-	return p.UnpublishProjectApps(ctx, projectName)
-}
-
-// UnpublishProjectInfra implements GitOpsPublisher. It delegates to the
-// currently held publisher; if none is set it returns nil (no-op).
-func (h *PublisherHolder) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	h.mu.RLock()
-	p := h.p
-	h.mu.RUnlock()
-	if p == nil {
-		return nil
-	}
-	return p.UnpublishProjectInfra(ctx, projectName)
-}
-
 // Swap replaces the inner publisher atomically. Subsequent PublishApp calls
 // will use the new publisher. Any in-flight call completes against the old one.
 func (h *PublisherHolder) Swap(p GitOpsPublisher) {
@@ -381,7 +350,7 @@ type AppPreviewDeleter interface {
 }
 
 // DeleteAppPreview delegates to the held publisher when it implements
-// AppPreviewDeleter; otherwise it is a no-op. This lets PublisherHolder satisfy
+// AppPreviewDeleter. Keep the record retryable during publisher outages. This satisfies
 // AppPreviewDeleter without widening the GitOpsPublisher interface.
 func (h *PublisherHolder) DeleteAppPreview(ctx context.Context, projectName, previewName, appName, baseEnv string) error {
 	h.mu.RLock()
@@ -390,7 +359,7 @@ func (h *PublisherHolder) DeleteAppPreview(ctx context.Context, projectName, pre
 	if d, ok := p.(AppPreviewDeleter); ok {
 		return d.DeleteAppPreview(ctx, projectName, previewName, appName, baseEnv)
 	}
-	return nil
+	return fmt.Errorf("preview cleanup publisher unavailable")
 }
 
 // AppDriftDetector reports the gitops files of an app that differ from what
@@ -621,41 +590,46 @@ func (h *SealPublisherHolder) Swap(p SealedTokenPublisher) {
 
 // Config holds server configuration.
 type Config struct {
-	Assistant     assistant.Config
-	Addr          string
-	UIDir         string             // optional: path to built frontend assets
-	CORSOrigins   []string           // optional: allowed CORS origins
-	Authenticator auth.Authenticator // optional: enables auth endpoints when set
-	OrgProvider   rbac.OrgStore      // optional: enables RBAC-protected routes when set (write ops also require OrgStore)
-	Templates     []*tpl.Template    // optional: pre-loaded templates for /api/v1/templates
+	ReleaseRunner       http.HandlerFunc
+	Assistant           assistant.Config
+	ArgoServer          string
+	ChangeReviews       *changerequest.Service
+	ChangeReviewManager *changerequest.Manager
+	Addr                string
+	UIDir               string             // optional: path to built frontend assets
+	CORSOrigins         []string           // optional: allowed CORS origins
+	Authenticator       auth.Authenticator // optional: enables auth endpoints when set
+	OrgProvider         rbac.OrgStore      // optional: enables RBAC-protected routes when set (write ops also require OrgStore)
+	Templates           []*tpl.Template    // optional: pre-loaded templates for /api/v1/templates
 	// ClusterTemplateLoader resolves cluster-stored templates on each
 	// request. When non-nil it is merged with Templates so newly imported
 	// charts surface in the gallery without restarting the server. Built-in
 	// names take precedence on collisions.
 	ClusterTemplateLoader   ClusterTemplateLoader
-	ProjectStore            project.Store           // optional: enables service creation when set
-	RuntimeProvider         runtime.Provider        // optional: enables runtime inventory when set
-	LogsProvider            runtime.LogsProvider    // optional: enables logs endpoint when set
-	PreviewStore            preview.Store           // optional: enables preview endpoints when set
-	TokenStore              token.Store             // optional: enables project API tokens + bearer auth when set
-	LocalUserStore          localuser.Store         // optional: enables invite-provisioned local users (basic-auth escape hatch)
-	AdminAuthSecretName     string                  // optional: the (possibly renamed) admin-auth Secret, for the sealed config export
-	AppStore                domain.AppStore         // optional: enables app read endpoints when set
-	StackStore              domain.StackStore       // optional: enables stack grouping endpoints when set
-	ClusterStore            domain.ClusterStore     // optional: enables /api/v1/clusters endpoints when set
-	GitOpsPublisher         GitOpsPublisher         // optional: commits app manifests to gitops repo on create
-	TemplateConfigMirror    TemplateConfigMirrorer  // optional: mirrors template registry + overrides into the gitops repo after each change
-	KargoPromoter           KargoPromoter           // optional: enables real Kargo-backed promotions
-	ArgoAppGate             ArgoAppGate             // optional: blocks Kargo promotions until the target env's Application exists
-	ArgoChainNudger         ArgoChainNudger         // optional: nudges ArgoCD's lazy generators so a first promotion converges in seconds
-	KargoStatusReader       KargoStatusReader       // optional: enables GET promotion-status endpoint
-	KargoPipelineReader     KargoPipelineReader     // optional: enables GET pipeline-stages endpoint
-	DeploymentHistoryReader DeploymentHistoryReader // optional: enables GET .../environments/{env}/history endpoint
-	ProjectAppCounter       ProjectAppCounter       // optional: sequences two-phase project deletion against live ArgoCD apps
-	AppDiagnosticsReader    AppDiagnosticsReader    // optional: surfaces ArgoCD/ESO failure signals in app env status
-	StuckAppManager         StuckAppManager         // optional: enables platform stuck-app detection + unstick endpoints
-	VaultStore              secrets.VaultStore      // optional: enables secret CRUD across global/env/cluster scopes
-	SecretsAuditor          secrets.SecretAuditor   // optional: enables audit logging for secret ops (enterprise builds can supply a SIEM sink)
+	ProjectStore            project.Store                   // optional: enables service creation when set
+	RuntimeProvider         runtime.Provider                // optional: enables runtime inventory when set
+	LogsProvider            runtime.LogsProvider            // optional: enables logs endpoint when set
+	PreviewStore            preview.Store                   // optional: enables preview endpoints when set
+	TokenStore              token.Store                     // optional: enables project API tokens + bearer auth when set
+	LocalUserStore          localuser.Store                 // optional: enables invite-provisioned local users (basic-auth escape hatch)
+	AdminAuthSecret         auth.SecretRef                  // optional: the (possibly renamed) admin-auth Secret, for the sealed config export
+	AppStore                domain.AppStore                 // optional: enables app read endpoints when set
+	StackStore              domain.StackStore               // optional: enables stack grouping endpoints when set
+	ClusterStore            domain.ClusterStore             // optional: enables /api/v1/clusters endpoints when set
+	GitOpsPublisher         GitOpsPublisher                 // optional: commits app manifests to gitops repo on create
+	TemplateConfigMirror    TemplateConfigMirrorer          // optional: mirrors template registry + overrides into the gitops repo after each change
+	KargoPromoter           KargoPromoter                   // optional: enables real Kargo-backed promotions
+	ArgoAppGate             ArgoAppGate                     // optional: blocks Kargo promotions until the target env's Application exists
+	ArgoChainNudger         ArgoChainNudger                 // optional: nudges ArgoCD's lazy generators so a first promotion converges in seconds
+	KargoStatusReader       KargoStatusReader               // optional: enables GET promotion-status endpoint
+	KargoPipelineReader     KargoPipelineReader             // optional: enables GET pipeline-stages endpoint
+	DeploymentHistoryReader DeploymentHistoryReader         // optional: enables GET .../environments/{env}/history endpoint
+	ArgoProjects            ProjectNameChecker              // optional live AppProject lookup
+	AppDiagnosticsReader    AppDiagnosticsReader            // optional: surfaces ArgoCD/ESO failure signals in app env status
+	StuckAppManager         StuckAppManager                 // optional: enables platform stuck-app detection + unstick endpoints
+	PlatformCredentials     secrets.PlatformCredentialStore // optional override; defaults to the selected VaultStore
+	VaultStore              secrets.VaultStore              // optional: enables secret CRUD across global/env/cluster scopes
+	SecretsAuditor          secrets.SecretAuditor           // optional: enables audit logging for secret ops (enterprise builds can supply a SIEM sink)
 	// OnSecretBackendChanged, when set, is called in the background after the
 	// org's secret backend TYPE changes. Apps' ExternalSecrets bake in the store
 	// name (and, for Vault, the item-key shape) the backend implies, so they must
@@ -722,8 +696,11 @@ type Config struct {
 
 // Server is the suparship HTTP API server.
 type Server struct {
-	httpServer *http.Server
-	logger     *slog.Logger
+	reviews       *changerequest.Service
+	reviewManager *changerequest.Manager
+	reviewWake    chan struct{}
+	httpServer    *http.Server
+	logger        *slog.Logger
 	// bg tracks detached background work (async pin/unpin tasks) so graceful
 	// shutdown waits for it instead of abandoning it mid git-push. bgCancel
 	// cancels the base context those tasks run under once the drain deadline
@@ -733,6 +710,7 @@ type Server struct {
 	// appHandler backs background reconcilers (StartAutoPromoteLoop). Nil when
 	// no AppStore was configured.
 	appHandler *appHandler
+	reads      *readProjection
 }
 
 // StartAutoPromoteLoop runs the CD auto-promotion reconciler on a ticker until
@@ -771,8 +749,50 @@ func (s *Server) StartAutoPromoteLoop(ctx context.Context, interval time.Duratio
 	}()
 }
 
+// StartCDNotificationLoop observes deployment transitions independently of
+// automatic promotion. Manual-only delivery still receives CD notifications.
+func (s *Server) StartCDNotificationLoop(ctx context.Context, interval time.Duration) {
+	if s.appHandler == nil || interval <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			s.appHandler.runPreviewLeases(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		s.appHandler.runCDNotificationsOnce(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.appHandler.runCDNotificationsOnce(ctx)
+			}
+		}
+	}()
+}
+
 // New creates a Server from the given Config.
 func New(cfg Config) *Server {
+	// Dynamic backends implement the strict platform interface directly. Do not
+	// wrap their fallback-capable application-secret exporter.
+	if cfg.PlatformCredentials == nil && cfg.VaultStore != nil {
+		if store, ok := cfg.VaultStore.(secrets.PlatformCredentialStore); ok {
+			cfg.PlatformCredentials = store
+		} else {
+			cfg.PlatformCredentials = secrets.NewPlatformCredentialStore(cfg.VaultStore)
+		}
+	}
 	mux := http.NewServeMux()
 	registerRoutes(mux, cfg.ReadinessProbers, cfg.License)
 
@@ -785,6 +805,7 @@ func New(cfg Config) *Server {
 	// drain it. bgCancel is invoked after the drain deadline.
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	var bgWG sync.WaitGroup
+	reads := newReadProjection()
 	asyncRunner := newAsyncRunner(bgCtx, &bgWG)
 
 	var ah *authHandler
@@ -825,15 +846,17 @@ func New(cfg Config) *Server {
 		th.registerRoutes(mux)
 		if cfg.OrgProvider != nil {
 			rh := &rbacHandler{auth: ah, orgStore: cfg.OrgProvider, authz: cfg.Authorizer}
-			(&assistantHandler{config: cfg.Assistant, mux: mux, templates: th, auditor: auditor}).register(ah, rh)
+			(&assistantHandler{org: cfg.OrgProvider, credentials: platformStore(cfg.VaultStore), config: cfg.Assistant, mux: mux, templates: th, auditor: auditor}).register(ah, rh)
 		}
 		cfg.Logger.Info("template endpoints enabled", "count", len(cfg.Templates))
 	}
 
 	// Carried out of the block below into the Server, for background reconcilers.
 	var appH *appHandler
+	reviewWake := make(chan struct{}, 1)
 	if cfg.OrgProvider != nil && ah != nil {
 		rh := &rbacHandler{
+			reads:        reads,
 			auth:         ah,
 			orgStore:     cfg.OrgProvider,
 			projectStore: cfg.ProjectStore,
@@ -843,9 +866,11 @@ func New(cfg Config) *Server {
 		if r, ok := cfg.GitOpsPublisher.(SecretStoreReconciler); ok {
 			rh.storeReconciler = r
 		}
-		rh.projectAppCounter = cfg.ProjectAppCounter
+		rh.argoProjects = cfg.ArgoProjects
+		rh.gitProjects = cfg.GitOpsPublisher
 		rh.stuckApps = cfg.StuckAppManager
 		rh.kubeClient = cfg.KubeClient
+		rh.platformCredentials = cfg.PlatformCredentials
 		rh.stackStore = cfg.StackStore
 		if cfg.ProjectStore != nil {
 			rh.serviceHandler = newServiceHandler(cfg.ProjectStore, cfg.Templates, cfg.ClusterTemplateLoader)
@@ -876,10 +901,13 @@ func New(cfg Config) *Server {
 		if cfg.AppStore != nil {
 			rh.appHandler = newAppHandler(cfg.AppStore, cfg.Templates, cfg.ClusterTemplateLoader, cfg.ProjectStore)
 			rh.appHandler.auditor = auditor
+			rh.appHandler.releaseRunner = cfg.ReleaseRunner
 			rh.appHandler.async = asyncRunner
 			rh.appHandler.kubeClient = cfg.KubeClient
+			rh.appHandler.platformCredentials = cfg.PlatformCredentials
 			rh.appHandler.registryStore = cfg.RegistryStore
 			rh.appHandler.gitopsConfigStore = cfg.GitOpsConfigStore
+			rh.appHandler.argoDefaultURL = cfg.argoDefaultURL
 			if cfg.OrgProvider != nil {
 				rh.appHandler.orgProvider = cfg.OrgProvider
 			}
@@ -891,6 +919,7 @@ func New(cfg Config) *Server {
 				rh.appHandler.logsProvider = cfg.LogsProvider
 				cfg.Logger.Info("app logs endpoint enabled")
 			}
+			rh.appHandler.clusterStore = cfg.ClusterStore
 			if cfg.ClusterPool != nil {
 				rh.appHandler.clusterPool = cfg.ClusterPool
 				cfg.Logger.Info("workload-cluster routing enabled — live status + logs read from each env's workload cluster")
@@ -947,6 +976,9 @@ func New(cfg Config) *Server {
 				publisher:        cfg.GitOpsPublisher,
 				logger:           cfg.Logger,
 			}
+			if rh.appHandler != nil {
+				ech.onAppConfigurationChanged = rh.appHandler.appVariablesChanged
+			}
 			rh.envConfigHandler = ech
 			cfg.Logger.Info("env config endpoints enabled")
 		}
@@ -958,6 +990,10 @@ func New(cfg Config) *Server {
 				auditor:          cfg.SecretsAuditor,
 				logger:           cfg.Logger,
 				onBackendChanged: cfg.OnSecretBackendChanged,
+			}
+			if rh.appHandler != nil {
+				rh.secretsHandler.republish = rh.appHandler.republishApp
+				rh.secretsHandler.onAppSecretsChanged = rh.appHandler.appSecretsChanged
 			}
 			if cfg.KubeClient != nil {
 				rh.secretsHandler.kubeClient = cfg.KubeClient
@@ -993,6 +1029,14 @@ func New(cfg Config) *Server {
 			cfg.Logger.Info("secrets management endpoints enabled")
 		}
 		rh.registerRoutes(mux)
+		if (cfg.ChangeReviews != nil || cfg.ChangeReviewManager != nil) && rh.appHandler != nil {
+			rh.reviewWake = reviewWake
+			handler := &changeRequestHandler{service: cfg.ChangeReviews, manager: cfg.ChangeReviewManager, rbac: rh}
+			handler.register(mux)
+			if cfg.ChangeReviewManager != nil {
+				handler.registerSettings(mux)
+			}
+		}
 		cfg.Logger.Info("RBAC-protected routes enabled")
 
 		if cfg.KubeClient != nil {
@@ -1010,6 +1054,7 @@ func New(cfg Config) *Server {
 
 	if cfg.ClusterStore != nil && ah != nil {
 		ch := &clusterHandler{
+			reads:     reads,
 			store:     cfg.ClusterStore,
 			auth:      ah,
 			certCache: seal.NewK8sCertCache(cfg.KubeClient),
@@ -1058,10 +1103,25 @@ func New(cfg Config) *Server {
 
 	if cfg.GitOpsConfigStore != nil && ah != nil {
 		gh := &gitopsHandler{
-			store:     cfg.GitOpsConfigStore,
-			auth:      ah,
-			logger:    cfg.Logger,
-			activator: cfg.GitOpsActivator,
+			argoDefaultURL: cfg.argoDefaultURL,
+			store:          cfg.GitOpsConfigStore,
+			auth:           ah,
+			logger:         cfg.Logger,
+			activator:      cfg.GitOpsActivator,
+		}
+		if cfg.ChangeReviews != nil {
+			gh.validate = func(repo *gitops.RepoConfig) error {
+				return cfg.ChangeReviews.ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
+			}
+		}
+		if cfg.ChangeReviewManager != nil {
+			gh.validate = func(repo *gitops.RepoConfig) error {
+				return cfg.ChangeReviewManager.ValidateRepository(repo.RepoURL, repo.ToPublisherConfig().Branch)
+			}
+		}
+		if cfg.OrgProvider != nil {
+			rh := &rbacHandler{auth: ah, orgStore: cfg.OrgProvider, projectStore: cfg.ProjectStore, authz: cfg.Authorizer}
+			gh.admin = rh.requireOrgAdmin
 		}
 		gh.registerRoutes(mux)
 		cfg.Logger.Info("gitops config endpoints enabled")
@@ -1097,6 +1157,7 @@ func New(cfg Config) *Server {
 
 	if cfg.RegistryStore != nil && ah != nil {
 		rgh := &registryHandler{
+			orgProvider:  cfg.OrgProvider,
 			store:        cfg.RegistryStore,
 			auth:         ah,
 			logger:       cfg.Logger,
@@ -1108,6 +1169,8 @@ func New(cfg Config) *Server {
 
 	if ah != nil {
 		eh := &exportHandler{
+			dynClient:             cfg.DynClient,
+			reviewManager:         cfg.ChangeReviewManager,
 			auth:                  ah,
 			orgProvider:           cfg.OrgProvider,
 			clusterStore:          cfg.ClusterStore,
@@ -1116,7 +1179,7 @@ func New(cfg Config) *Server {
 			templateRegistryStore: cfg.TemplateRegistryStore,
 			logger:                cfg.Logger,
 			kubeClient:            cfg.KubeClient,
-			adminSecretName:       cfg.AdminAuthSecretName,
+			adminSecret:           cfg.AdminAuthSecret,
 		}
 		eh.registerRoutes(mux)
 		cfg.Logger.Info("config export endpoint enabled")
@@ -1134,12 +1197,16 @@ func New(cfg Config) *Server {
 		cfg.Logger.Info("credential health endpoint enabled")
 	}
 
+	// Unknown or disabled API endpoints must never fall through to the SPA.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "API endpoint is not available"})
+	})
 	if cfg.UIDir != "" {
 		mux.Handle("/", spaHandler(cfg.UIDir))
 		cfg.Logger.Info("serving frontend", "dir", cfg.UIDir)
 	}
 
-	var handler http.Handler = mux
+	var handler http.Handler = reads.mutations(mux)
 	if len(cfg.CORSOrigins) > 0 {
 		handler = corsMiddleware(cfg.CORSOrigins, handler)
 		cfg.Logger.Info("CORS enabled", "origins", cfg.CORSOrigins)
@@ -1157,10 +1224,14 @@ func New(cfg Config) *Server {
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		},
-		logger:     cfg.Logger,
-		bg:         &bgWG,
-		bgCancel:   bgCancel,
-		appHandler: appH,
+		logger:        cfg.Logger,
+		bg:            &bgWG,
+		bgCancel:      bgCancel,
+		appHandler:    appH,
+		reviews:       cfg.ChangeReviews,
+		reviewManager: cfg.ChangeReviewManager,
+		reviewWake:    reviewWake,
+		reads:         reads,
 	}
 }
 
@@ -1204,6 +1275,9 @@ func (rr *responseRecorder) WriteHeader(code int) {
 // Run starts the server and blocks until ctx is cancelled, then shuts down
 // gracefully.
 func (s *Server) Run(ctx context.Context) error {
+	readCtx, stopReads := context.WithCancel(ctx)
+	defer stopReads()
+	s.StartReadModel(readCtx)
 	ln, err := net.Listen("tcp", s.httpServer.Addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", s.httpServer.Addr, err)
@@ -1264,6 +1338,12 @@ func (s *Server) waitBackground(timeout time.Duration) {
 	}
 }
 
+// currentReleaseRedeployer re-runs the target stage's promotion of the release
+// it already holds, so its Git values are rewritten.
+type currentReleaseRedeployer interface {
+	RedeployCurrentRelease(ctx context.Context, project, app, target string) (KargoPromotionResult, error)
+}
+
 // verifiedReleasePromoter submits a selected release without publishing or approving it.
 type verifiedReleasePromoter interface {
 	PromoteVerifiedRelease(context.Context, string, string, string, string, string) (KargoPromotionResult, error)
@@ -1293,4 +1373,70 @@ func (h *PublisherHolder) SetValidationWorkloads(ctx context.Context, app *domai
 		return fmt.Errorf("publisher does not support ephemeral validation")
 	}
 	return publisher.SetValidationWorkloads(ctx, app, env, active)
+}
+
+// StartReadModel starts disposable background views. Run calls this automatically;
+// embedded Handler users must supply their own lifecycle context.
+func (s *Server) StartReadModel(ctx context.Context) { s.reads.start(ctx) }
+
+func (rr *responseRecorder) Unwrap() http.ResponseWriter { return rr.ResponseWriter }
+func (rr *responseRecorder) Flush()                      { _ = http.NewResponseController(rr.ResponseWriter).Flush() }
+
+// ReviewValuesRenderer is the optional, read-only publisher capability used to
+// preview the same layering/interpolation as direct app-values publication.
+type ReviewValuesRenderer interface {
+	RenderReviewValues(context.Context, *domain.App, *domain.AppEnvironment, string, []byte) ([]byte, error)
+}
+
+func (h *PublisherHolder) RenderReviewValues(ctx context.Context, app *domain.App, env *domain.AppEnvironment, path string, current []byte) ([]byte, error) {
+	h.mu.RLock()
+	p := h.p
+	h.mu.RUnlock()
+	renderer, ok := p.(ReviewValuesRenderer)
+	if !ok {
+		return nil, fmt.Errorf("publisher does not support values review rendering")
+	}
+	return renderer.RenderReviewValues(ctx, app, env, path, current)
+}
+
+func (h *PublisherHolder) ProjectExists(ctx context.Context, name string) (bool, error) {
+	h.mu.RLock()
+	p := h.p
+	h.mu.RUnlock()
+	if p != nil {
+		return p.ProjectExists(ctx, name)
+	}
+	return false, nil
+}
+
+type projectCleaner interface {
+	ProjectCleanup(context.Context, string, string, string) (gitops.DeletionPlan, error)
+}
+
+func (h *PublisherHolder) ProjectCleanup(ctx context.Context, name, action, revision string) (gitops.DeletionPlan, error) {
+	h.mu.RLock()
+	p := h.p
+	h.mu.RUnlock()
+	if p == nil {
+		return gitops.DeletionPlan{}, nil
+	}
+	cleaner, ok := p.(projectCleaner)
+	if !ok {
+		return gitops.DeletionPlan{}, fmt.Errorf("publisher does not support safe cleanup")
+	}
+	return cleaner.ProjectCleanup(ctx, name, action, revision)
+}
+
+type sharedPublisher interface {
+	PublishSharedBinding(context.Context, string, *corev1.PersistentVolume, *corev1.PersistentVolumeClaim) error
+}
+
+func (h *PublisherHolder) PublishSharedBinding(ctx context.Context, ref string, pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim) error {
+	h.mu.RLock()
+	p, ok := h.p.(sharedPublisher)
+	h.mu.RUnlock()
+	if !ok {
+		return errors.New("GitOps publisher unavailable")
+	}
+	return p.PublishSharedBinding(ctx, ref, pv, pvc)
 }

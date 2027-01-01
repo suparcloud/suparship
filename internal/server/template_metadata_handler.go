@@ -25,7 +25,8 @@ type templateMetadataPatch struct {
 	// empty array to clear it, reverting to full-base seeding. Like Images this is
 	// curation rather than source chart content, so it is honored for read-only
 	// synced/built-in templates too — stored sync-safe.
-	DeveloperValues *[]ValueFieldDTO `json:"developerValues,omitempty"`
+	DeveloperValueSections *[]domain.ValueSection `json:"developerValueSections,omitempty"`
+	DeveloperValues        *[]ValueFieldDTO       `json:"developerValues,omitempty"`
 	// DeliveryMode, when non-nil, sets the template's default app delivery mode:
 	// "pipeline" (Kargo + promotion) or "direct" (deploy each env from values, no
 	// Kargo); "" reverts to the default (pipeline). Only honored for editable
@@ -118,6 +119,9 @@ func (th *templateHandler) handleUpdateTemplateMetadata(w http.ResponseWriter, r
 	}
 	if patch.Images != nil {
 		updated.Spec.Images = imagesFromDTO(*patch.Images)
+	}
+	if patch.DeveloperValueSections != nil {
+		updated.Spec.DeveloperValueSections = *patch.DeveloperValueSections
 	}
 	if patch.DeveloperValues != nil {
 		updated.Spec.DeveloperValues = developerValuesFromDTO(*patch.DeveloperValues)
@@ -218,14 +222,20 @@ func (th *templateHandler) updateMetadataViaOverride(
 	// The developer-values projection is sync-safe curation for the same reason:
 	// it decides which values the app editor shows, not what the chart renders.
 	// Validate by applying the proposed list to a copy of the template.
-	if patch.DeveloperValues != nil {
+	if patch.DeveloperValues != nil || patch.DeveloperValueSections != nil {
 		check := *t
-		check.Spec.DeveloperValues = developerValuesFromDTO(*patch.DeveloperValues)
+		if patch.DeveloperValueSections != nil {
+			ov.DeveloperValueSections = *patch.DeveloperValueSections
+		}
+		if patch.DeveloperValues != nil {
+			ov.DeveloperValues = developerValuesToOverride(*patch.DeveloperValues)
+		}
+		check.Spec.DeveloperValues = EffectiveDeveloperValues(t, ov)
+		check.Spec.DeveloperValueSections = effectiveSections(t, ov)
 		if err := check.Validate(); err != nil {
 			writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
 			return
 		}
-		ov.DeveloperValues = developerValuesToOverride(*patch.DeveloperValues)
 	}
 	// Delivery mode is a sync-safe override too: it sets how apps from this
 	// template deliver (pipeline vs direct), not source chart content.
@@ -246,6 +256,9 @@ func (th *templateHandler) updateMetadataViaOverride(
 	dto.Title, dto.Category, dto.Description = applyMetadataOverride(dto.Title, dto.Category, dto.Description, ov.Metadata)
 	if len(ov.Images) > 0 {
 		dto.Images = imagesOverrideToDTO(ov.Images)
+	}
+	if len(ov.DeveloperValueSections) > 0 {
+		dto.DeveloperValueSections = ov.DeveloperValueSections
 	}
 	if len(ov.DeveloperValues) > 0 {
 		dto.DeveloperValues = developerValuesOverrideToDTO(ov.DeveloperValues)

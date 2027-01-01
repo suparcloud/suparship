@@ -35,5 +35,6 @@ const (
 	// items and this bump forces the fleet republish that flips every
 	// ExternalSecret's dataFrom to the new names.
 	// v0.4.0: prepared release targets, Stage health checks, single downstream scheduler.
-	Generator = "v0.4.0"
+	// v0.5.0: service Application names and Kargo targets put the cluster last.
+	Generator = "v0.5.0"
 )

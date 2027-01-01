@@ -214,6 +214,11 @@ A chart plus its platform overlays can carry far more than a developer should ha
 to read. `developerValues` declares the small, ordered subset that is theirs:
 
 ```yaml
+  developerValueSections:
+    - id: network
+      title: Networking
+      description: Configure the container listener
+      expanded: false
   developerValues:
     - path: image.repository                  # dotted Helm values path — the CHART's own shape
       title: Image Repository
@@ -221,12 +226,23 @@ to read. `developerValues` declares the small, ordered subset that is theirs:
       required: true
       description: Container image, e.g. ghcr.io/org/app
     - path: containerPort
+      section: network
+      default: 8080
       title: Port
       type: number
     - path: schedule                          # e.g. for a cronjob chart
       title: Schedule
       type: string
 ```
+
+Fields without a `section` stay visible above the sections. Sections appear in
+declaration order and start collapsed unless `expanded: true`. Each needs a
+unique `id` and a `title`. A section opens when a field fails validation.
+Collapsing it preserves edits and has no effect on deployment.
+
+A field's `default` is a form fallback when its path is absent from the effective
+values. Explicit values, including `false` and `0`, take precedence. To apply
+a value at deployment even when nobody edits the form, use `defaultValues`.
 
 The app-creation editor seeds from exactly these paths, prefilled with each key's
 current effective value. **Required** entries (and any whose effective value is
@@ -241,8 +257,10 @@ This is a **view, not a permission boundary** — the editor offers a "Show all
 platform values" escape hatch and the API still accepts any key.
 
 Operators can curate the projection for a read-only synced/built-in template with
-`PATCH /api/v1/templates/{name}` (`developerValues`); it is stored sync-safe and
-REPLACES the template's own list.
+`PATCH /api/v1/templates/{name}`. Send `developerValueSections` and
+`developerValues` together when changing field assignments. Each supplied list
+replaces its source list and survives chart sync. Send both as empty arrays
+to return to the synced template's form.
 
 `path` is dotted, so it cannot express a key containing a dot — the same constraint
 `images[].tagKey` carries. A path resolving to a map projects that whole subtree.

@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/suparcloud/suparship/internal/envconfig"
 )
@@ -169,6 +170,7 @@ func (m ExposeMode) Valid() bool {
 // (image, replicas, resources, scaling, ports) lives in the component's own
 // Values overlay, in the shape ITS chart expects.
 type ComponentSpec struct {
+	PreviewOverrides map[string]PreviewOverride `json:"previewOverrides,omitempty" yaml:"previewOverrides,omitempty"`
 	// Name uniquely identifies the component within the app (e.g. "web", "worker").
 	Name string `json:"name" yaml:"name"`
 	// Type classifies the runtime role. One of web, worker, cron.
@@ -228,13 +230,17 @@ type ComponentSpec struct {
 	// them helm.sh/resource-policy: keep. Typically paired with InheritAppVars:false
 	// and no Images (so it deploys pinned/direct, not Kargo-promoted).
 	Stateful bool `json:"stateful,omitempty" yaml:"stateful,omitempty"`
+	// ReleaseValidationDataPolicy is retain (default) or disposable. Disposable
+	// validation components must render without persistent storage.
+	ReleaseValidationDataPolicy string `json:"releaseValidationDataPolicy,omitempty" yaml:"releaseValidationDataPolicy,omitempty"`
 	// PreviewEnabled controls whether this component is included when a preview
 	// (ephemeral PR) environment is created for the app. nil = the type default
 	// (see EnabledInPreview): web/worker preview by default; stateful (DB/cache)
 	// and one-shot job/cron components don't (no throwaway DBs or re-run migrations
-	// per PR). Set explicitly to override. Only meaningful when the app supports
-	// previews (AppSpec.PreviewsEnabled) and is composed.
+	// per PR). Set explicitly to override for this service.
 	PreviewEnabled *bool `json:"previewEnabled,omitempty" yaml:"previewEnabled,omitempty"`
+	// ReleaseValidationEnabled defaults to true, independently of preview policy.
+	ReleaseValidationEnabled *bool `json:"releaseValidationEnabled,omitempty" yaml:"releaseValidationEnabled,omitempty"`
 }
 
 // EnabledInPreview reports whether this component is rendered into a preview env.
@@ -242,6 +248,9 @@ type ComponentSpec struct {
 // running services (web/worker) preview by default, one-shot (job/cron) and
 // stateful (database/cache) components do not.
 func (c ComponentSpec) EnabledInPreview() bool {
+	if c.IsPVC() {
+		return false
+	}
 	if c.PreviewEnabled != nil {
 		return *c.PreviewEnabled
 	}
@@ -368,9 +377,8 @@ func applyComponentEnvOverride(c *ComponentSpec, ov ComponentEnvOverride) {
 
 // AppForPreviewComponentEnvVars returns the app as a PREVIEW of baseEnv renders
 // it: every component carries its base-env effective variable settings
-// (app-wide ⊕ EnvironmentDefaults[baseEnv]) with the all-previews band
-// (EnvironmentDefaults["preview"].ComponentEnvVars) layered on top — the same
-// base env → preview band order the app-level preview vars use. Returns app
+// (app-wide ⊕ EnvironmentDefaults[baseEnv]), the all-previews band,
+// followed by the service defaults for this base and the lease overrides. Returns app
 // itself when nothing overrides.
 func AppForPreviewComponentEnvVars(app *App, baseEnv string) *App {
 	if app == nil {
@@ -378,7 +386,15 @@ func AppForPreviewComponentEnvVars(app *App, baseEnv string) *App {
 	}
 	base := AppForEnvComponentEnvVars(app, baseEnv)
 	band := app.Spec.EnvironmentDefaults[PreviewOverrideKey].ComponentEnvVars
-	if len(band) == 0 {
+	scoped := false
+	for _, c := range base.Spec.Components {
+		for _, o := range app.PreviewLayers(c, baseEnv) {
+			if len(o.Vars) > 0 {
+				scoped = true
+			}
+		}
+	}
+	if len(band) == 0 && !scoped {
 		return base
 	}
 	out := *base
@@ -388,6 +404,16 @@ func AppForPreviewComponentEnvVars(app *App, baseEnv string) *App {
 		c := &out.Spec.Components[i]
 		if ov, ok := band[c.Name]; ok {
 			applyComponentEnvOverride(c, ov)
+		}
+		for _, o := range app.PreviewLayers(*c, baseEnv) {
+			entries := make([]ComponentEnvVar, 0, len(o.Vars))
+			for k, v := range o.Vars {
+				entries = append(entries, ComponentEnvVar{Name: k, Value: v})
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+			if len(entries) > 0 {
+				c.EnvVars = MergeComponentEnvVars(c.EnvVars, entries)
+			}
 		}
 	}
 	return &out
@@ -526,6 +552,9 @@ type EnvironmentOverride struct {
 	// Otherwise an explicit subset of the env's ClusterRefs (one or many).
 	// Resolved via ResolveAppClusterTargets.
 	TargetClusters []string `json:"targetClusters,omitempty" yaml:"targetClusters,omitempty"`
+	// After a one-off rollout, restore the saved selection at the next promotion.
+	// A non-nil empty slice means inherit the environment default.
+	NextTargets *[]string `json:"nextTargets,omitempty" yaml:"nextTargets,omitempty"`
 	// Deploy opts this environment in or out for the app. nil = default: for a
 	// direct app the base env (lowest Order) deploys and higher envs are opt-in;
 	// for a pipeline app every env is in the promotion chain.
@@ -564,7 +593,9 @@ type EnvironmentOverride struct {
 // on top of the environment's overlay when publishing that cluster (fan-out
 // deployMode "all"). String leaves may use ((platform.*))/((vars.*)) tokens.
 type ClusterValueOverride struct {
-	Values map[string]any `json:"values,omitempty" yaml:"values,omitempty"`
+	// Composed charts have independent values schemas. Scope each overlay to its component.
+	ComponentValues map[string]map[string]any `json:"componentValues,omitempty" yaml:"componentValues,omitempty"`
+	Values          map[string]any            `json:"values,omitempty" yaml:"values,omitempty"`
 }
 
 // AllClustersSentinel is the EnvironmentOverride.TargetClusters value meaning
@@ -629,6 +660,23 @@ func dedupe(in []string) []string {
 //
 // Secret values MUST NOT appear here; use SecretRefs or EnvConfig.SecretRefs instead.
 type AppSpec struct {
+	PreviewStorage map[string][]PreviewMount `json:"previewStorage,omitempty" yaml:"previewStorage,omitempty"`
+	// ServiceLayout is persisted on new projects so a failed initial Git
+	// publish can retry without falling back to legacy values paths.
+	ServiceLayout bool `json:"serviceLayout,omitempty" yaml:"serviceLayout,omitempty"`
+	// ServiceApplications gives new workspace services separate Argo CD identities.
+	ServiceApplications bool `json:"serviceApplications,omitempty" yaml:"serviceApplications,omitempty"`
+
+	// Empty integration destinations inherit organization defaults.
+	// DeploymentAlertDelayMinutes overrides the organization delay; zero inherits.
+	DeploymentAlertDelayMinutes int    `json:"deploymentAlertDelayMinutes,omitempty" yaml:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string `json:"slackChannel,omitempty" yaml:"slackChannel,omitempty"`
+	GitHubRepository            string `json:"githubRepository,omitempty" yaml:"githubRepository,omitempty"`
+	// renderComposed preserves the source app rendering mode in filtered copies.
+	// It is never persisted or exposed by the API.
+	renderComposed bool
+	Composed       bool `json:"composed,omitempty" yaml:"composed,omitempty"`
+
 	// DisplayName is a human-friendly label shown in the UI.
 	DisplayName string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
 	// Description provides optional context about the app's purpose.
@@ -652,9 +700,8 @@ type AppSpec struct {
 	// The reserved key PreviewOverrideKey ("preview") holds the per-app preview
 	// band applied to every preview on top of its base env.
 	EnvironmentDefaults map[string]EnvironmentOverride `json:"environmentDefaults,omitempty" yaml:"environmentDefaults,omitempty"`
-	// PreviewsEnabled controls whether this app supports preview (ephemeral PR)
-	// environments. Defaults to true on create. When false, CreatePreview is
-	// rejected. A preview deploys all the app's enabled components.
+	// PreviewsEnabled retains the legacy project opt-out. Use CanPreview
+	// for effective eligibility, including standalone services.
 	PreviewsEnabled bool `json:"previewsEnabled" yaml:"previewsEnabled"`
 	// Metadata carries optional labels and annotations for the app spec.
 	Metadata *AppMetadata `json:"metadata,omitempty" yaml:"metadata,omitempty"`
@@ -715,7 +762,7 @@ func (s AppSpec) IsDirect() bool { return s.DeliveryMode == DeliveryDirect }
 // source per component. Two components using the same template (api + frontend
 // both web-service) are still two sources.
 func (s AppSpec) IsComposed() bool {
-	return len(s.Components) > 1
+	return s.renderComposed || s.Composed || len(s.Components) > 1
 }
 
 // BackfillComponentTemplates stamps any component whose Template is nil (a legacy
@@ -836,6 +883,34 @@ func (s AppSpec) ComposedComponents() []ComponentSpec {
 	return out
 }
 
+// CanPreview honors the legacy project opt-out, then derives availability
+// from service eligibility. Chart-only projects have one implicit service.
+func (s AppSpec) CanPreview() bool {
+	if !s.PreviewsEnabled {
+		return false
+	}
+	for _, c := range s.Components {
+		if c.EnabledInPreview() {
+			return true
+		}
+	}
+	return len(s.Components) == 0 && !s.IsComposed()
+}
+
+// PreviewComponents returns the ordered chart sources rendered for a composed preview.
+func (s AppSpec) PreviewComponents() []ComponentSpec {
+	var included []ComponentSpec
+	for _, c := range s.ComposedComponents() {
+		if c.Template != nil && c.EnabledInPreview() {
+			included = append(included, c)
+		}
+	}
+	return included
+}
+
+// ComponentRouteName is the instance name used for a composed service's host.
+func (a *App) ComponentRouteName(c ComponentSpec) string { return a.Name + "-" + c.Name }
+
 // StatefulComponents returns the composed components marked Stateful (name-sorted).
 // Each renders as its own prune-disabled ArgoCD Application rather than a source in
 // the shared multi-source Application.
@@ -894,6 +969,7 @@ type AppImageBinding struct {
 // via AppSpec.Images. Not
 // configured here, so a chart with one or many services is handled uniformly.
 type CDConfig struct {
+	ReleaseValidationManaged bool `json:"releaseValidationManaged,omitempty" yaml:"releaseValidationManaged,omitempty"`
 	// ReleaseValidationEnvironment opts into an independent validation root.
 	ReleaseValidationEnvironment string `json:"releaseValidationEnvironment,omitempty" yaml:"releaseValidationEnvironment,omitempty"`
 	// Empty or persistent retains workloads; ephemeral removes them between runs.
@@ -923,6 +999,16 @@ type CDConfig struct {
 //
 // Runtime state for each environment is tracked separately in AppEnvironment.
 type App struct {
+	// Render-only lease, populated on a preview copy.
+	RenderingPreview *PreviewLease `json:"-" yaml:"-"`
+	TargetProject    string        `json:"-" yaml:"-"` // Public project identity from migration metadata. ProjectName remains the storage owner.
+	LegacyService    bool          `json:"-" yaml:"-"`
+	// StoreVersion protects concurrent desired-state writes; never persisted in Git.
+	StoreVersion   string            `json:"-" yaml:"-"`
+	AppliedReviews map[string]string `json:"appliedReviews,omitempty" yaml:"-"`
+	// ReviewReceipts are append-only completion records, saved atomically with
+	// desired state so a historical merge cannot be reapplied after restart.
+	ReviewReceipts map[string]bool `json:"reviewReceipts,omitempty" yaml:"-"`
 	// Name is the unique identifier for this app within its project.
 	Name string `json:"name" yaml:"name"`
 	// ProjectName is the owning project.
@@ -947,6 +1033,8 @@ type AppReleaseRef struct {
 // environment instance. It is derived from cluster observations and MUST NOT
 // be stored as desired config.
 type AppRuntimeStatus struct {
+	// Clusters contains independent workload observations before aggregation.
+	Clusters []ClusterRuntimeStatus `json:"clusters,omitempty"`
 	// Phase is a coarse health indicator. One of the domain Status* constants.
 	Phase string `json:"phase"`
 	// Replicas is the total number of desired pod replicas.
@@ -965,6 +1053,18 @@ type AppRuntimeStatus struct {
 	// component apps, where the env-level fields above already describe the sole
 	// workload. Lets the UI show which component of a composed app is degraded.
 	Components []ComponentRuntimeStatus `json:"components,omitempty"`
+}
+
+// ClusterRuntimeStatus describes a single target. Unknown means no observation.
+type ClusterRuntimeStatus struct {
+	ClusterRef   string                   `json:"clusterRef"`
+	Phase        string                   `json:"phase"`
+	Replicas     int32                    `json:"replicas"`
+	Available    int32                    `json:"available"`
+	LastDeployed string                   `json:"lastDeployed,omitempty"`
+	Image        string                   `json:"image,omitempty"`
+	Tag          string                   `json:"tag,omitempty"`
+	Components   []ComponentRuntimeStatus `json:"components,omitempty"`
 }
 
 // ComponentRuntimeStatus is one composed component's live health — the same
@@ -1099,6 +1199,9 @@ type Diagnostic struct {
 //
 // See docs/app-model.md — "Environment — runtime context, not a navigation object".
 type AppEnvironment struct {
+	PreviewLease *PreviewLease `json:"previewLease,omitempty"`
+	// PullRequest links a preview to a GitHub PR for deployment updates.
+	PullRequest int `json:"pullRequest,omitempty"`
 	// AppName is the parent app this instance belongs to.
 	AppName string `json:"appName"`
 	// ProjectName is the owning project.
@@ -1128,4 +1231,61 @@ type AppEnvironment struct {
 	URLs []string `json:"urls,omitempty"`
 	// Status is the live runtime health summary observed from the cluster.
 	Status AppRuntimeStatus `json:"status"`
+}
+
+// DisposableInValidation applies only to the selected ephemeral validator.
+func (c ComponentSpec) DisposableInValidation(cd CDConfig, env string) bool {
+	return c.Stateful && c.ReleaseValidationDataPolicy == "disposable" && cd.EphemeralValidation() && env == cd.ReleaseValidationEnvironment
+}
+
+// EnabledInReleaseValidation includes every component unless explicitly opted out.
+func (c ComponentSpec) EnabledInReleaseValidation() bool {
+	return c.ReleaseValidationEnabled == nil || *c.ReleaseValidationEnabled
+}
+
+// AppForReleaseValidation returns an environment-scoped copy; stable environments
+// and stored component definitions remain untouched.
+func AppForReleaseValidation(app *App, env string) *App {
+	if env == "" || env != app.Spec.CD.ReleaseValidationEnvironment || !app.Spec.IsComposed() {
+		return app
+	}
+	out := *app
+	out.Spec.renderComposed = true
+	out.Spec.Components = make([]ComponentSpec, 0, len(app.Spec.Components))
+	for _, c := range app.Spec.Components {
+		if c.EnabledInReleaseValidation() {
+			out.Spec.Components = append(out.Spec.Components, c)
+		}
+	}
+	return &out
+}
+
+// StandaloneServiceName keeps standalone Application names consistent
+// with the split renderer when the project gains a second service.
+func (s AppSpec) StandaloneServiceName() string {
+	if s.ServiceApplications && !s.IsComposed() && len(s.Components) == 1 {
+		return s.Components[0].Name
+	}
+	return ""
+}
+
+type PreviewTimeline struct {
+	RequestedAt time.Time  `json:"requestedAt"`
+	PublishedAt *time.Time `json:"publishedAt,omitempty"`
+	SyncedAt    *time.Time `json:"syncedAt,omitempty"`
+	ReadyAt     *time.Time `json:"readyAt,omitempty"`
+	FailedAt    *time.Time `json:"failedAt,omitempty"`
+	Failure     string     `json:"failure,omitempty"`
+}
+
+type PreviewLease struct {
+	Timeline  *PreviewTimeline           `json:"timeline,omitempty"`
+	CreatedAt *time.Time                 `json:"createdAt,omitempty"`
+	Overrides map[string]PreviewOverride `json:"overrides,omitempty"`
+	Storage   map[string][]PreviewMount  `json:"storage,omitempty"`
+	StorageID string                     `json:"storageID,omitempty"`
+	Services  []string                   `json:"services,omitempty"`
+	Owner     string                     `json:"owner"`
+	ExpiresAt time.Time                  `json:"expiresAt"`
+	Warned    bool                       `json:"warned,omitempty"`
 }

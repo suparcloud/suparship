@@ -46,7 +46,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 cookies="$tmp/cookies.txt"
-curl -sS -o /dev/null --max-time 5 -c "$cookies" \
+curl -fsS -o /dev/null --max-time 5 -c "$cookies" \
   -X POST "$API/auth/login" -H 'Content-Type: application/json' \
   -d "{\"username\":\"$SUPARSHIP_USER\",\"password\":\"$SUPARSHIP_PASS\"}" \
   || die "suparship API unreachable at $API"
@@ -70,7 +70,7 @@ git -C "$tmp/repo" push -qf \
 ok "example charts pushed to $GITEA/$GITEA_USER/example-charts ($CHARTS)"
 
 # ── 2. Register the gitcharts source (preserving other sources) ────────────
-registry_json="$(curl -sS -b "$cookies" "$API/templates/registry")"
+registry_json="$(curl -fsS --retry 5 --retry-delay 1 -b "$cookies" "$API/templates/registry")"
 if printf '%s' "$registry_json" | grep -q '"name":"example-charts"'; then
   ok "template source example-charts already registered"
 else
@@ -83,11 +83,11 @@ ext.append({'name':'example-charts','type':'gitcharts',
   'repoURL':'http://gitea-http.gitea.svc.cluster.local:3000/$GITEA_USER/example-charts.git',
   'ref':'main','path':''})
 print(json.dumps({'builtIn': reg.get('builtIn') or [], 'external': ext}))")"
-  curl -sS -b "$cookies" -o /dev/null -X PUT "$API/templates/registry" \
+  curl -fsS -b "$cookies" -o /dev/null -X PUT "$API/templates/registry" \
     -H 'Content-Type: application/json' -d "$external"
   ok "template source example-charts registered"
 fi
-curl -sS -b "$cookies" -o /dev/null -X POST "$API/templates/registry/sources/example-charts/sync"
+curl -fsS -b "$cookies" -o /dev/null -X POST "$API/templates/registry/sources/example-charts/sync"
 
 # ── 3. Wait until every chart is indexed ───────────────────────────────────
 synced=""
@@ -101,7 +101,7 @@ for i in $(seq 1 30); do
   [ "$i" = 1 ] && info "waiting for template sync (missing:$missing)"
   sleep 2
 done
-[ -n "$synced" ] || die "templates never appeared:$missing — check the example-charts source in Settings → Templates"
+[ -n "$synced" ] || die "templates never appeared:$missing — check the example-charts source in Templates"
 ok "templates available:$(printf ' %s' $CHARTS)"
 
 # ── 4. Platform curation of the web template ───────────────────────────────
@@ -122,13 +122,10 @@ ok "templates available:$(printf ' %s' $CHARTS)"
 #
 # ((platform.*)) tokens resolve at publish, per environment, so one override
 # yields a different host per env without hardcoding anything.
-override_json="$(curl -sS -b "$cookies" "$API/templates/web/overrides")"
+override_json="$(curl -fsS --retry 5 --retry-delay 1 -b "$cookies" "$API/templates/web/overrides")"
 merged="$(printf '%s' "$override_json" | python3 -c "
 import json,sys
-try:
-    ov=json.load(sys.stdin) or {}
-except Exception:
-    ov={}
+ov=json.load(sys.stdin) or {}
 def merge(dst, src):
     for k,v in src.items():
         if isinstance(v, dict) and isinstance(dst.get(k), dict): merge(dst[k], v)
@@ -153,7 +150,7 @@ env['prod']=merge(env.get('prod') or {}, {
 ov['envValues']=env
 ov['previewDefaultValues']=merge(ov.get('previewDefaultValues') or {}, {'image': {'tag': '((platform.imageTag))'}})
 print(json.dumps(ov))")"
-curl -sS -b "$cookies" -o /dev/null -X PUT "$API/templates/web/overrides" \
+curl -fsS -b "$cookies" -o /dev/null -X PUT "$API/templates/web/overrides" \
   -H 'Content-Type: application/json' -d "$merged"
 ok "web template curated: platform wiring (all envs), staging + prod baselines, preview image.tag"
 
@@ -178,33 +175,38 @@ patch_dev_values() { # template json
 # Routing is a developer decision (expose me or not, on which name) over a
 # platform-owned mechanism: the ingress class, the default host and TLS come
 # from the override above, so the two fields here are all a developer touches.
-patch_dev_values web '{"developerValues":[
+patch_dev_values web '{"developerValueSections":[
+  {"id":"network","title":"Networking","expanded":true,"description":"Configure the listener and public endpoint."},
+  {"id":"runtime","title":"Runtime","expanded":false,"description":"Adjust replicas and environment variables."}
+],"developerValues":[
   {"path":"image.repository","title":"Image repository","type":"string","required":true,
    "description":"Container image to run (no tag — CD owns the tag)."},
-  {"path":"containerPort","title":"Container port","type":"number","default":8080,
+  {"path":"containerPort","section":"network","title":"Container port","type":"number","default":8080,
    "mirrors":["service.port"],"min":1,"max":65535,
    "description":"Port your process listens on; the Service follows it."},
   {"path":"healthCheck.path","title":"Health check path","type":"string","default":"/",
    "description":"HTTP path probed for liveness/readiness."},
-  {"path":"replicaCount","title":"Replicas","type":"number","default":2,"min":1,"max":10},
-  {"path":"ingress.enabled","title":"Expose an HTTP endpoint","type":"boolean","default":false,
+  {"path":"replicaCount","section":"runtime","title":"Replicas","type":"number","default":2,"min":1,"max":10},
+  {"path":"ingress.enabled","section":"network","title":"Expose an HTTP endpoint","type":"boolean","default":false,
    "description":"Publish this component on a URL. The platform picks the ingress class and a host per environment."},
-  {"path":"ingress.host","title":"Custom domain","type":"string",
+  {"path":"ingress.host","section":"network","title":"Custom domain","type":"string",
    "description":"Optional. Leave untouched for the platform host (<app>-<component>.<env>.<base domain>); set a hostname to serve on your own domain."},
-  {"path":"env","title":"Environment variables",
-   "description":"Plain key/value env for the container (secrets belong in App → Settings → Variables & secrets)."}
+  {"path":"env","section":"runtime","title":"Environment variables",
+   "description":"Plain key/value env for the container (secrets belong in Project → Variables & secrets)."}
 ]}'
 
 # postgres: version pin, initial database, and storage — auth stays out (the
 # platform injects POSTGRES_USER/PASSWORD via envFrom, never chart values).
-patch_dev_values postgres '{"developerValues":[
+patch_dev_values postgres '{"developerValueSections":[
+  {"id":"storage","title":"Storage","expanded":false}
+],"developerValues":[
   {"path":"image.tag","title":"Postgres version","type":"enum",
    "options":["15-alpine","16-alpine","17-alpine"],"default":"16-alpine"},
   {"path":"auth.database","title":"Database name","type":"string","default":"app",
    "description":"Initial database created at first boot; leave empty when the platform injects POSTGRES_DB."},
-  {"path":"persistence.enabled","title":"Persistent storage","type":"boolean","default":true,
+  {"path":"persistence.enabled","section":"storage","title":"Persistent storage","type":"boolean","default":true,
    "description":"Disable for throwaway data — the database then lives and dies with the pod."},
-  {"path":"persistence.size","title":"Storage size","type":"string","default":"1Gi",
+  {"path":"persistence.size","section":"storage","title":"Storage size","type":"string","default":"1Gi",
    "pattern":"^[0-9]+(Ei|Pi|Ti|Gi|Mi|Ki)$",
    "description":"PVC size (Kubernetes quantity, e.g. 1Gi, 10Gi)."}
 ]}'

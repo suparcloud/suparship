@@ -104,12 +104,18 @@ func interpolateTree(v any, r *strings.Replacer) any {
 
 func (c Context) replacer() *strings.Replacer {
 	p := c.Platform
+	service := p.Service
+	if service == "" {
+		service = p.Component
+	}
 	// (name, value) pairs; each name is exposed under both delimiters below.
 	named := []string{
 		"platform.org", p.Org,
 		"platform.project", p.Project,
+		"platform.projectName", p.Project,
 		"platform.app", p.App,
 		"platform.component", p.Component,
+		"platform.service", service,
 		"platform.env", p.Env,
 		"platform.envType", p.EnvType,
 		"platform.cluster", p.Cluster,
@@ -203,9 +209,11 @@ type TokenInfo struct {
 func PlatformTokens() []TokenInfo {
 	return []TokenInfo{
 		{Token: "((platform.org))", Label: "Org", Group: "Identity"},
-		{Token: "((platform.project))", Label: "Project", Group: "Identity"},
+		{Token: "((platform.projectName))", Label: "Project name", Group: "Identity", Description: "Current project name after migration"},
+		{Token: "((platform.project))", Label: "Project", Group: "Identity", Description: "Alias of platform.projectName"},
 		{Token: "((platform.app))", Label: "App", Group: "Identity"},
-		{Token: "((platform.component))", Label: "Component", Group: "Identity", Description: "the component's name (composed apps); the sole component of a single-component app"},
+		{Token: "((platform.service))", Label: "Service", Group: "Identity", Description: "Current service name"},
+		{Token: "((platform.component))", Label: "Component", Group: "Identity", Description: "Legacy alias of platform.service"},
 		{Token: "((platform.env))", Label: "Environment", Group: "Identity"},
 		{Token: "((platform.envType))", Label: "Environment type", Group: "Identity", Description: "staging | prod | preview"},
 		{Token: "((platform.cluster))", Label: "Cluster", Group: "Identity"},

@@ -36,6 +36,12 @@ const (
 
 // PublisherConfig holds the configuration for the GitOps publisher.
 type PublisherConfig struct {
+	DeliveryCheck    func(context.Context, *DeliveryTransfer) error
+	Handoff          func(context.Context, *Handoff, bool) error
+	RecheckRelease   func(context.Context, ReleaseConfigRevision) error
+	ConnectedProject func(context.Context, string) (bool, error)
+	// ReviewGuard reconciles merged proposals and rejects stale publication.
+	ReviewGuard func(context.Context, string, bool) error
 	// RepoURL is the Git repository URL for cloning and pushing (host-accessible URL).
 	RepoURL string
 	// RepoUser is the Git username for HTTP authentication.
@@ -62,6 +68,8 @@ type PublisherConfig struct {
 	// subscriptions. Required when using an HTTP-only registry (e.g. local
 	// kind-registry in dev mode).
 	InsecureRegistry bool
+	// RegistryInsecure resolves TLS policy for each image repository at publish time.
+	RegistryInsecure func(string) bool
 	// ResourceNaming holds configurable naming patterns for K8s resources and
 	// vault items. When zero-value, ResourceNaming defaults apply.
 	// Used when writing per-app ExternalSecret and ConfigMap YAMLs.
@@ -273,7 +281,7 @@ func (p *Publisher) kargoGitRepoURL() string {
 // PublishEnvInfra is idempotent; it only creates a commit when content changes.
 func (p *Publisher) PublishEnvInfra(ctx context.Context, projectName string, envs []AppSetEnv) error {
 	return p.withClonedRepo(ctx, func(repoDir string) error {
-		if err := p.writeEnvInfra(repoDir, projectName, envs); err != nil {
+		if err := p.writeEnvInfra(ctx, repoDir, projectName, envs); err != nil {
 			return err
 		}
 		return p.commitAndPush(ctx, repoDir, "feat(infra): update appsets and appprojects for "+projectName)
@@ -283,7 +291,7 @@ func (p *Publisher) PublishEnvInfra(ctx context.Context, projectName string, env
 // writeEnvInfra writes the per-env ApplicationSets + per-project AppProject into
 // repoDir (no git). Extracted from PublishEnvInfra so the batch publisher can
 // write many apps' infra into one clone and commit once.
-func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv) error {
+func (p *Publisher) writeEnvInfra(ctx context.Context, repoDir, projectName string, envs []AppSetEnv) error {
 	{
 		// Collect destinations from all envs to build a single AppProject.
 		destinations := make([]AppProjectDestination, 0, len(envs))
@@ -313,17 +321,20 @@ func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv)
 			// Platform-owned ApplicationSet that ships per-app ConfigMap +
 			// ExternalSecret from _app-resources/ to this env's workload cluster,
 			// decoupled from the app's chart Application.
-			platformAppSet := BuildPlatformAppSet(env, p.cfg.ArgoCDRepoURL, AppSetOptions{
-				SyncAutomated:      p.cfg.SyncAutomated,
-				SubPath:            p.cfg.SubPath,
-				ArgoAppNamePattern: p.cfg.ResourceNaming.EffectiveArgoAppName(),
-			})
-			platformBytes, err := yaml.Marshal(platformAppSet)
-			if err != nil {
-				return fmt.Errorf("marshal platform appset for env %s: %w", env.EnvName, err)
-			}
-			if err := p.writeFile(filepath.Join(infraDir, env.EnvName+"-platform-appset.yaml"), platformBytes); err != nil {
-				return err
+			if !env.ManagedValidation {
+				platformAppSet := BuildPlatformAppSet(env, p.cfg.ArgoCDRepoURL, AppSetOptions{
+					SyncAutomated:      p.cfg.SyncAutomated,
+					SubPath:            p.cfg.SubPath,
+					ArgoAppNamePattern: p.cfg.ResourceNaming.EffectiveArgoAppName(),
+				})
+				platformBytes, err := yaml.Marshal(platformAppSet)
+				if err != nil {
+					return fmt.Errorf("marshal platform appset for env %s: %w", env.EnvName, err)
+				}
+				if err := p.writeFile(filepath.Join(infraDir, env.EnvName+"-platform-appset.yaml"), platformBytes); err != nil {
+					return err
+				}
+
 			}
 
 			// Authorize every destination cluster the env fans out to (one in
@@ -344,15 +355,37 @@ func (p *Publisher) writeEnvInfra(repoDir, projectName string, envs []AppSetEnv)
 			AllowClusterResources: true,
 			Destinations:          destinations,
 		})
+		appProject.Metadata.Labels = map[string]string{labelProject: projectName, "app.kubernetes.io/managed-by": "suparship"}
 		appProjectBytes, err := yaml.Marshal(appProject)
 		if err != nil {
 			return fmt.Errorf("marshal appproject for project %s: %w", projectName, err)
 		}
 		appProjectPath := filepath.Join(infraDir, projectName+"-appproject.yaml")
-		if err := p.writeFile(appProjectPath, appProjectBytes); err != nil {
-			return err
+		connected := projectName == ""
+		if !connected && p.cfg.ConnectedProject != nil {
+			connected, err = p.cfg.ConnectedProject(ctx, projectName)
+			if err != nil {
+				return err
+			}
 		}
-		slog.Debug("gitops: wrote appproject", "path", appProjectPath)
+		if !connected {
+			if err := checkClassicProject(appProjectPath); err != nil {
+				return err
+			}
+			// Startup also reconciles projects created before ownership tracking.
+			// Never replace an existing external AppProject with our generated spec.
+			existing, err := os.ReadFile(appProjectPath)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			header := generatedByHeader(appProjectPath, p.cfg.Branding)
+			if os.IsNotExist(err) || (header != "" && bytes.HasPrefix(existing, []byte(header))) {
+				if err := p.writeFile(appProjectPath, appProjectBytes); err != nil {
+					return err
+				}
+				slog.Debug("gitops: wrote appproject", "path", appProjectPath)
+			}
+		}
 
 		// Write previews-appset.yaml (idempotent; only changes if not present).
 		previewAppSet := BuildArgoPreviewAppSet(p.cfg.ArgoCDRepoURL, AppSetOptions{
@@ -638,11 +671,22 @@ func (p *Publisher) envMaterialized(repoDir string, env AppPublishEnv, projectNa
 //
 // PublishApp is idempotent; it only creates a commit when content changes.
 func (p *Publisher) PublishApp(ctx context.Context, app *domain.App, envs []AppPublishEnv) error {
+	if names := EnvironmentFocus(ctx); len(names) > 0 {
+		envs = append([]AppPublishEnv(nil), envs...)
+		for i := range envs {
+			if !names[envs[i].EnvName] {
+				envs[i].SkipWorkloads = true
+			}
+		}
+	}
 	return p.withClonedRepo(ctx, func(repoDir string) error {
 		if err := p.writeAppTree(ctx, repoDir, app, envs); err != nil {
 			return err
 		}
 		commitMsg := fmt.Sprintf("feat(apps): publish %s/%s\n\nCreated by suparship.", app.ProjectName, app.Name)
+		if native, _ := p.nativeLayout(repoDir, app.ProjectName, app.Name); native != "" {
+			commitMsg = "feat(services): publish " + native
+		}
 		return p.commitAndPush(ctx, repoDir, commitMsg)
 	})
 }
@@ -653,6 +697,20 @@ func (p *Publisher) PublishApp(ctx context.Context, app *domain.App, envs []AppP
 // PublishApp so the batch publisher (PublishApps) can write many apps into one
 // clone and commit once.
 func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	if err := p.ensureServiceLayout(repoDir, app); err != nil {
+		return err
+	}
+	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
+		if env.BaseEnv != "" && !app.Spec.CD.ManagedValidation() {
+			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Composed apps (>=1 component carries its own Template) render as one
 	// multi-source Application per (app, cluster) — a separate tree with its own
 	// per-env App-of-Apps. Handled entirely by writeComposedAppTree; the
@@ -687,10 +745,6 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 	} else {
 		deployEnvs = p.promotedDeployEnvs(repoDir, app, envs, deployEnvs)
 	}
-	if err := p.publishAppFiles(repoDir, app, deployEnvs); err != nil {
-		return err
-	}
-
 	// External-mode templates have no local chart bytes — Argo's
 	// repo-server pulls fresh from the Helm registry. Skip the
 	// gitops-repo chart copy so we don't bloat history with bytes
@@ -710,7 +764,7 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 		// the app-wide pin — sync each distinct one too (syncChart dedups an
 		// already-present immutable version).
 		for _, env := range deployEnvs {
-			envApp := domain.AppForEnvTemplateVersions(app, env.EnvName)
+			envApp := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(app, env.EnvName), env.EnvName)
 			if v := envApp.Spec.Template.Version; v != app.Spec.Template.Version {
 				if err := p.syncChart(ctx, repoDir, app.Spec.Template.Name, v); err != nil {
 					return fmt.Errorf("sync chart for template %s@%s (env %s): %w", app.Spec.Template.Name, v, env.EnvName, err)
@@ -719,6 +773,13 @@ func (p *Publisher) writeAppTree(ctx context.Context, repoDir string, app *domai
 		}
 	}
 
+	if err := p.publishAppFiles(ctx, repoDir, app, deployEnvs); err != nil {
+		return err
+	}
+
+	if len(EnvironmentFocus(ctx)) > 0 {
+		return nil
+	}
 	// Write Kargo Warehouse + Stage CRs for all bound stable envs so the
 	// full promotion pipeline is wired from day one. Direct-delivery apps have
 	// no pipeline — remove any Kargo CRs the app may have had (e.g. it was
@@ -761,7 +822,7 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 	// Env-scoped template pins: sync any per-env component versions that differ
 	// from the app-wide pins (syncChart dedups already-present versions).
 	for _, env := range deployEnvs {
-		envApp := domain.AppForEnvTemplateVersions(app, env.EnvName)
+		envApp := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(app, env.EnvName), env.EnvName)
 		if envApp == app {
 			continue
 		}
@@ -772,20 +833,47 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 		}
 	}
 
-	if err := p.publishComposedAppFiles(repoDir, app, deployEnvs); err != nil {
+	if !app.Spec.IsDirect() && len(EnvironmentFocus(ctx)) == 0 {
+		releaseOwners, e := p.appReleaseOwners(repoDir, app)
+		if e != nil {
+			return e
+		}
+		if len(releaseOwners) == 0 {
+			if e = p.bootstrapDelivery(repoDir, app.ProjectName, app.Name); e != nil {
+				return e
+			}
+		}
+	}
+	if err := p.publishComposedAppFiles(ctx, repoDir, app, deployEnvs); err != nil {
 		return err
 	}
 
+	if len(EnvironmentFocus(ctx)) > 0 {
+		return nil
+	}
 	// Kargo wiring (Phase 2): pipeline composed apps get a Warehouse (subscribing
 	// to every component image) + per-env Stages whose promotion writes each
 	// component's tag into its own components/<name>/values.yaml. Direct apps have
 	// no promotion — drop any Kargo CRs a pipeline→direct switch left behind.
-	if app.Spec.IsDirect() {
+	owners, err := p.appReleaseOwners(repoDir, app)
+	if err != nil {
+		return err
+	}
+	if len(owners) > 0 || app.Spec.IsDirect() {
 		if err := p.cleanupKargoCRs(repoDir, app); err != nil {
 			return fmt.Errorf("cleanup kargo CRs for %s/%s: %w", app.ProjectName, app.Name, err)
 		}
 	} else if err := p.publishKargoCRs(repoDir, app, envs); err != nil {
 		return fmt.Errorf("write kargo CRs for %s/%s: %w", app.ProjectName, app.Name, err)
+	}
+	if p.dedicated(repoDir, app.Name) {
+		target, e := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+		if e != nil {
+			return e
+		}
+		if target != "" {
+			return p.applyIdentity(repoDir, app.ProjectName, app.Name, target, false, nil)
+		}
 	}
 	return nil
 }
@@ -801,6 +889,9 @@ func (p *Publisher) writeComposedAppTree(ctx context.Context, repoDir string, ap
 // call unconditionally — a no-op for an app that was never single.
 func (p *Publisher) pruneSingleSourceArtifacts(repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		dir := p.appEnvDir(repoDir, env, app.ProjectName, app.Name)
 		for _, f := range []string{"values.yaml", "app.yaml"} {
 			if err := os.Remove(filepath.Join(dir, f)); err != nil && !os.IsNotExist(err) {
@@ -824,6 +915,9 @@ func (p *Publisher) pruneSingleSourceArtifacts(repoDir string, app *domain.App, 
 // no-op for an app that was never composed.
 func (p *Publisher) pruneComposedArtifacts(repoDir string, app *domain.App, envs []AppPublishEnv) error {
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if err := os.RemoveAll(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components")); err != nil {
 			return fmt.Errorf("prune composed components (env %s): %w", env.EnvName, err)
 		}
@@ -910,7 +1004,7 @@ func componentConfigProjection(appName string, c domain.ComponentSpec, appVars m
 // behind that component's platform.configMapName) into the app's _app-resources
 // tree, alongside the app-wide env-configmap, so the platform ApplicationSet ships it.
 func (p *Publisher) writeComponentConfigMap(repoDir string, env AppPublishEnv, app *domain.App, component, name, namespace string, vars map[string]string) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	content := BuildAppConfigMapYAML(name, namespace, vars, p.cfg.Branding)
 	return p.writeFile(filepath.Join(resDir, "component-"+component+"-configmap.yaml"), []byte(content))
 }
@@ -933,15 +1027,17 @@ func componentSecretRenames(c domain.ComponentSpec) map[string]string {
 	return m
 }
 
-// buildComponentExternalSecret builds the curated per-component ExternalSecret (the
-// object behind platform.secretName) that projects the selected+renamed app secret
-// keys, or nil when no requested key resolves in this env's scope.
-func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.App, component, namespace string, renames map[string]string) *ESOExternalSecretConfig {
+// buildComponentExternalSecret overlays service secrets on the inherited or
+// curated app keys. A nil result leaves the existing projection unchanged.
+func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.App, c domain.ComponentSpec, namespace string) *ESOExternalSecretConfig {
+	component := c.Name
 	name := secrets.AppComponentSecretName(app.Name, component)
-	return BuildComponentExternalSecret(WorkloadExternalSecretParams{
+	params := WorkloadExternalSecretParams{
 		App:             app.Name,
 		Namespace:       namespace,
-		Env:             env.EnvName,
+		Env:             secretSourceEnv(env),
+		Validation:      env.BaseEnv != "",
+		ValidationKeys:  env.ValidationKeys,
 		Project:         app.ProjectName,
 		Stack:           app.Spec.Stack,
 		Cluster:         env.ClusterRef,
@@ -950,13 +1046,58 @@ func (p *Publisher) buildComponentExternalSecret(env AppPublishEnv, app *domain.
 		Backend:         p.effectiveBackend(),
 		Branding:        p.cfg.Branding,
 		RefreshInterval: p.externalSecretRefreshInterval(),
-	}, name, renames)
+		SecretName:      name}
+	keys := env.ServiceSecrets[component]
+	inherit := c.InheritAppVars == nil || *c.InheritAppVars
+	var cfg *ESOExternalSecretConfig
+	if inherit {
+		if len(keys.Global)+len(keys.Environment) == 0 {
+			return nil
+		}
+		cfg = BuildAppExternalSecret(params)
+	} else {
+		cfg = BuildComponentExternalSecret(params, name, componentSecretRenames(c))
+	}
+	if len(keys.Global)+len(keys.Environment) == 0 {
+		return cfg
+	}
+	if cfg == nil {
+		cfg = &ESOExternalSecretConfig{Name: name, Namespace: namespace, StoreName: storeForScope(params, secrets.GlobalScope()), Branding: params.Branding, RefreshInterval: params.RefreshInterval}
+	}
+	// Later scopes win. Curated services use explicit properties throughout.
+	data := map[string]ESODataRef{}
+	for _, d := range cfg.Data {
+		data[d.SecretKey] = d
+	}
+	add := func(scope secrets.Scope, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		scope.Project = params.Project
+		scope.Service = component
+		ref := ESOItemRef{Key: itemKeyFor(params, scope, secrets.AppItemName(scope, params.App)), StoreName: storeForScope(params, scope)}
+		if inherit {
+			cfg.Items = append(cfg.Items, ref)
+			return
+		}
+		for _, k := range names {
+			data[k] = ESODataRef{SecretKey: k, Property: k, ItemKey: ref.Key, StoreName: ref.StoreName}
+		}
+	}
+	add(secrets.GlobalScope(), keys.Global)
+	add(secrets.EnvScope(params.Env), keys.Environment)
+	cfg.Data = nil
+	for _, d := range data {
+		cfg.Data = append(cfg.Data, d)
+	}
+	sort.Slice(cfg.Data, func(i, j int) bool { return cfg.Data[i].SecretKey < cfg.Data[j].SecretKey })
+	return cfg
 }
 
 // writeComponentExternalSecret writes the given per-component ExternalSecret into
 // the app's platform-owned _app-resources tree.
 func (p *Publisher) writeComponentExternalSecret(repoDir string, env AppPublishEnv, app *domain.App, component string, esCfg *ESOExternalSecretConfig) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	content := BuildExternalSecretYAML(*esCfg)
 	return p.writeFile(filepath.Join(resDir, "component-"+component+"-externalsecret.yaml"), []byte(content))
 }
@@ -968,7 +1109,7 @@ func (p *Publisher) writeComponentExternalSecret(repoDir string, env AppPublishE
 // leaves no orphaned ConfigMap/ExternalSecret behind (the app-wide env-configmap /
 // external-secret files use different names, so they're untouched).
 func (p *Publisher) pruneComponentProjections(repoDir string, env AppPublishEnv, app *domain.App) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	for _, pat := range []string{"component-*-configmap.yaml", "component-*-externalsecret.yaml"} {
 		matches, err := filepath.Glob(filepath.Join(resDir, pat))
 		if err != nil {
@@ -983,7 +1124,48 @@ func (p *Publisher) pruneComponentProjections(repoDir string, env AppPublishEnv,
 	return nil
 }
 
-func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, envs []AppPublishEnv) error {
+func preservePipelineTags(app *domain.App) bool {
+	return app.Spec.CD.Managed || (app.Spec.ServiceApplications && !app.Spec.IsDirect())
+}
+
+// componentPublishTagKeys includes template-resolved bindings as well as explicit
+// selections, so automatic CD bindings receive the same preservation and pinning.
+func componentPublishTagKeys(c domain.ComponentSpec, env AppPublishEnv) []string {
+	keys := componentImageTagKeys(c.Images)
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	for _, img := range env.ComponentTemplateImages[c.Name] {
+		if img.TagKey != "" && !seen[img.TagKey] {
+			keys = append(keys, img.TagKey)
+			seen[img.TagKey] = true
+		}
+	}
+	return keys
+}
+
+// A migration can publish before the application store reflects the target.
+// Keep the original owner for routing, vault access and GitOps lookups.
+func withLayoutProject(app *domain.App, target string) *domain.App {
+	if target == "" || target == app.TargetProject {
+		return app
+	}
+	copy := *app
+	copy.TargetProject = target
+	return &copy
+}
+
+func (p *Publisher) publishComposedAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
+	app = withLayoutProject(app, native)
+	owners, err := p.appReleaseOwners(repoDir, app)
+	if err != nil {
+		return err
+	}
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -992,6 +1174,9 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 
 	touchedEnvs := make(map[string]bool)
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if !env.Bound {
 			slog.Warn("gitops: skipping composed publish for unbound env — assign a cluster via Settings > Environments",
 				"app", app.Name, "env", env.EnvName)
@@ -1006,17 +1191,20 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		// Env-scoped template pins: everything below renders THIS env's effective
 		// template versions (chart source paths in the Application), so an
 		// upgraded staging runs the new chart while production keeps its own.
-		app := domain.AppForEnvTemplateVersions(app, env.EnvName)
+		app := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(ValidationApp(app, env.BaseEnv), env.EnvName), env.EnvName)
 		dormant, err := p.validationDormant(repoDir, app, env)
 		if err != nil {
 			return err
 		}
-		if dormant {
+		// Even while idle, render disposable stateful components for preflight.
+		// Their Application inputs are removed again before this transaction commits.
+		if dormant && len(app.Spec.StatefulComponents()) == 0 {
 			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
 				return err
 			}
 			continue
 		}
+
 		pending, err := p.promotionPending(repoDir, app, env)
 		if err != nil {
 			return err
@@ -1039,13 +1227,17 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		// single target, or fanned out under _clusters/{cluster}/… so each cluster
 		// carries its own component values (its own routing host, cluster overlay,
 		// and Kargo-committed tag).
-		compValueParts := func(cluster, comp string) []string {
-			if fanOut {
-				return []string{"_clusters", cluster, app.ProjectName, app.Name, "components", comp, "values.yaml"}
+		if native != "" {
+			if err := p.projectMetadata(repoDir, app, env, native); err != nil {
+				return err
 			}
-			return []string{app.ProjectName, app.Name, "components", comp, "values.yaml"}
 		}
-
+		compValueParts := func(cluster, comp string) []string {
+			if !fanOut {
+				cluster = ""
+			}
+			return serviceParts(app, native, cluster, comp)
+		}
 		// Prune stale composed trees for this app-env first, then rewrite — so a
 		// removed component's values.yaml / a de-selected cluster's manifest don't
 		// linger and generate a phantom resource.
@@ -1054,20 +1246,82 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		// re-applies the promoted tag instead of resetting it to the overlay seed
 		// (the composed analog of the single-source preserveTag). Keyed
 		// cluster → component → tagKey → tag.
+		//
+		// The committed values may sit in a different layout than the one about to
+		// be written: a single-target env keeps them under {project}/{app}/, a
+		// fan-out env under _clusters/{cluster}/. When the cluster selection grows
+		// from one to several (or shrinks back), or a cluster joins an existing
+		// fan-out, the target's own path has nothing yet, so fall back to the
+		// previous layout and then to a sibling cluster of the same env, which
+		// carries the same promoted freight. Without this the publish silently
+		// resets every component's tag to the overlay seed (often "").
+		priorValuePaths := func(target, comp string) []string {
+			clusterPath := func(cluster string) string {
+				return p.appEnvDir(repoDir, env, serviceParts(app, native, cluster, comp)...)
+			}
+			var paths []string
+			seen := map[string]bool{}
+			add := func(path string) {
+				if !seen[path] {
+					seen[path] = true
+					paths = append(paths, path)
+				}
+			}
+			add(p.appEnvDir(repoDir, env, compValueParts(target, comp)...))
+			if fanOut {
+				add(p.appEnvDir(repoDir, env, serviceParts(app, native, "", comp)...))
+			} else if target != "" {
+				add(clusterPath(target))
+			}
+			siblings, _ := filepath.Glob(clusterPath("*"))
+			sort.Strings(siblings)
+			for _, s := range siblings {
+				add(s)
+			}
+			return paths
+		}
 		preservedTags := map[string]map[string]map[string]string{}
-		if app.Spec.CD.Managed {
+		previousValues := map[string]map[string]map[string]any{}
+		// Workspace pipelines can auto-bind discovered build images even
+		// before the user explicitly enables CD management.
+		if preservePipelineTags(app) {
 			for _, target := range targets {
 				for _, c := range app.Spec.ComposedComponents() {
-					vp := p.appEnvDir(repoDir, env, compValueParts(target.Name, c.Name)...)
-					for _, img := range c.Images {
-						if tag := existingImageTag(vp, img.TagKey); tag != "" {
+					candidates := priorValuePaths(target.Name, c.Name)
+					for _, vp := range candidates {
+						raw, err := os.ReadFile(vp)
+						if os.IsNotExist(err) {
+							continue
+						}
+						if err != nil {
+							return fmt.Errorf("read existing component values: %w", err)
+						}
+						var values map[string]any
+						if err := yaml.Unmarshal(raw, &values); err != nil {
+							return fmt.Errorf("read existing component values: %w", err)
+						}
+						if previousValues[target.Name] == nil {
+							previousValues[target.Name] = map[string]map[string]any{}
+						}
+						previousValues[target.Name][c.Name] = values
+						break
+					}
+
+					for _, tagKey := range componentPublishTagKeys(c, env) {
+						tag := ""
+						for _, vp := range candidates {
+							if tag = existingImageTag(vp, tagKey); tag != "" {
+								break
+							}
+						}
+						if tag != "" {
 							if preservedTags[target.Name] == nil {
 								preservedTags[target.Name] = map[string]map[string]string{}
 							}
 							if preservedTags[target.Name][c.Name] == nil {
 								preservedTags[target.Name][c.Name] = map[string]string{}
 							}
-							preservedTags[target.Name][c.Name][img.TagKey] = tag
+							preservedTags[target.Name][c.Name][tagKey] = tag
 						}
 					}
 				}
@@ -1088,13 +1342,13 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		if ov, ok := app.Spec.EnvironmentDefaults[env.EnvName]; ok && ov.Suspend != nil {
 			suspended = *ov.Suspend
 		}
-		if err := os.RemoveAll(p.appEnvDir(repoDir, env, app.ProjectName, app.Name, "components")); err != nil {
+		if err := os.RemoveAll(p.appEnvDir(repoDir, env, valuesRoot(app, native)...)); err != nil {
 			return fmt.Errorf("prune composed component values for env %s: %w", env.EnvName, err)
 		}
 		// Drop every per-cluster component-values tree for this app (all clusters,
 		// selected or not) so a de-selected cluster leaves no orphaned values; the
 		// selected clusters are rewritten below.
-		if matches, _ := filepath.Glob(p.appEnvDir(repoDir, env, "_clusters", "*", app.ProjectName, app.Name, "components")); len(matches) > 0 {
+		if matches, _ := filepath.Glob(p.appEnvDir(repoDir, env, append([]string{"_clusters", "*"}, valuesRoot(app, native)...)...)); len(matches) > 0 {
 			for _, m := range matches {
 				if err := os.RemoveAll(m); err != nil {
 					return fmt.Errorf("prune per-cluster composed values for env %s: %w", env.EnvName, err)
@@ -1131,29 +1385,24 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		envVarsApp := domain.AppForEnvComponentEnvVars(app, env.EnvName)
 		for _, c := range envVarsApp.Spec.ComposedComponents() {
 			projName, projVars, inheritExtras := componentConfigProjection(app.Name, c, resolvedVars)
-			if projName == "" {
-				continue // inherits the app-wide config/secret — hv keeps the mapper defaults
+			cfg := p.buildComponentExternalSecret(env, app, c, ns)
+			if projName == "" && cfg == nil {
+				continue
 			}
-			proj := componentProjection{configName: projName, secretName: ""}
-			if err := p.writeComponentConfigMap(repoDir, env, app, c.Name, projName, ns, projVars); err != nil {
-				return fmt.Errorf("writing component config for %s env %s: %w", c.Name, env.EnvName, err)
+			proj := componentProjection{configName: projName}
+			if projName != "" {
+				if err := p.writeComponentConfigMap(repoDir, env, app, c.Name, projName, ns, projVars); err != nil {
+					return err
+				}
 			}
 			if inheritExtras {
-				// Extend/override posture: the component ConfigMap already carries
-				// every inherited var (merged), and the app-wide secret keeps
-				// flowing untouched.
 				proj.secretName = secrets.AppSecretName(app.Name)
-			} else if renames := componentSecretRenames(c); renames != nil {
-				// A curated component may select a SUBSET of app secret keys
-				// (renamed) into its own <app>-<component>-secrets, which
-				// platform.secretName then points at; suparship renders the
-				// ExternalSecret data[] projection.
-				if esCfg := p.buildComponentExternalSecret(env, app, c.Name, ns, renames); esCfg != nil {
-					if err := p.writeComponentExternalSecret(repoDir, env, app, c.Name, esCfg); err != nil {
-						return fmt.Errorf("writing component secret for %s env %s: %w", c.Name, env.EnvName, err)
-					}
-					proj.secretName = esCfg.Name
+			}
+			if cfg != nil {
+				if err := p.writeComponentExternalSecret(repoDir, env, app, c.Name, cfg); err != nil {
+					return err
 				}
+				proj.secretName = cfg.Name
 			}
 			projections[c.Name] = proj
 		}
@@ -1167,7 +1416,11 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		// no Kargo, so no annotation.
 		kargoStage := ""
 		if !app.Spec.IsDirect() {
-			kargoStage = KargoNamespaceForProject(app.ProjectName) + ":" + KargoStageName(app.Name, env.EnvName)
+			delivery, _, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
+			if routeErr != nil {
+				return routeErr
+			}
+			kargoStage = KargoNamespaceForProject(delivery) + ":" + KargoStageName(app.Name, env.EnvName)
 		}
 
 		// Fan out over the env's target clusters: each writes its own per-component
@@ -1195,7 +1448,9 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 				// Curated component: point the two platform names at the env-level
 				// projection objects rendered above. The chart just envFroms them.
 				if proj, ok := projections[c.Name]; ok {
-					pv.ConfigMapName = proj.configName
+					if proj.configName != "" {
+						pv.ConfigMapName = proj.configName
+					}
 					pv.SecretName = proj.secretName
 				}
 				// Component overlay, layered low→high (each later layer wins):
@@ -1216,6 +1471,9 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 				if ov, ok := app.Spec.EnvironmentDefaults[env.EnvName]; ok && len(ov.ComponentValues[c.Name]) > 0 {
 					overlay = deepMerge(overlay, deepCopyMap(ov.ComponentValues[c.Name]))
 				}
+				if values := app.Spec.EnvironmentDefaults[env.EnvName].ClusterOverrides[target.Name].ComponentValues[c.Name]; len(values) > 0 {
+					overlay = deepMerge(overlay, deepCopyMap(values))
+				}
 				// Re-apply this cluster's Kargo-committed tag(s) captured above so a
 				// promoted tag survives republish (the overlay IS the published
 				// values, so the preserved tag wins).
@@ -1232,10 +1490,13 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 				// Pin wins over the preserved/promoted tag: freeze each of this
 				// component's image tag key(s) to the pinned tag so a republish (or a
 				// newer promoted image) can't override the pin until it's cleared.
-				if pinnedTag != "" && len(c.Images) > 0 {
-					for _, img := range c.Images {
-						setStringAtPath(overlay, img.TagKey, pinnedTag)
+				if pinnedTag != "" {
+					for _, tagKey := range componentPublishTagKeys(c, env) {
+						setStringAtPath(overlay, tagKey, pinnedTag)
 					}
+				}
+				if key := clearedImageTag(previousValues[target.Name][c.Name], overlay, ""); key != "" {
+					return fmt.Errorf("refusing to clear image tag %s for component %q in %s; save its image binding in Images (CD pull) or set an explicit image tag", key, c.Name, env.EnvName)
 				}
 				// Suspend: toggle this component's suspend key on. Only written when
 				// suspended, so resume drops back to the chart default (running). Use the
@@ -1261,13 +1522,16 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 				if err := p.writeFile(valuesAbs, hvBytes); err != nil {
 					return err
 				}
+				if err := p.checkDisposableValidation(ctx, repoDir, app, env, c, valuesAbs); err != nil {
+					return err
+				}
 				componentValues[c.Name] = p.envAppRelPath(AppMetadataChartTypeInline, env, compValueParts(target.Name, c.Name)...)
 			}
 
 			composedOpts := ComposedBuildOptions{
 				RepoURL:         p.cfg.ArgoCDRepoURL,
 				SubPath:         p.cfg.SubPath,
-				AppName:         RenderArgoAppName(namePattern, app.ProjectName, app.Name, env.EnvName, targetName),
+				AppName:         RenderArgoAppName(validationPattern(app, env.EnvName, namePattern), app.ProjectName, app.Name, env.EnvName, targetName),
 				EnvName:         env.EnvName,
 				ClusterName:     targetName,
 				ClusterServer:   server,
@@ -1279,20 +1543,39 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 			// Main multi-source Application — the non-stateful components. Skip writing
 			// it when the app is all-stateful (it would carry only the $appvalues ref
 			// source, no chart sources).
-			if manifest := BuildComposedApplication(app, composedOpts); len(manifest.Spec.Sources) > 1 {
-				if err := p.saveActiveApplication(repoDir, app, env, targetName+"-application.yaml", manifest); err != nil {
-					return err
+			mainOpts := composedOpts
+			owner, enrolled := owners[env.EnvName]
+			if enrolled {
+				mainOpts.KargoStage = KargoNamespaceForProject(owner.Project) + ":" + owner.Stage
+			}
+			if manifest := BuildComposedApplication(app, mainOpts); len(manifest.Spec.Sources) > 1 {
+				if enrolled {
+					for i := range manifest.Spec.Sources {
+						manifest.Spec.Sources[i].TargetRevision = owner.Destination.Branch
+					}
 				}
-				if pending {
-					disablePreparedSync(manifest)
+				manifests := []Application{*manifest}
+				if app.Spec.ServiceApplications || (native != "" && p.isolated(repoDir, app.Name)) {
+					manifests, err = splitApplication(manifest)
+					if err != nil {
+						return err
+					}
 				}
-				manifestBytes, err := yaml.Marshal(manifest)
-				if err != nil {
-					return fmt.Errorf("marshal Application for env %s cluster %s: %w", env.EnvName, targetName, err)
-				}
-				manifestPath := p.composedAppDir(repoDir, env, app.ProjectName, app.Name, "_targets", targetName, "application.yaml")
-				if err := p.writeFile(manifestPath, manifestBytes); err != nil {
-					return err
+				for i := range manifests {
+					manifest := &manifests[i]
+					file := "application.yaml"
+					if service := manifest.Metadata.Labels[serviceLabel]; service != "" {
+						file = service + "-" + file
+					}
+					if err := p.saveActiveApplication(repoDir, app, env, targetName+"-"+file, manifest); err != nil {
+						return err
+					}
+					if pending {
+						disablePreparedSync(manifest)
+					}
+					if err := p.writeManifest(p.composedAppDir(repoDir, env, app.ProjectName, app.Name, "_targets", targetName, file), manifest); err != nil {
+						return err
+					}
 				}
 			}
 			// Each stateful component: its OWN prune-disabled Application, auto-discovered
@@ -1325,6 +1608,11 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 			return fmt.Errorf("writing platform resources for env %s: %w", env.EnvName, err)
 		}
 
+		if dormant {
+			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
+				return err
+			}
+		}
 		touchedEnvs[env.EnvName] = true
 		slog.Debug("gitops: wrote composed app files", "env", env.EnvName, "app", app.Name,
 			"components", len(app.Spec.ComposedComponents()), "clusters", len(targets))
@@ -1345,6 +1633,14 @@ func (p *Publisher) publishComposedAppFiles(repoDir string, app *domain.App, env
 		if err := p.writeFile(p.outputDir(repoDir, "_infra", envName+"-composed-appset.yaml"), rootBytes); err != nil {
 			return err
 		}
+		if app.Spec.CD.EphemeralValidation() && envName == app.Spec.CD.ReleaseValidationEnvironment {
+			if err := p.ensureValidationCleanupRoot(repoDir, envName); err != nil {
+				return err
+			}
+		}
+	}
+	if native != "" && p.dedicated(repoDir, app.Name) {
+		return p.applyIdentity(repoDir, app.ProjectName, app.Name, native, false, nil)
 	}
 	return nil
 }
@@ -1377,13 +1673,13 @@ func (p *Publisher) PublishAppEnv(ctx context.Context, app *domain.App, env AppP
 func (p *Publisher) publishComposedAppEnv(ctx context.Context, repoDir string, app *domain.App, env AppPublishEnv) error {
 	// Sync THIS env's effective chart versions (env-scoped template pins) so a
 	// promotion into an env that pins a different version finds its bytes.
-	envApp := domain.AppForEnvTemplateVersions(app, env.EnvName)
+	envApp := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(app, env.EnvName), env.EnvName)
 	for _, c := range envApp.Spec.ComposedComponents() {
 		if err := p.syncChart(ctx, repoDir, c.Template.Name, c.Template.Version); err != nil {
 			return fmt.Errorf("sync chart for component %s (%s@%s): %w", c.Name, c.Template.Name, c.Template.Version, err)
 		}
 	}
-	return p.publishComposedAppFiles(repoDir, app, []AppPublishEnv{env})
+	return p.publishComposedAppFiles(ctx, repoDir, app, []AppPublishEnv{env})
 }
 
 // publishEnvFiles writes ONE env's tree for an app into an already-cloned repo,
@@ -1394,10 +1690,13 @@ func (p *Publisher) publishComposedAppEnv(ctx context.Context, repoDir string, a
 // not as an orphaned single-source app.yaml + values.yaml (using the app's
 // "primary" template), which is what broke pin-to-env for app-component apps.
 func (p *Publisher) publishEnvFiles(ctx context.Context, repoDir string, app *domain.App, env AppPublishEnv) error {
+	if err := p.ensureServiceLayout(repoDir, app); err != nil {
+		return err
+	}
 	if app.Spec.IsComposed() {
 		return p.publishComposedAppEnv(ctx, repoDir, app, env)
 	}
-	return p.publishAppFiles(repoDir, app, []AppPublishEnv{env})
+	return p.publishAppFiles(ctx, repoDir, app, []AppPublishEnv{env})
 }
 
 // AppEnvPublish pairs an app with one resolved env to publish. It is the unit of
@@ -1452,12 +1751,13 @@ func (p *Publisher) PublishApps(ctx context.Context, bundles []AppPublishBundle)
 		for _, b := range bundles {
 			// Infra is per-project and idempotent — write it once per project.
 			if !infraDone[b.App.ProjectName] {
-				if err := p.writeEnvInfra(repoDir, b.App.ProjectName, b.AppSetEnvs); err != nil {
+				if err := p.writeEnvInfra(ctx, repoDir, b.App.ProjectName, b.AppSetEnvs); err != nil {
 					return err
 				}
 				infraDone[b.App.ProjectName] = true
 			}
-			if err := p.writeAppTree(ctx, repoDir, b.App, b.Envs); err != nil {
+			envs := focusedWorkloadEnvs(b.Envs, b.FocusEnvs)
+			if err := p.writeAppTree(ctx, repoDir, b.App, envs); err != nil {
 				return err
 			}
 			for i := range b.FocusEnvs {
@@ -1476,7 +1776,12 @@ func (p *Publisher) PublishApps(ctx context.Context, bundles []AppPublishBundle)
 // env carries a StoreName (1Password-backed envs).
 // Unbound environments are skipped with a warning log.
 // This is the inner loop extracted from PublishApp for testability.
-func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppPublishEnv) error {
+func (p *Publisher) publishAppFiles(ctx context.Context, repoDir string, app *domain.App, envs []AppPublishEnv) error {
+	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
+	app = withLayoutProject(app, native)
 	orgName := p.cfg.OrgName
 	if orgName == "" {
 		orgName = "default"
@@ -1488,6 +1793,9 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 	chartMode, chartRef := p.resolveTemplateChartMode(app.Spec.Template.Name)
 
 	for _, env := range envs {
+		if env.SkipWorkloads {
+			continue
+		}
 		if !env.Bound {
 			slog.Warn("gitops: skipping publish for unbound env — assign a cluster via Settings > Environments",
 				"app", app.Name, "env", env.EnvName)
@@ -1496,17 +1804,18 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 
 		// Env-scoped template pins: app.yaml's ChartPath below must point at THIS
 		// env's effective template version.
-		app := domain.AppForEnvTemplateVersions(app, env.EnvName)
+		app := domain.AppForEnvTemplateVersions(domain.AppForReleaseValidation(ValidationApp(app, env.BaseEnv), env.EnvName), env.EnvName)
 		dormant, err := p.validationDormant(repoDir, app, env)
 		if err != nil {
 			return err
 		}
-		if dormant {
+		if dormant && !hasDisposableValidation(app, env.EnvName) && !env.PrepareOnly {
 			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
 				return err
 			}
 			continue
 		}
+
 		pending, err := p.promotionPending(repoDir, app, env)
 		if err != nil {
 			return err
@@ -1554,7 +1863,7 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 		// values.yaml instead of re-rendering the create-time seed — otherwise a
 		// republish rolls the deployed image back. Preview envs always deploy
 		// their own pipeline's tag, so they are never preserved.
-		preserveTag := app.Spec.CD.Managed && env.EnvType != domain.AppEnvPreview
+		preserveTag := preservePipelineTags(app) && env.EnvType != domain.AppEnvPreview
 		// pinnedTag freezes a stable env to a specific image (e.g. a PR preview's
 		// tag promoted without merging). When set, it's written into every tag key
 		// on each republish — overriding both the create-time seed and any
@@ -1591,14 +1900,11 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 		// (app-wide ⊕ the env's override) drive every projection below.
 		envComponents := domain.AppForEnvComponentEnvVars(app, env.EnvName).Spec.Components
 		if len(envComponents) == 1 {
-			if renames := componentSecretRenames(envComponents[0]); renames != nil {
-				if esCfg := p.buildComponentExternalSecret(env, app, envComponents[0].Name, ns, renames); esCfg != nil {
-					componentSecretCfg = esCfg
-					componentSecretName = esCfg.Name
-				}
+			componentSecretCfg = p.buildComponentExternalSecret(env, app, envComponents[0], ns)
+			if componentSecretCfg != nil {
+				componentSecretName = componentSecretCfg.Name
 			}
 		}
-
 		// outPath is the values.yaml the bytes will be written to; it doubles as
 		// the source to read back a CD-committed tag for preservation.
 		marshalValues := func(c ClusterTarget, outPath string) ([]byte, error) {
@@ -1621,6 +1927,9 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 						pv.SecretName = componentSecretName
 					}
 				}
+			}
+			if componentSecretCfg != nil {
+				pv.SecretName = componentSecretName
 			}
 			overlay := envOverlay(app, env, c.Name)
 			// Unified model: a single-component app renders single-source but still
@@ -1711,9 +2020,14 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 				// Shared env values file for a single target; per-cluster file when
 				// fanning out. valueParts is relative to envs/{env} (or
 				// envs-external/{env} for external-mode apps).
-				valueParts := []string{app.ProjectName, app.Name, "values.yaml"}
+				if native != "" {
+					if err := p.projectMetadata(repoDir, app, env, native); err != nil {
+						return err
+					}
+				}
+				valueParts := standaloneParts(app, native, "")
 				if fanOut {
-					valueParts = []string{"_clusters", c.Name, app.ProjectName, app.Name, "values.yaml"}
+					valueParts = standaloneParts(app, native, c.Name)
 				}
 				valuesAbs := p.envAppDir(chartMode, repoDir, env, valueParts...)
 				hvBytes, err := marshalValues(c, valuesAbs)
@@ -1724,10 +2038,15 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 					return err
 				}
 
+				for _, component := range app.Spec.Components {
+					if err := p.checkDisposableValidation(ctx, repoDir, app, env, component, valuesAbs); err != nil {
+						return err
+					}
+				}
 				// app.yaml for this (app, cluster): fully-rendered Application name
 				// so existing names are unchanged, plus destination + values path.
 				meta := baseMeta
-				meta.AppName = RenderArgoAppName(namePattern, app.ProjectName, app.Name, env.EnvName, targetName)
+				meta.AppName = ServiceAppName(RenderArgoAppName(validationPattern(app, env.EnvName, namePattern), app.ProjectName, app.Name, env.EnvName, targetName), targetName, app.Spec.StandaloneServiceName())
 				meta.ClusterName = targetName
 				meta.ClusterServer = server
 				meta.ValuesPath = p.envAppRelPath(chartMode, env, valueParts...)
@@ -1773,16 +2092,19 @@ func (p *Publisher) publishAppFiles(repoDir string, app *domain.App, envs []AppP
 				if err := p.writeComponentConfigMap(repoDir, env, app, c0.Name, projName, ns, projVars); err != nil {
 					return fmt.Errorf("writing component config for %s env %s: %w", c0.Name, env.EnvName, err)
 				}
-				// Curated secret subset (built up-front so values.yaml could point
-				// platform.secretName at it) — emit the ExternalSecret projection.
-				if componentSecretCfg != nil {
-					if err := p.writeComponentExternalSecret(repoDir, env, app, c0.Name, componentSecretCfg); err != nil {
-						return fmt.Errorf("writing component secret for %s env %s: %w", c0.Name, env.EnvName, err)
-					}
+			}
+			if componentSecretCfg != nil {
+				if err := p.writeComponentExternalSecret(repoDir, env, app, c0.Name, componentSecretCfg); err != nil {
+					return fmt.Errorf("writing component secret for %s env %s: %w", c0.Name, env.EnvName, err)
 				}
 			}
 		}
 
+		if dormant {
+			if err := p.removeValidationWorkloads(repoDir, app, env); err != nil {
+				return err
+			}
+		}
 		slog.Debug("gitops: wrote app files", "env", env.EnvName, "app", app.Name)
 	}
 	return nil
@@ -1834,6 +2156,16 @@ func rawValuesOverlay(app *domain.App, envName string) map[string]any {
 	return base
 }
 
+// Never inherit the stable ALB host list into a PR.
+func previewALBHosts(overlay map[string]any, route string, preview PreviewPublishSpec) {
+	alb, ok := overlay["albIngress"].(map[string]any)
+	if !ok || preview.BaseDomain == "" {
+		return
+	}
+	host := strings.TrimPrefix(domain.GenerateURLWithDomain(route, preview.PreviewName, domain.AppEnvPreview, preview.BaseDomain, true), "https://")
+	overlay["albIngress"] = deepMerge(deepCopyMap(alb), map[string]any{"hosts": []any{host}})
+}
+
 // previewRawValuesOverlay returns the freeform Helm values overlay for a
 // preview: the base env's overlay (app + base-env RawValues) with the reserved
 // "preview" band's RawValues merged on top (preview wins). The per-preview name
@@ -1857,8 +2189,13 @@ func previewRawValuesOverlay(app *domain.App, preview PreviewPublishSpec) map[st
 	// own preview band sits above.
 	overlay = deepMerge(overlay, deepCopyMap(preview.TemplatePreviewValues))
 	overlay = deepMerge(overlay, rawValuesOverlay(app, preview.BaseEnv))
+	previewALBHosts(overlay, app.Name, preview)
 	if ov, ok := app.Spec.EnvironmentDefaults[domain.PreviewOverrideKey]; ok && len(ov.RawValues) > 0 {
 		overlay = deepMerge(overlay, deepCopyMap(ov.RawValues))
+	}
+	if len(app.Spec.Components) == 1 {
+		scoped, _ := PreviewServiceValues(app, app.Spec.Components[0], preview)
+		overlay = deepMerge(overlay, scoped)
 	}
 	return overlay
 }
@@ -2059,11 +2396,13 @@ func (p *Publisher) writeAppPlatformResources(
 	env AppPublishEnv,
 	envVars map[string]string,
 ) error {
-	resDir := p.outputDir(repoDir, "_app-resources", env.EnvName, app.ProjectName, app.Name)
+	resDir := p.platformResourcesDir(repoDir, app, env)
 	esCfg := BuildAppExternalSecret(WorkloadExternalSecretParams{
 		App:             app.Name,
 		Namespace:       namespace,
-		Env:             env.EnvName,
+		Env:             secretSourceEnv(env),
+		Validation:      env.BaseEnv != "",
+		ValidationKeys:  env.ValidationKeys,
 		Project:         app.ProjectName,
 		Stack:           app.Spec.Stack,
 		Cluster:         env.ClusterRef,
@@ -2073,8 +2412,19 @@ func (p *Publisher) writeAppPlatformResources(
 		RefreshInterval: p.externalSecretRefreshInterval(),
 	})
 	meta := PlatformAppMeta{Name: app.Name, Project: app.ProjectName, Namespace: namespace}
+	if len(app.Spec.EnvironmentDefaults[env.EnvName].TargetClusters) > 0 && len(env.Clusters) > 0 {
+		meta.Targets = map[string]string{"scopedTargets": "true"}
+		for _, target := range env.Clusters {
+			meta.Targets[platformTargetKey(target.Name)] = "true"
+		}
+	}
 	if err := p.writePlatformDir(resDir, secrets.AppConfigMapName(app.Name), namespace, envVars, esCfg, meta); err != nil {
 		return err
+	}
+	if env.BaseEnv != "" {
+		if err := p.writeValidationPlatformApplications(repoDir, app, env); err != nil {
+			return err
+		}
 	}
 	// Migration: remove platform manifests that older publishers wrote into the
 	// app's own (chart) directory.
@@ -2387,7 +2737,14 @@ func SelectDeclaredKargoImages(discovered []tpl.TemplateImage) []KargoImage {
 }
 
 func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppPublishEnv) error {
-	projectNS := KargoNamespaceForProject(app.ProjectName)
+	if _, err := os.Stat(p.deliveryFile(repoDir, app.ProjectName, app.Name)); !os.IsNotExist(err) {
+		return fmt.Errorf("Kargo delivery transfer pending")
+	}
+	delivery, annotations, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
+	if routeErr != nil {
+		return routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 	kargoDir := p.outputDir(repoDir, "_infra", "kargo")
 
 	// ── Build ordered stable env list ──────────────────────────────────────────
@@ -2435,7 +2792,8 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 	// ProjectConfig CR is a per-namespace singleton holding the PromotionPolicies
 	// (auto-promote staging, gate prod) for ALL the project's apps, so this app
 	// MERGES its policies into the existing file instead of overwriting it.
-	proj := BuildKargoProject(app.ProjectName, p.cfg.Branding)
+	proj := BuildKargoProject(delivery, p.cfg.Branding)
+	proj.Metadata.Annotations = annotations
 	projBytes, err := yaml.Marshal(proj)
 	if err != nil {
 		return fmt.Errorf("marshal kargo project: %w", err)
@@ -2459,12 +2817,17 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		})
 	}
 	appPolicies := BuildKargoPromotionPolicies(projectEnvs)
+	if annotations["suparship.io/delivery-hold"] != "" {
+		for i := range appPolicies {
+			appPolicies[i].AutoPromotionEnabled = false
+		}
+	}
 	existingPolicies, err := p.readKargoPromotionPolicies(kargoDir, projectNS)
 	if err != nil {
 		return err
 	}
 	merged := MergeKargoPromotionPolicies(existingPolicies, app.Name, appPolicies)
-	if err := p.writeKargoProjectConfig(kargoDir, app.ProjectName, merged); err != nil {
+	if err := p.writeKargoProjectConfig(kargoDir, delivery, merged); err != nil {
 		return err
 	}
 	slog.Debug("gitops: wrote kargo projectconfig", "namespace", projectNS, "policies", len(merged))
@@ -2511,9 +2874,10 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 		slog.Warn("gitops: no image source for CD — skipping Kargo Warehouse (promotions paused until an image is set)",
 			"project", app.ProjectName, "app", app.Name, "composed", composed)
 	} else {
-		whOpts := KargoBuildOptions{
+		whOpts := KargoBuildOptions{KargoNamespace: projectNS,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
+			RegistryInsecure:      p.cfg.RegistryInsecure,
 			Branding:              p.cfg.Branding,
 			SubPath:               p.cfg.SubPath,
 		}
@@ -2543,14 +2907,19 @@ func (p *Publisher) publishKargoCRs(repoDir string, app *domain.App, envs []AppP
 			EnvName:     env.EnvName,
 			EnvType:     env.EnvType,
 		}
-		stageOpts := KargoBuildOptions{
+		native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+		if err != nil {
+			return err
+		}
+		stageOpts := KargoBuildOptions{NativeProject: annotations["suparship.io/native-project"], KargoNamespace: projectNS, Isolated: app.Spec.ServiceApplications || (native != "" && p.isolated(repoDir, app.Name)), NativeLayout: native,
 			Images:                images,
 			InsecureSkipTLSVerify: p.cfg.InsecureRegistry,
+			RegistryInsecure:      p.cfg.RegistryInsecure,
 			GitOpsRepoURL:         p.kargoGitRepoURL(),
 			GitOpsRepoInsecure:    p.cfg.InsecureRegistry,
 			Branding:              p.cfg.Branding,
 			SubPath:               p.cfg.SubPath,
-			ArgoAppNamePattern:    p.cfg.ResourceNaming.EffectiveArgoAppName(),
+			ArgoAppNamePattern:    validationPattern(app, env.EnvName, p.cfg.ResourceNaming.EffectiveArgoAppName()),
 			Clusters:              env.Clusters,
 			Composed:              composed,
 			SyncAutomated:         p.cfg.SyncAutomated,
@@ -2586,7 +2955,11 @@ func (p *Publisher) kargoProjectConfigPath(kargoDir, projectNS string) string {
 // has no Kargo files.
 func (p *Publisher) cleanupKargoCRs(repoDir string, app *domain.App) error {
 	kargoDir := p.outputDir(repoDir, "_infra", "kargo")
-	projectNS := KargoNamespaceForProject(app.ProjectName)
+	delivery, _, routeErr := p.deliveryProject(repoDir, app.ProjectName, app.Name)
+	if routeErr != nil {
+		return routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 
 	for _, pattern := range []string{
 		filepath.Join(kargoDir, projectNS+"-"+app.Name+"-warehouse.yaml"),
@@ -2612,7 +2985,7 @@ func (p *Publisher) cleanupKargoCRs(repoDir string, app *domain.App) error {
 	}
 	merged := MergeKargoPromotionPolicies(existing, app.Name, nil)
 	if len(merged) != len(existing) {
-		if err := p.writeKargoProjectConfig(kargoDir, app.ProjectName, merged); err != nil {
+		if err := p.writeKargoProjectConfig(kargoDir, delivery, merged); err != nil {
 			return err
 		}
 	}
@@ -2671,9 +3044,19 @@ type ComponentPlatformValues struct {
 	SuspendKey string
 }
 
+// ServiceSecretKeys contains only key names for the two service vault items.
+type ServiceSecretKeys struct{ Global, Environment []string }
+
 // AppPublishEnv carries per-environment publish context for PublishApp.
 type AppPublishEnv struct {
-	PrepareOnly bool
+	ServiceSecrets map[string]ServiceSecretKeys
+	// SkipWorkloads retains this environment in pipeline generation without
+	// rendering or changing its workloads during a targeted pin/unpin/rollback.
+	SkipWorkloads bool
+
+	BaseEnv        string
+	ValidationKeys []string
+	PrepareOnly    bool
 	// AutoPromote opts this app's pipeline into auto-promotion to prod (the
 	// effective value of CDConfig.AutoPromote ORed with its stack's setting).
 	// App-wide, carried on every env; the Kargo policy builder enables auto
@@ -2806,8 +3189,16 @@ func (p *Publisher) PublishPreview(ctx context.Context, app *domain.App, preview
 // as its own chart source; a single-source app keeps the mature single-chart
 // preview path.
 func (p *Publisher) publishOnePreview(ctx context.Context, repoDir string, app *domain.App, preview PreviewPublishSpec) error {
+	native, err := p.nativeLayout(repoDir, app.ProjectName, app.Name)
+	if err != nil {
+		return err
+	}
+	app = withLayoutProject(app, native)
+	if err := p.prunePreviewClaims(repoDir, app, preview); err != nil {
+		return err
+	}
 	if app.Spec.IsComposed() {
-		return p.publishComposedPreviewFiles(ctx, repoDir, app, preview)
+		return p.publishComposedPreviewFiles(ctx, repoDir, app, preview, native)
 	}
 	return p.publishPreviewFiles(repoDir, app, preview)
 }
@@ -2883,6 +3274,14 @@ func (p *Publisher) publishPreviewFiles(repoDir string, app *domain.App, preview
 	// CD-bound images deploy the PR build even when the app's values carry a
 	// literal tag — see the same step in publishComposedPreviewFiles.
 	overlay = applyPreviewImageTag(overlay, appImageTagKeys(app.Spec.Images), preview.ImageTag)
+	service := app.Name
+	if len(app.Spec.Components) == 1 {
+		service = app.Spec.Components[0].Name
+	}
+	overlay, err = p.previewStorageValues(repoDir, app, preview, service, overlay)
+	if err != nil {
+		return err
+	}
 	pv := helmvalues.MapPlatformValuesForEnv(app, preview.PreviewName, domain.AppEnvPreview, preview.BaseDomain, preview.Namespace, "", previewOrgName, p.cfg.RoutingProfiles, nil, nil)
 	// Expose the per-PR tag as ((platform.imageTag)) for overlay/raw-values token
 	// interpolation, independent of the chart's image-mapping shape.
@@ -2972,12 +3371,12 @@ func (p *Publisher) publishPreviewFiles(repoDir string, app *domain.App, preview
 // publishComposedPreviewFiles renders a preview for a COMPOSED app: it writes
 // per-component preview values for only the components with preview enabled
 // (ComponentSpec.EnabledInPreview — web/worker by default; stateful DBs and
-// one-shot job/cron off unless explicitly on), one multi-source Application
+// one-shot job/cron off unless explicitly on), one Application per service
 // scoped to the ephemeral preview namespace (pinned image tag, NO Kargo), each
 // enabled stateful component as its own prune-disabled Application, plus the
 // app-wide preview ConfigMap/ExternalSecret (reused from the single-source
 // preview platform tree). Discovery is the static previews-composed root app.
-func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir string, app *domain.App, preview PreviewPublishSpec) error {
+func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir string, app *domain.App, preview PreviewPublishSpec, native string) error {
 	// Previews clone their base env, including its env-scoped template pins.
 	app = domain.AppForEnvTemplateVersions(app, preview.BaseEnv)
 	previewOrgName := p.cfg.OrgName
@@ -2997,11 +3396,24 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 
 	// Prune this app's existing preview trees first so a component that was
 	// disabled-in-preview (or removed) leaves no orphan values/manifest.
-	compValuesRoot := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, "components")
-	if err := os.RemoveAll(compValuesRoot); err != nil {
-		return fmt.Errorf("prune composed preview values: %w", err)
+	valuesDir := "components"
+	if native != "" || app.Spec.ServiceLayout {
+		valuesDir = "services"
+	}
+	for _, tree := range []string{"components", "services"} {
+		root := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, tree)
+		if err := os.RemoveAll(root); err != nil {
+			return fmt.Errorf("prune preview values: %w", err)
+		}
 	}
 	manifestDir := p.outputDir(repoDir, composedAppsDir, composedPreviewsSubdir, preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name)
+	// Keep a running combined Application until deletion: its cascading
+	// finalizer would otherwise prune resources adopted by the new owners.
+	_, previousErr := os.Stat(filepath.Join(manifestDir, "application.yaml"))
+	if previousErr != nil && !os.IsNotExist(previousErr) {
+		return previousErr
+	}
+	split := os.IsNotExist(previousErr)
 	if err := os.RemoveAll(manifestDir); err != nil {
 		return fmt.Errorf("prune composed preview manifests: %w", err)
 	}
@@ -3010,12 +3422,7 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 	// variable settings (app-wide ⊕ base env ⊕ preview band), so a component
 	// that extends or curates its variables in the base env does so in the
 	// preview too.
-	var included []domain.ComponentSpec
-	for _, c := range domain.AppForPreviewComponentEnvVars(app, preview.BaseEnv).Spec.ComposedComponents() {
-		if c.Template != nil && c.EnabledInPreview() {
-			included = append(included, c)
-		}
-	}
+	included := domain.AppForPreviewComponentEnvVars(app, preview.BaseEnv).Spec.PreviewComponents()
 	previewBand := app.Spec.EnvironmentDefaults[domain.PreviewOverrideKey]
 
 	// Platform values per component, computed up front: the first one doubles
@@ -3074,9 +3481,12 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 		if base, ok := app.Spec.EnvironmentDefaults[preview.BaseEnv]; ok && len(base.ComponentValues[c.Name]) > 0 {
 			overlay = deepMerge(overlay, deepCopyMap(base.ComponentValues[c.Name]))
 		}
+		previewALBHosts(overlay, app.ComponentRouteName(c), preview)
 		if len(previewBand.ComponentValues[c.Name]) > 0 {
 			overlay = deepMerge(overlay, deepCopyMap(previewBand.ComponentValues[c.Name]))
 		}
+		scoped, _ := PreviewServiceValues(app, c, preview)
+		overlay = deepMerge(overlay, scoped)
 		// The per-PR image tag reaches the chart two ways. Unbound images (sidecars,
 		// init containers) get it through the ((platform.imageTag)) token in the
 		// overlay (set on pv above). Every CD-BOUND image gets it written straight
@@ -3087,15 +3497,19 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 		// would render the base env's build. Mirrors the pin step in
 		// publishComposedAppFiles; empty ImageTag inherits the base env's tag.
 		overlay = applyPreviewImageTag(overlay, componentImageTagKeys(c.Images), preview.ImageTag)
+		overlay, err = p.previewStorageValues(repoDir, app, preview, c.Name, overlay)
+		if err != nil {
+			return err
+		}
 		hvBytes, err := marshalPassthroughValues(pv, overlay, preview.EnvVars)
 		if err != nil {
 			return fmt.Errorf("marshal preview values for component %s: %w", c.Name, err)
 		}
-		valuesAbs := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, "components", c.Name, "values.yaml")
+		valuesAbs := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, valuesDir, c.Name, "values.yaml")
 		if err := p.writeFile(valuesAbs, hvBytes); err != nil {
 			return err
 		}
-		componentValues[c.Name] = p.relativeOutputPath("previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, "components", c.Name, "values.yaml")
+		componentValues[c.Name] = p.relativeOutputPath("previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, valuesDir, c.Name, "values.yaml")
 	}
 
 	// Rendered Application(s), scoped to the preview namespace — a clone carrying
@@ -3115,12 +3529,22 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 			ComponentValues: componentValues,
 		}
 		if manifest := BuildComposedApplication(&previewApp, composedOpts); len(manifest.Spec.Sources) > 1 {
-			manifestBytes, err := yaml.Marshal(manifest)
-			if err != nil {
-				return fmt.Errorf("marshal composed preview Application: %w", err)
+			apps := []Application{*manifest}
+			if split {
+				var err error
+				apps, err = splitApplication(manifest)
+				if err != nil {
+					return err
+				}
 			}
-			if err := p.writeFile(filepath.Join(manifestDir, "application.yaml"), manifestBytes); err != nil {
-				return err
+			for i := range apps {
+				file := "application.yaml"
+				if service := apps[i].Metadata.Labels[serviceLabel]; service != "" {
+					file = service + "-" + file
+				}
+				if err := p.writeManifest(filepath.Join(manifestDir, file), &apps[i]); err != nil {
+					return err
+				}
 			}
 		}
 		for _, c := range previewApp.Spec.StatefulComponents() {
@@ -3196,6 +3620,7 @@ func (p *Publisher) ensureComposedPreviewsRoot(repoDir string) error {
 
 // PreviewPublishSpec carries the parameters for publishing a preview environment.
 type PreviewPublishSpec struct {
+	ClusterProfiles domain.RoutingProfiles
 	// PreviewName is the sanitized preview identifier (e.g. "pr-42").
 	PreviewName string
 	// BaseEnv is the stable env the preview clones (default the first stable env
@@ -3386,21 +3811,10 @@ func (u *unpublishHelper) rm(path string) error {
 	return nil
 }
 
-// UnpublishApp removes all GitOps manifests for an app and commits + pushes
-// the deletion. Covered layouts:
-//
-//   - envs/{env}/{project}/{app}/            — app Application + values
-//   - _app-resources/{env}/{project}/{app}/  — platform ConfigMap/ExternalSecret
-//   - _infra/kargo/{ns}-{app}-*.yaml         — Kargo Warehouse + Stage CRs
-//   - previews/*/{project}/*/{app}/          — open preview chart trees (all PRs)
-//   - _app-resources/previews/*/{project}/*/{app}/     — preview platform resources
-//   - _composed-apps/_previews/*/{project}/*/{app}/    — composed preview manifests
-//   - {env}/{project}/{app}/                 — legacy pre-envs/ layout
-//
-// No-op if nothing found.
+// UnpublishApp removes only unchanged, inventoried app files.
 func (p *Publisher) UnpublishApp(ctx context.Context, projectName, appName string) error {
 	return p.withClonedRepo(ctx, func(repoDir string) error {
-		removed, err := p.unpublishAppFiles(repoDir, projectName, appName)
+		removed, err := p.unpublishAppFiles(ctx, repoDir, projectName, appName)
 		if err != nil {
 			return err
 		}
@@ -3414,121 +3828,15 @@ func (p *Publisher) UnpublishApp(ctx context.Context, projectName, appName strin
 	})
 }
 
-// unpublishAppFiles removes all of an app's GitOps files from an already-cloned repo
-// (no git), reporting whether anything was removed. Covers the same layouts listed
-// on UnpublishApp, including preview trees across all open preview names. Extracted
-// for white-box testing without git.
-func (p *Publisher) unpublishAppFiles(repoDir, projectName, appName string) (bool, error) {
-	var u unpublishHelper
-
-	// envs/{env}/{project}/{app} and _app-resources/{env}/{project}/{app}.
-	for _, base := range []string{"envs", "_app-resources"} {
-		baseDir := p.outputDir(repoDir, base)
-		entries, err := os.ReadDir(baseDir)
-		if err != nil {
-			continue // tree absent — nothing to remove
-		}
-		for _, e := range entries {
-			if !e.IsDir() || e.Name() == "previews" {
-				continue
-			}
-			if err := u.rm(filepath.Join(baseDir, e.Name(), projectName, appName)); err != nil {
-				return u.removed, err
-			}
-			// Per-cluster fan-out values: envs/{env}/_clusters/{cluster}/{project}/{app}.
-			clustersDir := filepath.Join(baseDir, e.Name(), "_clusters")
-			if cents, cerr := os.ReadDir(clustersDir); cerr == nil {
-				for _, c := range cents {
-					if !c.IsDir() {
-						continue
-					}
-					if err := u.rm(filepath.Join(clustersDir, c.Name(), projectName, appName)); err != nil {
-						return u.removed, err
-					}
-				}
-			}
-		}
+func (p *Publisher) unpublishAppFiles(ctx context.Context, repo, project, app string) (bool, error) {
+	plan, err := p.deletionPlan(ctx, repo, project, app)
+	if err != nil || len(plan.Remove) == 0 {
+		return false, err
 	}
-
-	// Kargo Warehouse + Stage CRs for this app. Match on BOTH the stamped
-	// suparship.io/project and suparship.io/app labels rather than the filename
-	// prefix: the flat _infra/kargo/ dir holds every project's CRs, so two
-	// projects can own an app with the same name, and a sibling app whose name
-	// extends this one (e.g. "web-admin" vs "web") shares the filename prefix —
-	// either would be wrongly pruned by a name match alone. The project's
-	// Project/ProjectConfig CRs carry no app label, so they are never matched here.
-	kargoDir := p.outputDir(repoDir, "_infra", "kargo")
-	if entries, err := os.ReadDir(kargoDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			path := filepath.Join(kargoDir, e.Name())
-			if kargoManifestLabel(path, labelApp) != appName || kargoManifestLabel(path, labelProject) != projectName {
-				continue
-			}
-			if err := u.rm(path); err != nil {
-				return u.removed, err
-			}
-		}
+	if err = p.removeOwned(repo, plan.Remove); err != nil {
+		return false, err
 	}
-
-	// Drop this app's promotion policies from the project's ProjectConfig
-	// (other apps in the project keep theirs).
-	projectNS := KargoNamespaceForProject(projectName)
-	if existing, perr := p.readKargoPromotionPolicies(kargoDir, projectNS); perr != nil {
-		return u.removed, perr
-	} else if merged := MergeKargoPromotionPolicies(existing, appName, nil); len(merged) != len(existing) {
-		if werr := p.writeKargoProjectConfig(kargoDir, projectName, merged); werr != nil {
-			return u.removed, werr
-		}
-		u.removed = true
-	}
-
-	// Preview trees for this app across ALL open preview names. Critical for
-	// consolidation: when per-component apps (e.g. lk-sh-web, lk-sh-express-caller)
-	// are merged into a composed app (voiceai-lk-sh), unpublishing each old app must
-	// drop its single-source preview chart, platform, and composed-manifest trees —
-	// otherwise they linger under every open PR and keep rendering as phantom preview
-	// Applications. Layout: {root}/{baseEnv}/{project}/{preview}/{app}.
-	for _, root := range [][]string{
-		{"previews"},
-		{"_app-resources", "previews"},
-		{composedAppsDir, composedPreviewsSubdir},
-	} {
-		pattern := filepath.Join(p.outputDir(repoDir, root...), "*", projectName, "*", appName)
-		matches, gerr := filepath.Glob(pattern)
-		if gerr != nil {
-			return u.removed, fmt.Errorf("glob preview trees %s: %w", pattern, gerr)
-		}
-		for _, m := range matches {
-			if err := u.rm(m); err != nil {
-				return u.removed, err
-			}
-		}
-	}
-	if u.removed {
-		// Keep the previews-composed root app's source path alive so its
-		// prune runs — see ensureComposedPreviewsRoot.
-		if err := p.ensureComposedPreviewsRoot(repoDir); err != nil {
-			return u.removed, err
-		}
-	}
-
-	// Legacy pre-envs/ layout: top-level {env}/{project}/{app}.
-	outputDir := p.outputDir(repoDir)
-	if entries, err := os.ReadDir(outputDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() || isReservedTopLevelDir(e.Name()) {
-				continue
-			}
-			if err := u.rm(filepath.Join(outputDir, e.Name(), projectName, appName)); err != nil {
-				return u.removed, err
-			}
-		}
-	}
-
-	return u.removed, nil
+	return true, nil
 }
 
 // RemoveAppEnv removes a SINGLE environment's GitOps manifests for an app —
@@ -3559,7 +3867,7 @@ func (p *Publisher) RemoveAppEnv(ctx context.Context, projectName, appName, envN
 // No git ops — the caller commits. Other envs and other apps are untouched.
 func (p *Publisher) removeAppEnvFiles(repoDir, projectName, appName, envName string) (bool, error) {
 	var u unpublishHelper
-	for _, base := range []string{"envs", "_app-resources"} {
+	for _, base := range []string{"envs", "_app-resources", "_validation-resources"} {
 		if err := u.rm(p.outputDir(repoDir, base, envName, projectName, appName)); err != nil {
 			return false, err
 		}
@@ -3581,7 +3889,11 @@ func (p *Publisher) removeAppEnvFiles(repoDir, projectName, appName, envName str
 	// a departed one). The chain re-links via the Deploy-false filter in
 	// publishKargoCRs on the app's republish. Direct apps have no stage file — the
 	// rm is a no-op then.
-	projectNS := KargoNamespaceForProject(projectName)
+	delivery, _, routeErr := p.deliveryProject(repoDir, projectName, appName)
+	if routeErr != nil {
+		return false, routeErr
+	}
+	projectNS := KargoNamespaceForProject(delivery)
 	stagePath := filepath.Join(p.outputDir(repoDir, "_infra", "kargo"), projectNS+"-"+appName+"-"+envName+"-stage.yaml")
 	if err := u.rm(stagePath); err != nil {
 		return false, err
@@ -3614,113 +3926,10 @@ func kargoManifestLabel(path, key string) string {
 // platform-owned tree rather than a legacy env directory.
 func isReservedTopLevelDir(name string) bool {
 	switch name {
-	case "previews", "envs", "charts", "_infra", "_app-resources", "_secret-stores", "_platform":
+	case ".git", ".suparship", "previews", "envs", "envs-external", composedAppsDir, "charts", "_infra", "_app-resources", "_validation-resources", "_secret-stores", "_platform":
 		return true
 	}
 	return false
-}
-
-// UnpublishProjectApps is PHASE 1 of project deletion: it removes every app
-// directory in every layout, the project's preview trees, and its Kargo CRs —
-// everything EXCEPT the ArgoCD AppProject — and commits + pushes the deletion.
-//
-// The AppProject must outlive the generated Applications: when an Application
-// is pruned, its cleanup finalizer resolves the AppProject to cascade-delete
-// the deployed resources. Removing both in one commit races ArgoCD and leaves
-// Applications stuck in Terminating ("appproject not found"). Call
-// UnpublishProjectInfra (phase 2) once the project's Applications are gone.
-//
-// Per-env ApplicationSets are shared across projects and stay. No-op if
-// nothing found.
-func (p *Publisher) UnpublishProjectApps(ctx context.Context, projectName string) error {
-	return p.withClonedRepo(ctx, func(repoDir string) error {
-		var u unpublishHelper
-
-		// envs/{env}/{project} and _app-resources/{env}/{project} — for
-		// _app-resources the "previews" entry also nests by project, so it is
-		// intentionally NOT skipped here.
-		for _, base := range []string{"envs", "_app-resources"} {
-			baseDir := p.outputDir(repoDir, base)
-			entries, err := os.ReadDir(baseDir)
-			if err != nil {
-				continue
-			}
-			for _, e := range entries {
-				if !e.IsDir() {
-					continue
-				}
-				if err := u.rm(filepath.Join(baseDir, e.Name(), projectName)); err != nil {
-					return err
-				}
-			}
-		}
-
-		// Preview chart trees.
-		if err := u.rm(p.outputDir(repoDir, "previews", projectName)); err != nil {
-			return err
-		}
-
-		// The project's Kargo CRs — Project, ProjectConfig, and every app's
-		// Warehouse/Stage — all live in the kargo-{project} namespace and carry the
-		// stamped suparship.io/project label, so a single label match prunes the
-		// whole project's Kargo tenancy (including the Project + ProjectConfig).
-		// Matching the label rather than the filename prefix avoids collisions with
-		// a hyphen-extended sibling project (e.g. "web" vs "web-admin").
-		kargoDir := p.outputDir(repoDir, "_infra", "kargo")
-		if entries, err := os.ReadDir(kargoDir); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					continue
-				}
-				path := filepath.Join(kargoDir, e.Name())
-				if kargoManifestLabel(path, labelProject) != projectName {
-					continue
-				}
-				if err := u.rm(path); err != nil {
-					return err
-				}
-			}
-		}
-
-		// Legacy pre-envs/ layout: top-level {env}/{project}.
-		outputDir := p.outputDir(repoDir)
-		if entries, err := os.ReadDir(outputDir); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() || isReservedTopLevelDir(e.Name()) {
-					continue
-				}
-				if err := u.rm(filepath.Join(outputDir, e.Name(), projectName)); err != nil {
-					return err
-				}
-			}
-		}
-
-		if !u.removed {
-			slog.Debug("gitops: no project app files found — nothing to delete", "project", projectName)
-			return nil
-		}
-
-		commitMsg := fmt.Sprintf("feat(projects): delete project %s apps (phase 1/2)\n\nDeleted by suparship.", projectName)
-		return p.commitAndPush(ctx, repoDir, commitMsg)
-	})
-}
-
-// UnpublishProjectInfra is PHASE 2 of project deletion: it removes the
-// project's ArgoCD AppProject. Only call this after the project's generated
-// Applications have been pruned (see UnpublishProjectApps). No-op if absent.
-func (p *Publisher) UnpublishProjectInfra(ctx context.Context, projectName string) error {
-	return p.withClonedRepo(ctx, func(repoDir string) error {
-		var u unpublishHelper
-		if err := u.rm(p.outputDir(repoDir, "_infra", projectName+"-appproject.yaml")); err != nil {
-			return err
-		}
-		if !u.removed {
-			slog.Debug("gitops: no project infra files found — nothing to delete", "project", projectName)
-			return nil
-		}
-		commitMsg := fmt.Sprintf("feat(projects): delete project %s infra (phase 2/2)\n\nDeleted by suparship.", projectName)
-		return p.commitAndPush(ctx, repoDir, commitMsg)
-	})
 }
 
 // ── internal helpers ──────────────────────────────────────────────────────────
@@ -3746,6 +3955,11 @@ func (p *Publisher) withClonedRepo(ctx context.Context, fn func(repoDir string) 
 		return err
 	}
 	syncDur := time.Since(syncStart)
+	if p.cfg.ReviewGuard != nil {
+		if err := p.cfg.ReviewGuard(ctx, repoDir, false); err != nil {
+			return err
+		}
+	}
 
 	writeStart := time.Now()
 	err = fn(repoDir)
@@ -4241,8 +4455,16 @@ with your own charts, or leave it alone.
 // commitAndPush stages all changes, commits with msg (when there is something
 // to commit), and pushes to origin. It is a no-op if the working tree is clean.
 func (p *Publisher) commitAndPush(ctx context.Context, repoDir, msg string) error {
+	if p.cfg.ReviewGuard != nil {
+		if err := p.cfg.ReviewGuard(ctx, repoDir, true); err != nil {
+			return err
+		}
+	}
 	addStart := time.Now()
 	if err := p.git(ctx, repoDir, "add", "."); err != nil {
+		return err
+	}
+	if err := p.updateInventory(ctx, repoDir); err != nil {
 		return err
 	}
 	addDur := time.Since(addStart)
@@ -4267,8 +4489,27 @@ func (p *Publisher) commitAndPush(ctx context.Context, repoDir, msg string) erro
 
 	slog.Debug("gitops: pushing to origin", "branch", p.cfg.Branch)
 	pushStart := time.Now()
-	if err := p.git(ctx, repoDir, "push", "origin", p.cfg.Branch); err != nil {
+	refs, err := p.releaseConfigRefs(ctx, repoDir)
+	if err != nil {
+		return err
+	}
+	push := []string{"push", "origin", p.cfg.Branch}
+	if len(refs) > 0 {
+		push = []string{"push", "--atomic", "origin", p.cfg.Branch}
+		for _, ref := range refs {
+			push = append(push, ref.Commit+":refs/heads/"+ref.Branch)
+		}
+	}
+	if err := p.git(ctx, repoDir, push...); err != nil {
 		return fmt.Errorf("push to gitops repo: %w", err)
+	}
+	// The push is durable. A failed health refresh must never roll back stored config.
+	if p.cfg.RecheckRelease != nil {
+		for _, ref := range refs {
+			if err := p.cfg.RecheckRelease(ctx, ref); err != nil {
+				slog.Warn("release health recheck required", "stage", ref.Stage, "revision", ref.Commit, "error", err)
+			}
+		}
 	}
 	// Breakdown so a slow publish can be pinned to add/status (working-tree
 	// scan size) vs push (network) rather than lumped into write_commit_push.
@@ -4316,4 +4557,22 @@ func (p *Publisher) git(ctx context.Context, dir string, args ...string) error {
 		return fmt.Errorf("git %s: %w\n%s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// Keep the entire environment chain for Kargo while restricting workload writes.
+func focusedWorkloadEnvs(envs, focus []AppPublishEnv) []AppPublishEnv {
+	if len(focus) == 0 {
+		return envs
+	}
+	out := append([]AppPublishEnv(nil), envs...)
+	for i := range out {
+		out[i].SkipWorkloads = true
+		for _, target := range focus {
+			if target.EnvName == out[i].EnvName {
+				out[i].SkipWorkloads = false
+				break
+			}
+		}
+	}
+	return out
 }

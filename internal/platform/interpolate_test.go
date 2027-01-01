@@ -343,3 +343,17 @@ func TestInterpolateTree(t *testing.T) {
 		t.Errorf("non-string leaf changed: %v", got["replicas"])
 	}
 }
+
+func TestServiceIdentityTokens(t *testing.T) {
+	ctx := testCtx()
+	ctx.Platform.Component = "worker"
+	tokens := map[string]bool{}
+	for _, entry := range PlatformTokens() {
+		tokens[entry.Token] = true
+	}
+	for token, want := range map[string]string{"((platform.projectName))": "demo", "((platform.service))": "worker"} {
+		if !tokens[token] || ctx.Interpolate(token) != want {
+			t.Errorf("missing or invalid token %s", token)
+		}
+	}
+}

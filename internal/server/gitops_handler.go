@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"os/exec"
+	"reflect"
 	"strings"
 	"time"
 
@@ -14,13 +16,19 @@ import (
 
 // gitopsHandler serves the GitOps configuration API.
 type gitopsHandler struct {
-	store     *gitops.ConfigStore
-	auth      *authHandler
-	logger    *slog.Logger
-	activator GitOpsActivatorFunc // optional; nil = skip post-save activation
+	admin          func(http.HandlerFunc) http.HandlerFunc
+	argoDefaultURL func(context.Context) string
+	validate       func(*gitops.RepoConfig) error // optional pre-save integration guard
+	store          *gitops.ConfigStore
+	auth           *authHandler
+	logger         *slog.Logger
+	activator      GitOpsActivatorFunc // optional; nil = skip post-save activation
 }
 
 func (h *gitopsHandler) registerRoutes(mux *http.ServeMux) {
+	if h.admin != nil {
+		mux.HandleFunc("GET /api/v1/gitops/commits", h.auth.requireAuth(h.admin(h.handleCommits)))
+	}
 	mux.HandleFunc("GET /api/v1/gitops/config", h.auth.requireAuth(h.handleGetConfig))
 	mux.HandleFunc("PUT /api/v1/gitops/config", h.auth.requireAuth(h.handleUpdateConfig))
 	mux.HandleFunc("POST /api/v1/gitops/test-connection", h.auth.requireAuth(h.handleTestConnection))
@@ -28,10 +36,14 @@ func (h *gitopsHandler) registerRoutes(mux *http.ServeMux) {
 
 // handleGetConfig returns the current GitOps repo configuration.
 func (h *gitopsHandler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	var suggested string
+	if h.argoDefaultURL != nil {
+		suggested = h.argoDefaultURL(r.Context())
+	}
 	cfg, err := h.store.Get(r.Context())
 	if err != nil {
 		if errors.Is(err, gitops.ErrConfigNotFound) {
-			writeJSON(w, http.StatusOK, gitopsConfigResponse{Configured: false})
+			writeJSON(w, http.StatusOK, gitopsConfigResponse{Configured: false, DefaultArgoCDUIURL: suggested})
 			return
 		}
 		h.logger.Error("get gitops config", "error", err)
@@ -45,9 +57,10 @@ func (h *gitopsHandler) handleGetConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, gitopsConfigResponse{
-		Configured:     true,
-		CredentialsSet: credSet,
-		Config:         cfg,
+		Configured:         true,
+		DefaultArgoCDUIURL: suggested,
+		CredentialsSet:     credSet,
+		Config:             cfg,
 	})
 }
 
@@ -86,9 +99,43 @@ func (h *gitopsHandler) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if h.validate != nil {
+		if err := h.validate(&req.RepoConfig); err != nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
+			return
+		}
+	}
+	existing, err := h.store.Get(r.Context())
+	if err != nil && !errors.Is(err, gitops.ErrConfigNotFound) {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to read gitops configuration"})
+		return
+	}
+	var previousURL string
+	if existing != nil {
+		previousURL = existing.ArgoCDUIURL
+		if existing.AuthSecretRef != "" {
+			req.AuthSecretRef = existing.AuthSecretRef
+		}
+	}
+	// Only an organization administrator can change the destination presented
+	// to other users. Keep the existing policy for unrelated repository edits.
+	save := func(w http.ResponseWriter, r *http.Request) { h.saveConfig(w, r, req, existing) }
+	if h.admin != nil && previousURL != req.ArgoCDUIURL {
+		h.admin(save)(w, r)
+		return
+	}
+	save(w, r)
+}
+
+func (h *gitopsHandler) saveConfig(w http.ResponseWriter, r *http.Request, req gitopsUpdateRequest, existing *gitops.RepoConfig) {
 	hasNewCredentials := req.Credentials != nil &&
 		(req.Credentials.Token != "" || req.Credentials.Username != "" || req.Credentials.Password != "")
 
+	navigationOnly := false
+	if existing != nil && !hasNewCredentials && existing.ArgoCDUIURL != req.ArgoCDUIURL {
+		existing.ArgoCDUIURL = req.ArgoCDUIURL
+		navigationOnly = reflect.DeepEqual(*existing, req.RepoConfig)
+	}
 	if hasNewCredentials {
 		// Save new credentials into the managed Secret.
 		if err := h.store.SaveCredentials(r.Context(), req.Provider, req.Credentials.Token, req.Credentials.Username, req.Credentials.Password); err != nil {
@@ -99,14 +146,7 @@ func (h *gitopsHandler) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 		// Always point config at the managed secret so downstream tooling
 		// (publisher, ArgoCD reg) can find credentials without manual setup.
 		req.RepoConfig.AuthSecretRef = gitops.ManagedCredentialSecretName
-	} else {
-		// No new credentials: carry forward any existing authSecretRef so
-		// a re-save of the URL/branch doesn't accidentally orphan stored creds.
-		if existing, err := h.store.Get(r.Context()); err == nil && existing.AuthSecretRef != "" {
-			req.RepoConfig.AuthSecretRef = existing.AuthSecretRef
-		}
 	}
-
 	if err := h.store.Save(r.Context(), &req.RepoConfig); err != nil {
 		h.logger.Error("save gitops config", "error", err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to save gitops configuration"})
@@ -120,7 +160,7 @@ func (h *gitopsHandler) handleUpdateConfig(w http.ResponseWriter, r *http.Reques
 
 	// Post-save activation: register repo with ArgoCD + hot-reload publisher.
 	var activationWarning string
-	if h.activator != nil {
+	if h.activator != nil && !navigationOnly {
 		// Resolve credentials from the just-saved (or previously saved) managed Secret.
 		username, password, credErr := h.store.GetCredentials(r.Context(), &req.RepoConfig)
 		if credErr != nil {
@@ -216,9 +256,10 @@ func (h *gitopsHandler) handleTestConnection(w http.ResponseWriter, r *http.Requ
 
 // gitopsConfigResponse wraps the GitOps config for the API response.
 type gitopsConfigResponse struct {
-	Configured     bool               `json:"configured"`
-	CredentialsSet bool               `json:"credentialsSet"`
-	Config         *gitops.RepoConfig `json:"config,omitempty"`
+	DefaultArgoCDUIURL string             `json:"defaultArgoCDUIURL,omitempty"`
+	Configured         bool               `json:"configured"`
+	CredentialsSet     bool               `json:"credentialsSet"`
+	Config             *gitops.RepoConfig `json:"config,omitempty"`
 	// ActivationWarning is non-empty when post-save ArgoCD registration or
 	// publisher hot-reload encountered a non-fatal error. The config was saved
 	// successfully; the user can investigate and retry.
@@ -256,4 +297,25 @@ func sanitizeGitError(msg string) string {
 		clean = append(clean, line)
 	}
 	return strings.Join(clean, "\n")
+}
+
+func (h *gitopsHandler) handleCommits(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	cfg, err := h.store.Get(ctx)
+	if err != nil {
+		writeJSON(w, 404, errorResponse{Error: "Repository configuration unavailable"})
+		return
+	}
+	pc := cfg.ToPublisherConfig()
+	pc.RepoUser, pc.RepoPassword, err = h.store.GetCredentials(ctx, cfg)
+	if err == nil {
+		if pub, e := gitops.NewPublisher(pc); e == nil {
+			if commits, e := pub.RecentCommits(ctx); e == nil {
+				writeJSON(w, 200, map[string]any{"branch": pc.Branch, "commits": commits})
+				return
+			}
+		}
+	}
+	writeJSON(w, 502, errorResponse{Error: "Unable to read GitOps history. Check repository access and branch."})
 }

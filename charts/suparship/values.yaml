@@ -8,6 +8,8 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+# Optional Prometheus query endpoint for service resource history.
+prometheusURL: ""
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
@@ -36,6 +38,14 @@ server:
   logLevel: info
   # -- Set Secure flag on session cookies (enable behind HTTPS)
   cookieSecure: false
+  # -- Per-client, per-replica budgets; authorization has an independent client.
+  # Tune against API-server capacity and replica count. Remote workload clients
+  # retain their existing limits. All values must be positive.
+  kubernetes:
+    qps: 50
+    burst: 100
+    authorizationQps: 100
+    authorizationBurst: 200
 
 service:
   type: ClusterIP
@@ -96,7 +106,18 @@ dependencies:
 # ---------------------------------------------------------------------------
 
 # -- Organization settings
+# Organization and environment variables are ordinary plaintext settings.
+# Use envConfig.secretRefs for provider references and keep credentials out of vars.
+branding: {}
+resourceNaming: {}
+routingProfiles: {}
+integrations: {}
+envConfig: {}
+clusterVariables: {}
+
 org:
+  # Preserve empty access lists on export. Fresh installs default to an admin team.
+  explicitAccess: false
   name: default
   displayName: "My Organization"
   # -- URL scheme for suparship-generated app endpoints (preview/env URLs,
@@ -200,6 +221,8 @@ gitops:
     workspace: ""
   # -- ArgoCD-facing repo URL (if different from repoURL, e.g. in-cluster URL)
   argoCDRepoURL: ""
+  # Browser URL for application links, including any proxy path.
+  argoCDUIURL: ""
   # -- Kargo HTTPS repo URL (if different from repoURL)
   kargoGitRepoURL: ""
 
@@ -262,7 +285,8 @@ clusters: []
 
 # -- Secret backend configuration
 secrets:
-  # -- Backend type: vault, 1password, k8s
+  externalSecrets: {} # Optional refreshInterval, e.g. 2m
+  # -- Backend type: vault, onepassword (legacy 1password), k8s
   # `vault` (HashiCorp Vault) is the recommended open-source backend.
   # `k8s` is DEPRECATED — demo/dev only. Its ClusterSecretStores reach the
   # tooling cluster only, so ExternalSecrets on remote workload clusters never
@@ -286,6 +310,11 @@ secrets:
     # cluster's own read token is pasted per cluster and sealed before it is
     # committed to Git.
   onePassword:
+    groupName: ""
+    connect: {}
+    globalVault: {}
+    envVaults: []
+    clusterTokens: []
     # -- Mode: connect or service-account
     mode: connect
     # -- 1Password Connect server URL (connect mode only)
@@ -299,6 +328,16 @@ secrets:
     #   prod: "vault-uuid-prod"
 
 # -- Container registry for private image pulls (optional)
+# -- Ordered registry list. When set, supersedes the legacy registry section.
+# Credentials use credentialRef in the configured platform secret backend.
+# Legacy authSecretRef references remain supported; never put secret values here.
+# - id: production
+#   enabled: true
+#   url: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+#   provider: ecr
+#   authMode: workloadIdentity
+registries: []
+
 registry:
   enabled: false
   # -- Registry URL
@@ -385,9 +424,24 @@ extraObjects: []
 #   stringData:
 #     password: "$2a$10$..."   # bcrypt hash
 
+# Optional app/environment change reviews. Secret contains config.json plus the
+# credential files referenced in it. See docs/change-reviews.md.
+changeReviews:
+  # Optional existing API credential, independent of legacy review config.
+  argoAPI:
+    server: ""
+    existingSecret: ""
+    tokenKey: token
+  enabled: false
+  existingSecret: ""
+
 # Optional AI assistant. Keys stay in an existing Secret in the release namespace.
 # Only providers with a model and key configured are available in the UI.
 assistant:
   existingSecret: ""
   openaiModel: ""
   claudeModel: ""
+
+# Optional platform credential reference in the global secrets backend.
+# ai: {provider: openai, model: your-model-id, credentialRef: ai-openai}
+ai: {}

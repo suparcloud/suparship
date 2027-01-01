@@ -445,3 +445,15 @@ func BuildArgoApplicationFromInstance(app *domain.App, inst *domain.EnvironmentI
 func defaultRepoPath(subPath, project, app, env string) string {
 	return joinSubPath(subPath, project, app, env)
 }
+
+// ServiceAppName keeps the cluster last for cluster-suffixed names.
+// Preserve the existing layout for custom patterns ending in another token.
+func ServiceAppName(base, cluster, service string) string {
+	if service == "" {
+		return base
+	}
+	if prefix, ok := strings.CutSuffix(base, "-"+cluster); ok && cluster != "" {
+		return prefix + "-" + service + "-" + cluster
+	}
+	return base + "-" + service
+}

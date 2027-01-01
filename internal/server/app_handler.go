@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -38,7 +40,13 @@ import (
 // projectStore is non-nil. The logs route is registered when logsProvider
 // is non-nil.
 type appHandler struct {
-	appStore domain.AppStore
+	authorizeOverride   func(rbac.Role, string, http.HandlerFunc, http.ResponseWriter, *http.Request)
+	previewLocks        sync.Map
+	resources           resourceHistory
+	releaseRunner       http.HandlerFunc
+	platformCredentials secrets.PlatformCredentialStore
+	appStore            domain.AppStore
+	cdNotifications     cdNotificationState
 	// drift memoizes GET .../gitops-drift answers per app (see app_drift_handler.go).
 	drift driftCache
 	// autoPromoteAttempts backs the auto-promotion reconciler's retry cooldown
@@ -74,7 +82,8 @@ type appHandler struct {
 	// cluster (resolved via the org Environment's EffectiveClusterRef), not
 	// suparship's own tooling cluster. Optional — nil falls back to the
 	// locally-injected runtime/logs providers (single-cluster installs).
-	clusterPool *k8s.ClusterClientPool
+	clusterStore domain.ClusterStore
+	clusterPool  *k8s.ClusterClientPool
 	// vault is the org-configured secret store. Optional — when set, app rename
 	// empties the old app's app-tier vault items best-effort. nil skips that.
 	vault secrets.VaultStore
@@ -87,6 +96,7 @@ type appHandler struct {
 	// gitopsConfigStore, when set, provisions the Kargo git-credential Secret in
 	// the app's Kargo Project namespace so promotion git-clone/push steps auth.
 	gitopsConfigStore *gitops.ConfigStore
+	argoDefaultURL    func(context.Context) string
 	// auditor records app lifecycle events (create/delete/rename/promote).
 	// Defaults to a Nop when unset.
 	auditor audit.Auditor
@@ -267,15 +277,17 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cs := domain.ComponentSpec{
-			Name:           c.Name,
-			Type:           ct,
-			Enabled:        c.Enabled,
-			ExposeMode:     mode,
-			Values:         c.Values,
-			InheritAppVars: c.InheritAppVars,
-			Images:         componentImagesFromDTO(c.Images),
-			Stateful:       c.Stateful,
-			PreviewEnabled: c.PreviewEnabled,
+			Name:                        c.Name,
+			Type:                        ct,
+			Enabled:                     c.Enabled,
+			ExposeMode:                  mode,
+			Values:                      c.Values,
+			InheritAppVars:              c.InheritAppVars,
+			Images:                      componentImagesFromDTO(c.Images),
+			Stateful:                    c.Stateful,
+			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
+			PreviewEnabled:              c.PreviewEnabled,
+			ReleaseValidationEnabled:    c.ReleaseValidationEnabled,
 		}
 		for _, e := range c.EnvVars {
 			cs.EnvVars = append(cs.EnvVars, domain.ComponentEnvVar{
@@ -414,6 +426,34 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := validateIntegrationDestinations(req.SlackChannel, req.GitHubRepository); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
+		return
+	}
+	if err := validateDeploymentAlertDelay(req.DeploymentAlertDelayMinutes); err != nil {
+		writeJSON(w, 422, errorResponse{Error: err.Error()})
+		return
+	}
+	for env, refs := range req.TargetClusters {
+		if len(refs) == 0 {
+			writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "Select a deployment cluster for " + env})
+			return
+		}
+	}
+	if req.ServiceApplications {
+		for _, c := range req.Components {
+			if c.Name == "platform" {
+				writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "The service name platform is reserved for shared resources."})
+				return
+			}
+		}
+	}
+	result.App.Spec.ServiceApplications = req.ServiceApplications
+	result.App.Spec.ServiceLayout = req.ServiceApplications
+	result.App.Spec.DeploymentAlertDelayMinutes = req.DeploymentAlertDelayMinutes
+	result.App.Spec.SlackChannel = req.SlackChannel
+	result.App.Spec.GitHubRepository = req.GitHubRepository
+
 	// Fold the per-env cluster-targeting selection into the app's
 	// EnvironmentDefaults (mirrors ClusterOverrides), rejecting any cluster that
 	// is not registered on the env first.
@@ -446,6 +486,12 @@ func (ah *appHandler) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if len(vals) == 0 {
+					continue
+				}
+				// The single-source publisher and editor read the environment
+				// overlay directly, even when the wizard sent a component row.
+				if !result.App.Spec.IsComposed() {
+					ov.RawValues = vals
 					continue
 				}
 				if ov.ComponentValues == nil {
@@ -610,13 +656,22 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	prevAlertDelay := app.Spec.DeploymentAlertDelayMinutes
+	prevSlackChannel, prevGitHubRepository := app.Spec.SlackChannel, app.Spec.GitHubRepository
+	if ah.updateAppIntegrations(w, r, app, req) {
+		return
+	}
+
 	// Snapshot the editable fields so a failed publish rolls back cleanly.
 	prevValues, prevDisplay, prevDesc := app.Spec.Values, app.Spec.DisplayName, app.Spec.Description
 	prevEnvDefaults := app.Spec.EnvironmentDefaults
+	app.Spec.EnvironmentDefaults = maps.Clone(prevEnvDefaults)
 	prevRawValues := app.Spec.RawValues
 	prevComponents := append([]domain.ComponentSpec(nil), app.Spec.Components...)
 	prevCD := app.Spec.CD
 	prevPreviewsEnabled := app.Spec.PreviewsEnabled
+	prevStorage := app.Spec.PreviewStorage
+	app.Spec.PreviewStorage = maps.Clone(prevStorage)
 
 	if req.Values != nil {
 		newValues := *req.Values
@@ -654,6 +709,27 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// Edit-composed: replace the component list (add / remove / retemplate).
 	// Applied FIRST so the per-component config/values blocks below operate on the
 	// new set. The publisher prunes the stale-mode tree if this flips composed↔single.
+	if req.RemoveComponent != "" {
+		// Delete by identity against the current spec, preserving sibling pins,
+		// image bindings and configuration that the UI summary does not expose.
+		if req.Components != nil || len(prevComponents) <= 1 {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "The last service belongs to the project. Delete the project from its settings instead."})
+			return
+		}
+		remaining := make([]domain.ComponentSpec, 0, len(prevComponents)-1)
+		for _, c := range prevComponents {
+			if c.Name != req.RemoveComponent {
+				remaining = append(remaining, c)
+			}
+		}
+		if len(remaining) == len(prevComponents) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "service not found"})
+			return
+		}
+		app.Spec.Components = remaining
+		pruneRemovedComponentEnvState(&app.Spec)
+		app.Spec.SyncPrimaryTemplate()
+	}
 	if req.Components != nil {
 		// Hand the resolver the current components so an edit preserves each
 		// existing pin instead of re-pinning to whatever the registry now holds.
@@ -665,6 +741,14 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
 			return
+		}
+		if app.Spec.ServiceApplications {
+			for _, c := range req.Components {
+				if c.Name == "platform" {
+					writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "The service name platform is reserved for shared resources."})
+					return
+				}
+			}
 		}
 		app.Spec.Components = specs
 		// Components that left the list take their per-env state with them:
@@ -788,17 +872,44 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		app.Spec.EnvironmentDefaults = ed
 	}
+	if req.ComponentValidationPolicies != nil {
+		components := append([]domain.ComponentSpec(nil), app.Spec.Components...)
+		for name, policy := range req.ComponentValidationPolicies {
+			found := false
+			for i := range components {
+				if components[i].Name == name {
+					found = true
+					components[i].ReleaseValidationDataPolicy = policy
+					break
+				}
+			}
+			if !found {
+				writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "unknown component: " + name})
+				return
+			}
+		}
+		app.Spec.Components = components
+	}
 	if req.CD != nil {
 		if err := validateVerificationConfig(req.CD); err != nil {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 			return
 		}
 		cd := cdConfigFromDTO(req.CD)
+		if req.CD.ReleaseValidationManaged == nil {
+			cd.ReleaseValidationManaged = app.Spec.CD.ReleaseValidationManaged
+		}
 		if req.CD.ReleaseValidationMode == nil {
 			cd.ReleaseValidationMode = app.Spec.CD.ReleaseValidationMode
 		}
 		if req.CD.ReleaseValidationEnvironment == nil {
 			cd.ReleaseValidationEnvironment = app.Spec.CD.ReleaseValidationEnvironment
+		}
+		if cd.ReleaseValidationManaged {
+			cd.ReleaseValidationEnvironment = domain.ManagedValidationEnv
+			if cd.ReleaseValidationMode == "" {
+				cd.ReleaseValidationMode = "ephemeral"
+			}
 		}
 		if req.CD.Verification == nil {
 			cd.Verification = app.Spec.CD.Verification
@@ -851,6 +962,32 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	compNames := make(map[string]bool, len(app.Spec.Components))
 	for _, c := range app.Spec.Components {
 		compNames[c.Name] = true
+	}
+	if patch := req.PreviewOverride; patch != nil {
+		if !previewValuesOnly(req) || !compNames[patch.Service] || !slices.ContainsFunc(ah.appStableEnvs(r.Context(), app), func(e *domain.AppEnvironment) bool { return e.EnvName == patch.BaseEnv }) {
+			writeJSON(w, 422, errorResponse{Error: "Choose a stable environment and an existing service, and save preview overrides separately."})
+			return
+		}
+		if err := patch.Override.Validate(patch.Service); err != nil {
+			writeJSON(w, 422, errorResponse{Error: err.Error()})
+			return
+		}
+		app.Spec.Components = slices.Clone(app.Spec.Components)
+		for i, c := range app.Spec.Components {
+			if c.Name != patch.Service {
+				continue
+			}
+			overrides := maps.Clone(c.PreviewOverrides)
+			if overrides == nil {
+				overrides = map[string]domain.PreviewOverride{}
+			}
+			if len(patch.Override.Values)+len(patch.Override.Vars) == 0 {
+				delete(overrides, patch.BaseEnv)
+			} else {
+				overrides[patch.BaseEnv] = patch.Override
+			}
+			app.Spec.Components[i].PreviewOverrides = overrides
+		}
 	}
 	if req.ComponentValues != nil {
 		// Base (all-env) overlay per component. Only the named components change;
@@ -909,6 +1046,10 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		for envName, rv := range req.EnvRawValues {
 			ov := ed[envName]
+			if !app.Spec.IsComposed() && len(app.Spec.Components) == 1 {
+				// A saved override (including a clear) supersedes old wizard data.
+				delete(ov.ComponentValues, app.Spec.Components[0].Name)
+			}
 			if len(rv) == 0 {
 				ov.RawValues = nil
 			} else {
@@ -919,6 +1060,26 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		app.Spec.EnvironmentDefaults = ed
 	}
 
+	if prevCD.ManagedValidation() || app.Spec.CD.ManagedValidation() {
+		defaults := make(map[string]domain.EnvironmentOverride, len(app.Spec.EnvironmentDefaults))
+		for k, v := range app.Spec.EnvironmentDefaults {
+			defaults[k] = v
+		}
+		app.Spec.EnvironmentDefaults = defaults
+	}
+	if prevCD.ManagedValidation() && !app.Spec.CD.ManagedValidation() {
+		ov := app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv]
+		disabled := false
+		ov.Deploy = &disabled
+		app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv] = ov
+	} else if app.Spec.CD.ManagedValidation() {
+		if app.Spec.EnvironmentDefaults == nil {
+			app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
+		}
+		ov := app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv]
+		ov.Deploy = nil
+		app.Spec.EnvironmentDefaults[domain.ManagedValidationEnv] = ov
+	}
 	validationEnvs, err := ah.appStore.ListAppEnvironments(r.Context(), projectName, appName)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "could not read deployment environments"})
@@ -932,7 +1093,15 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				found = true
 			}
 		}
-		if !found {
+		if !found && app.Spec.CD.ManagedValidation() {
+			base := domain.BaseEnvironment(validationEnvs, name)
+			if base == nil {
+				writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: "release validation requires a base environment"})
+				return
+			}
+			addedValidationEnv = &domain.AppEnvironment{AppName: app.Name, ProjectName: app.ProjectName, EnvName: name, EnvType: domain.AppEnvStaging, Order: base.Order + 1, BaseEnv: base.EnvName, Namespace: domain.ValidationIdentity(app.ProjectName, app.Name)}
+			validationEnvs = append(validationEnvs, addedValidationEnv)
+		} else if !found {
 			for _, env := range ah.stableEnvsFromOrg(r.Context(), app) {
 				if env.EnvName == name {
 					addedValidationEnv = env
@@ -942,11 +1111,13 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := ah.validateReleaseValidation(r.Context(), app, validationEnvs); err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
-		return
+	if !previewValuesOnly(req) {
+		if err := ah.validateReleaseValidation(r.Context(), app, validationEnvs); err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error()})
+			return
+		}
 	}
-	if (prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode) && ah.kargoPipelineReader != nil {
+	if (prevCD.ReleaseValidationManaged != app.Spec.CD.ReleaseValidationManaged || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode) && ah.kargoPipelineReader != nil {
 		stages, err := ah.kargoPipelineReader.ListAppStageStatuses(r.Context(), projectName, appName)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "could not verify pipeline is idle"})
@@ -968,6 +1139,10 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	// request validation already ran synchronously above, so bad input still
 	// fails fast even in async mode.
 	op := func(ctx context.Context) (status int, result any, opErr error) {
+		revision := app.StoreVersion
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			ctx = kube.TrackPublication(ctx, revision)
+		}
 		if addedValidationEnv != nil {
 			if err := ah.appStore.SaveAppEnvironment(ctx, projectName, addedValidationEnv); err != nil {
 				return http.StatusInternalServerError, nil, fmt.Errorf("save validation environment: %w", err)
@@ -984,6 +1159,18 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			return http.StatusInternalServerError, nil, errors.New("failed to save app")
 		}
 
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			defer func() {
+				if recoverValue := recover(); recoverValue != nil {
+					panic(recoverValue)
+				}
+				finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if err := kube.NewK8sAppStore(ah.kubeClient).FinishPublication(finish, projectName, appName, revision); err != nil {
+					status, result, opErr = http.StatusConflict, nil, errors.New("check publication status before retrying")
+				}
+			}()
+		}
 		// Re-publish so values.yaml reflects the new inputs (best-effort with
 		// rollback, mirroring upgrade-template). Skip cleanly when no publisher.
 		if ah.gitOpsPublisher != nil {
@@ -1000,14 +1187,70 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			if len(stableEnvs) == 0 {
 				stableEnvs = ah.stableEnvsFromOrg(ctx, app)
 			}
-			ah.ensureAppNamespaces(ctx, app, stableEnvs)
-			if err := ah.gitOpsPublisher.PublishApp(ctx, app, stableEnvs); err != nil {
+			var publishErr error
+			if previewValuesOnly(req) {
+				var targets []PreviewPublishTarget
+				for _, env := range allEnvs {
+					if !req.PreviewOverride.appliesTo(env) {
+						continue
+					}
+					if env.BaseEnv == "" || (env.PreviewLease == nil && (env.Release == nil || env.Release.Tag == "")) {
+						publishErr = fmt.Errorf("preview %s is missing its base environment or image tag", env.EnvName)
+						break
+					}
+					target := app
+					if env.PreviewLease != nil {
+						lockCtx, unlock, lockErr := ah.lockPreview(ctx, app.ProjectName, app.Name, env.EnvName)
+						if lockErr != nil {
+							publishErr = lockErr
+							break
+						}
+						defer unlock()
+						fresh, readErr := ah.appStore.GetAppEnvironment(lockCtx, app.ProjectName, app.Name, env.EnvName)
+						if readErr != nil || fresh.PreviewLease == nil || fresh.EnvType != domain.AppEnvPreview || !fresh.PreviewLease.ExpiresAt.After(time.Now()) || fresh.BaseEnv != env.BaseEnv {
+							publishErr = fmt.Errorf("preview %s expired or changed", env.EnvName)
+							break
+						}
+						env = fresh
+						target, _, publishErr = selectPreviewServices(app, env.PreviewLease, nil)
+						if publishErr == nil {
+							publishErr = ah.checkPreviewStorage(lockCtx, target, env.BaseEnv, env.Namespace)
+						}
+						if publishErr != nil {
+							break
+						}
+					}
+					tag := ""
+					if env.Release != nil {
+						tag = env.Release.Tag
+					}
+					targets = append(targets, PreviewPublishTarget{App: target, Preview: &domain.EnvironmentInstance{
+						AppName: app.Name, ProjectName: app.ProjectName, EnvName: env.EnvName,
+						EnvType: domain.AppEnvPreview, Namespace: env.Namespace,
+					}, BaseEnv: env.BaseEnv, ImageTag: tag})
+				}
+				if publishErr == nil {
+					publishErr = ah.publishPreviewsBatch(ctx, targets)
+				}
+			} else if target := stagingClusterUpdate(req, allEnvs); target != nil {
+				publishErr = ah.gitOpsPublisher.PublishAppEnv(ctx, app, target)
+			} else {
+				focus := editedEnvironments(req)
+				if len(focus) == 0 {
+					ah.ensureAppNamespaces(ctx, app, stableEnvs)
+				}
+				publishErr = ah.gitOpsPublisher.PublishApp(gitops.FocusEnvironments(ctx, focus), app, stableEnvs)
+			}
+			if err := publishErr; err != nil {
+				app.Spec.DeploymentAlertDelayMinutes = prevAlertDelay
+				app.Spec.SlackChannel, app.Spec.GitHubRepository = prevSlackChannel, prevGitHubRepository
 				app.Spec.Values, app.Spec.DisplayName, app.Spec.Description = prevValues, prevDisplay, prevDesc
 				app.Spec.EnvironmentDefaults = prevEnvDefaults
 				app.Spec.RawValues = prevRawValues
 				app.Spec.Components = prevComponents
 				app.Spec.CD = prevCD
 				app.Spec.PreviewsEnabled = prevPreviewsEnabled
+				app.Spec.PreviewStorage = prevStorage
 				_ = ah.appStore.SaveApp(ctx, projectName, app)
 				slog.Error("update-app: publish failed; rolled back config change",
 					"project", projectName, "app", appName, "err", err)
@@ -1016,11 +1259,25 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			ah.ensureKargoProjectCreds(ctx, projectName)
 		}
 
-		saved, _ := ah.appStore.GetApp(ctx, projectName, appName)
-		savedEnvs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		if prevCD.ManagedValidation() && !app.Spec.CD.ManagedValidation() {
+			if err := ah.appStore.DeleteAppEnvironment(ctx, projectName, appName, domain.ManagedValidationEnv); err != nil {
+				return http.StatusInternalServerError, nil, fmt.Errorf("remove disabled validation instance: %w", err)
+			}
+		}
+		saved, err := ah.appStore.GetApp(ctx, projectName, appName)
+		if err != nil || saved == nil {
+			return http.StatusServiceUnavailable, nil, fmt.Errorf("update applied but app refresh failed; reload before retrying")
+		}
+		savedEnvs, err := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+		if err != nil {
+			return http.StatusServiceUnavailable, nil, fmt.Errorf("update applied but environment refresh failed: %w", err)
+		}
+		if ah.gitOpsPublisher != nil {
+			ah.appConfigurationChanged(r, req)
+		}
 		return http.StatusOK, updateAppResponse{App: appToDetailDTO(saved, savedEnvs)}, nil
 	}
-	if prevCD.EphemeralValidation() {
+	if prevCD.EphemeralValidation() && !previewValuesOnly(req) {
 		original := op
 		op = func(ctx context.Context) (int, any, error) {
 			controller, ok := ah.kargoPromoter.(validationRunController)
@@ -1030,9 +1287,9 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 			status := http.StatusConflict
 			var result any
 			err := controller.WithValidationLease(ctx, projectName, appName, prevCD.ReleaseValidationEnvironment, func(ctx context.Context, run *domain.ValidationRun) error {
-				changed := prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment
-				if changed && run.Phase != "idle" {
-					return fmt.Errorf("wait for validation cleanup to finish before changing lifecycle or validation environment")
+				changed := prevCD.ReleaseValidationManaged != app.Spec.CD.ReleaseValidationManaged || prevCD.ReleaseValidationMode != app.Spec.CD.ReleaseValidationMode || prevCD.ReleaseValidationEnvironment != app.Spec.CD.ReleaseValidationEnvironment
+				if (changed || validationSelectionChanged(prevComponents, app.Spec.Components)) && run.Phase != "idle" {
+					return fmt.Errorf("wait for validation cleanup to finish before changing lifecycle, validation environment, or included components")
 				}
 				var err error
 				status, result, err = original(ctx)
@@ -1049,31 +1306,68 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteApp handles DELETE /api/v1/projects/{project}/apps/{app}.
 //
-// It deletes the app and all its environment instances from the store, then
-// removes the corresponding GitOps manifests from the repository. The GitOps
-// removal is best-effort — a failure there does not roll back the store delete.
+// Clean up verified GitOps files first so failures leave a retryable app.
 func (ah *appHandler) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 	projectName := r.PathValue("project")
 	appName := r.PathValue("app")
 
-	if _, err := ah.appStore.GetApp(r.Context(), projectName, appName); err != nil {
+	app, err := ah.appStore.GetApp(r.Context(), projectName, appName)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{
 			Error: "app \"" + appName + "\" not found in project \"" + projectName + "\"",
 		})
 		return
 	}
 
+	// A last-service delete may only remove the backing app of a stored
+	// project. Recheck the topology before any GitOps cleanup: another
+	// service may have been added since the confirmation dialog opened.
+	serviceID := r.PathValue("service")
+	if serviceID != "" {
+		component := ""
+		if app.Spec.IsComposed() && len(app.Spec.Components) == 1 {
+			component = app.Spec.Components[0].Name
+		}
+		if len(app.EffectiveComponents()) != 1 || serviceID != domain.StableServiceID(projectName, appName, component) {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "The service list changed. Refresh before deleting."})
+			return
+		}
+		if ah.projectStore == nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Cannot verify the parent project."})
+			return
+		}
+		if _, err := ah.projectStore.Get(r.Context(), projectName); err != nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Cannot verify the parent project."})
+			return
+		}
+		if !app.LegacyService {
+			apps, err := ah.appStore.ListApps(r.Context(), projectName)
+			if err != nil || len(apps) != 1 || apps[0].Name != appName {
+				writeJSON(w, http.StatusConflict, errorResponse{Error: "This legacy project shares its scope. Deleting the last service would remove the project from the catalog."})
+				return
+			}
+		}
+	}
+
+	if app.LegacyService && ah.projectStore != nil {
+		deleteService(w, r, ah.projectStore, projectName, appName, ah.auditor)
+		return
+	}
+	if ah.kubeClient != nil {
+		if err := kube.NewK8sAppStore(ah.kubeClient).CheckDelete(r.Context(), projectName, appName); err != nil {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "Resolve project migration or publication before deleting this project."})
+			return
+		}
+	}
+	if ah.gitOpsPublisher != nil && (serviceID != "" || r.URL.Query().Get("detach") != "true") {
+		if err := ah.gitOpsPublisher.UnpublishApp(r.Context(), projectName, appName); err != nil {
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "GitOps cleanup failed. The app record was retained for retry."})
+			return
+		}
+	}
 	if err := ah.appStore.DeleteApp(r.Context(), projectName, appName); err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete app"})
 		return
-	}
-
-	if ah.gitOpsPublisher != nil {
-		if err := ah.gitOpsPublisher.UnpublishApp(r.Context(), projectName, appName); err != nil {
-			slog.Error("gitops unpublish failed — app deleted from store but git not updated",
-				"project", projectName, "app", appName, "error", err,
-			)
-		}
 	}
 
 	recordAudit(r.Context(), ah.auditor, "app.delete", projectName, appName, audit.ResultSuccess, nil)
@@ -1287,7 +1581,7 @@ func (ah *appHandler) handleListApps(w http.ResponseWriter, r *http.Request) {
 
 	apps, err := ah.appStore.ListApps(r.Context(), projectName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{
 			Error: "project \"" + projectName + "\" not found",
 		})
 		return
@@ -1327,7 +1621,12 @@ func (ah *appHandler) handleListApps(w http.ResponseWriter, r *http.Request) {
 	// short-TTL status cache; DTOs are assembled in app order afterwards.
 	envsByApp := make([][]*domain.AppEnvironment, len(apps))
 	for i, app := range apps {
-		envsByApp[i], _ = ah.appStore.ListAppEnvironments(ctx, projectName, app.Name)
+		var envErr error
+		envsByApp[i], envErr = ah.appStore.ListAppEnvironments(ctx, projectName, app.Name)
+		if envErr != nil {
+			markProjectionFailure(ctx, envErr)
+		}
+		envsByApp[i] = cloneReadEnvironments(envsByApp[i])
 	}
 
 	type enrichTask struct {
@@ -1367,7 +1666,7 @@ func (ah *appHandler) handleGetApp(w http.ResponseWriter, r *http.Request) {
 
 	app, err := ah.appStore.GetApp(r.Context(), projectName, appName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{
 			Error: "app \"" + appName + "\" not found in project \"" + projectName + "\"",
 		})
 		return
@@ -1378,10 +1677,30 @@ func (ah *appHandler) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	// per-env fan-out doesn't re-read them.
 	ctx := withEnrichMemos(r.Context())
 	appMemoFrom(ctx).seed(projectName, app)
-	envs, _ := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
-	runBounded(len(envs), appEnrichConcurrency, func(i int) {
-		ah.enrichAndCache(ctx, projectName, appName, envs[i])
+	envs, envErr := ah.appStore.ListAppEnvironments(ctx, projectName, appName)
+	if envErr != nil {
+		markProjectionFailure(ctx, envErr)
+	}
+	// Capture configuration before optional live reads. A failed environment list
+	// must never publish a partial authoritative configuration snapshot.
+	if projected, ok := w.(*projectionResponse); ok && envErr == nil {
+		projected.configuration, _ = json.Marshal(AppDetailResponse{App: appToDetailDTO(app, envs)})
+	}
+	diagnosticEnvs := cloneReadEnvironments(envs)
+	envs = cloneReadEnvironments(envs)
+	var freshDiagnostics map[string][]DiagnosticDTO
+	runBounded(2, 2, func(branch int) {
+		if branch == 0 {
+			runBounded(len(envs), appEnrichConcurrency, func(i int) {
+				ah.enrichAndCache(ctx, projectName, appName, envs[i])
+			})
+		} else if _, projected := w.(*projectionResponse); projected {
+			freshDiagnostics = ah.readIndependentDiagnostics(ctx, appName, diagnosticEnvs)
+		}
 	})
+	if projected, ok := w.(*projectionResponse); ok {
+		projected.diagnostics = freshDiagnostics
+	}
 
 	detail := appToDetailDTO(app, envs)
 	// Upgrade hints are detail-only: the picker needs each component's own
@@ -1398,7 +1717,7 @@ func (ah *appHandler) handleListAppEnvironments(w http.ResponseWriter, r *http.R
 
 	app, err := ah.appStore.GetApp(r.Context(), projectName, appName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{
 			Error: "app \"" + appName + "\" not found in project \"" + projectName + "\"",
 		})
 		return
@@ -1412,6 +1731,7 @@ func (ah *appHandler) handleListAppEnvironments(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	envs = cloneReadEnvironments(envs)
 	runBounded(len(envs), appEnrichConcurrency, func(i int) {
 		ah.enrichAndCache(ctx, projectName, appName, envs[i])
 	})
@@ -1437,12 +1757,13 @@ func (ah *appHandler) handleGetAppEnvironment(w http.ResponseWriter, r *http.Req
 
 	env, err := ah.appStore.GetAppEnvironment(r.Context(), projectName, appName, envName)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{
 			Error: "environment \"" + envName + "\" not found for app \"" + appName + "\" in project \"" + projectName + "\"",
 		})
 		return
 	}
 
+	env = cloneReadEnvironments([]*domain.AppEnvironment{env})[0]
 	ah.enrichAndCache(withEnrichMemos(r.Context()), projectName, appName, env)
 
 	dto := appEnvToDTO(env)
@@ -1488,6 +1809,7 @@ func (ah *appHandler) handleListAppPreviews(w http.ResponseWriter, r *http.Reque
 	}
 
 	writeJSON(w, http.StatusOK, AppPreviewsResponse{
+		Policy:   ah.previewPolicy(r.Context()),
 		Project:  projectName,
 		AppName:  appName,
 		Previews: dtos,
@@ -1498,8 +1820,7 @@ func (ah *appHandler) handleListAppPreviews(w http.ResponseWriter, r *http.Reque
 //
 // The raw preview name from the request body is sanitized via
 // domain.SanitizePreviewName (deterministic, branch-name-friendly) before
-// validation and storage. Previews are gated only by the app's PreviewsEnabled
-// opt-in (an app-level concept); an app that has opted out returns 422.
+// validation and storage. A project with no eligible services returns 422.
 //
 // Internally, the handler delegates to domainapp.CreatePreview which builds
 // the EnvironmentInstance, generates Helm values (the same mapping the base env
@@ -1524,10 +1845,30 @@ var errPreviewsDisabled = errors.New("previews disabled")
 // git. Shared by the single-app upsert and the batched stack-preview path so the
 // spec/store prep can run concurrently across members before one batch publish.
 func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, previewName, baseEnv, imageTag, baseDomain, namespacePattern, namespaceOverride string, secure bool) (inst *domain.EnvironmentInstance, env, prior *domain.AppEnvironment, existed bool, err error) {
-	if !a.Spec.PreviewsEnabled {
+	if !a.Spec.CanPreview() {
 		return nil, nil, nil, false, fmt.Errorf("app %q: %w", a.Name, errPreviewsDisabled)
 	}
+	if namespacePattern == "" && a.RenderingPreview != nil {
+		for _, mounts := range a.RenderingPreview.Storage {
+			for _, m := range mounts {
+				if m.Shared() {
+					namespacePattern = "{app}-previews"
+				}
+			}
+		}
+	}
+	var profiles domain.RoutingProfiles
+	if ah.clusterStore != nil && ah.orgProvider != nil {
+		if org, err := ah.orgProvider.GetOrg(ctx); err == nil && org != nil {
+			if ref, err := org.PreviewTarget(a, baseEnv); err == nil && ref != "" {
+				if cluster, err := ah.clusterStore.GetCluster(ctx, ref); err == nil && cluster != nil {
+					profiles = cluster.RoutingProfiles
+				}
+			}
+		}
+	}
 	previewResult, err := domainapp.CreatePreview(domainapp.PreviewRequest{
+		BaseEnv: baseEnv, ClusterProfiles: profiles,
 		App:              a,
 		PreviewName:      previewName,
 		BaseDomain:       baseDomain,
@@ -1541,17 +1882,25 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	if namespaceOverride != "" {
 		inst.Namespace = namespaceOverride // co-locate stack-preview members
 	}
+	if err := ah.checkPreviewStorage(ctx, a, baseEnv, inst.Namespace); err != nil {
+		return nil, nil, nil, false, err
+	}
 	imageTag = strings.TrimSpace(imageTag)
 
 	// Upsert: capture the prior env so a failed publish can roll back cleanly.
 	var getErr error
 	prior, getErr = ah.appStore.GetAppEnvironment(ctx, a.ProjectName, a.Name, previewName)
 	existed = getErr == nil
-
-	urls := []string{}
-	if inst.URL != "" {
-		urls = []string{inst.URL}
+	if existed && (prior.EnvType != domain.AppEnvPreview || prior.AppName != a.Name || prior.ProjectName != a.ProjectName || prior.EnvName != previewName) {
+		return nil, nil, nil, false, fmt.Errorf("preview name conflicts with an existing environment")
 	}
+	if existed && prior.PreviewLease != nil && ctx.Value(previewLeaseKey{}) == nil {
+		return nil, nil, nil, false, fmt.Errorf("project preview is managed by its shared lease")
+	}
+	if existed && prior.BaseEnv != "" && prior.BaseEnv != baseEnv {
+		return nil, nil, nil, false, fmt.Errorf("delete the preview before changing its base environment")
+	}
+
 	env = &domain.AppEnvironment{
 		AppName:     inst.AppName,
 		ProjectName: inst.ProjectName,
@@ -1559,8 +1908,18 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 		EnvType:     inst.EnvType,
 		BaseEnv:     baseEnv, // the stable env this preview clones (grouping + delete)
 		Namespace:   inst.Namespace,
-		URLs:        urls,
+		URLs:        previewResult.URLs,
 		Status:      inst.Status,
+	}
+	if existed {
+		env.PullRequest = prior.PullRequest
+		env.PreviewLease = prior.PreviewLease
+	}
+	if pr, ok := ctx.Value(previewPullRequestKey{}).(int); ok && pr > 0 {
+		env.PullRequest = pr
+	}
+	if lease, ok := ctx.Value(previewLeaseKey{}).(*domain.PreviewLease); ok {
+		env.PreviewLease = lease
 	}
 	if imageTag != "" {
 		env.Release = &domain.AppReleaseRef{Tag: imageTag}
@@ -1610,10 +1969,35 @@ func (ah *appHandler) upsertAppPreview(ctx context.Context, a *domain.App, previ
 	if err != nil {
 		return existed, nil, err
 	}
+	timeline := previewTimeline(env)
+	if timeline != nil && timeline.PublishedAt == nil {
+		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-requested", Timeline: timeline, PreviewCreatedAt: previewCreatedAt(env), Environment: previewName, PullRequest: env.PullRequest, Tag: imageTag, Message: "Publishing GitOps manifests" + leaseMessage(env)})
+	}
 	if ah.gitOpsPublisher != nil {
+		if imageTag == "" && env.Release != nil {
+			imageTag = env.Release.Tag
+		}
 		if err := ah.gitOpsPublisher.PublishAppPreview(ctx, a, inst, baseEnv, imageTag); err != nil {
 			ah.rollbackPreviewPrep(ctx, a, previewName, prior, existed)
+			if timeline != nil {
+				failed := *timeline
+				now := time.Now().UTC()
+				failed.FailedAt = &now
+				failed.Failure = "GitOps publication failed"
+				ah.notifyCD(ctx, a, cdNotification{Kind: "failure", Timeline: &failed, PreviewCreatedAt: previewCreatedAt(env), Environment: previewName, PullRequest: env.PullRequest, Tag: imageTag, Message: "GitOps publication failed. Check the preview request error."})
+			}
 			return existed, nil, fmt.Errorf("failed to publish preview: %w", err)
+		}
+		if timeline != nil && timeline.PublishedAt == nil {
+			now := time.Now().UTC()
+			published := *timeline
+			published.PublishedAt = &now
+			lease := *env.PreviewLease
+			lease.Timeline = &published
+			env.PreviewLease = &lease
+			if err := ah.appStore.SaveAppEnvironment(ctx, a.ProjectName, env); err != nil {
+				return existed, nil, fmt.Errorf("preview published but failed to save timing: %w", err)
+			}
 		}
 	}
 	return existed, env, nil
@@ -1621,11 +2005,26 @@ func (ah *appHandler) upsertAppPreview(ctx context.Context, a *domain.App, previ
 
 func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Request) {
 	projectName := r.PathValue("project")
-	appName := r.PathValue("app")
-
 	var req CreateAppPreviewRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid request body"})
+		return
+	}
+	if req.Overrides != nil {
+		if ah.authorizeOverride == nil {
+			writeJSON(w, 403, errorResponse{Error: "project administrator required"})
+			return
+		}
+		ah.authorizeOverride(rbac.RoleProjectAdmin, projectName, func(w http.ResponseWriter, r *http.Request) { ah.createPreview(w, r, req) }, w, r)
+		return
+	}
+	ah.createPreview(w, r, req)
+}
+
+func (ah *appHandler) createPreview(w http.ResponseWriter, r *http.Request, req CreateAppPreviewRequest) {
+	projectName, appName := r.PathValue("project"), r.PathValue("app")
+	if req.PullRequest < 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "pullRequest must be a positive number"})
 		return
 	}
 	if req.Name == "" {
@@ -1651,6 +2050,12 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 	// (must be a real stable env), else the first stable env by promotion order
 	// (conventionally staging). The preview reuses this env's cluster + vault.
 	stableEnvs := ah.stableEnvsFromOrg(r.Context(), a)
+	for _, stable := range stableEnvs {
+		if stable.EnvName == sanitized {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "preview name conflicts with a stable environment"})
+			return
+		}
+	}
 	baseEnv := req.BaseEnv
 	if baseEnv == "" {
 		if len(stableEnvs) > 0 {
@@ -1678,6 +2083,8 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	req.BaseEnv = baseEnv
+
 	// Run the full preview upsert (EnvironmentInstance + Helm values + ArgoCD
 	// Application + publish). The base env's domain drives the preview routing
 	// host so the stored URL matches what the chart renders. 201 on first create,
@@ -1685,12 +2092,27 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 	// clones/commits/pushes the gitops repo, so it's deferred when the caller opts
 	// into async (Prefer: respond-async / ?async=1) to avoid a gateway 504.
 	op := func(ctx context.Context) (int, any, error) {
-		baseDomain, secure := ah.previewRoutingForEnv(ctx, baseEnv)
-		existed, env, err := ah.upsertAppPreview(ctx, a, sanitized, baseEnv, req.ImageTag,
+		ctx, unlock, err := ah.lockPreview(ctx, projectName, appName, sanitized)
+		if err != nil {
+			return 409, nil, err
+		}
+		defer unlock()
+		requested := time.Now().UTC()
+		target, lease, err := ah.planPreview(ctx, a, sanitized, req)
+		if err != nil {
+			return 422, nil, err
+		}
+		if lease != nil {
+			lease.Timeline = &domain.PreviewTimeline{RequestedAt: requested}
+		}
+		ctx = context.WithValue(ctx, previewLeaseKey{}, lease)
+		ctx = context.WithValue(ctx, previewPullRequestKey{}, req.PullRequest)
+		baseDomain, secure := ah.previewRoutingForEnv(ctx, baseEnv, target)
+		existed, env, err := ah.upsertAppPreview(ctx, target, sanitized, baseEnv, req.ImageTag,
 			baseDomain, ah.previewNamespacePattern(ctx, projectName), "", secure)
 		if err != nil {
 			code := http.StatusInternalServerError
-			if errors.Is(err, errPreviewsDisabled) {
+			if errors.Is(err, errPreviewsDisabled) || errors.Is(err, errPreviewStorage) {
 				code = http.StatusUnprocessableEntity
 			}
 			return code, nil, err
@@ -1699,6 +2121,7 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 		if existed {
 			status = http.StatusOK
 		}
+		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-published", Timeline: previewTimeline(env), PreviewCreatedAt: previewCreatedAt(env), Environment: env.EnvName, Tag: req.ImageTag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview manifests published; deployment requested" + leaseMessage(env)})
 		return status, appPreviewToDTO(env), nil
 	}
 	dispatchOp(w, r, ah.async, "preview-app", projectName, op)
@@ -1732,13 +2155,17 @@ func (ah *appHandler) handleDeleteAppPreview(w http.ResponseWriter, r *http.Requ
 	// orphaning a running Application with no store entry. The gitops prune
 	// clones/commits/pushes, so it's deferred when the caller opts into async.
 	op := func(ctx context.Context) (int, any, error) {
-		if d, ok := ah.gitOpsPublisher.(AppPreviewDeleter); ok {
-			if err := d.DeleteAppPreview(ctx, projectName, previewName, appName, env.BaseEnv); err != nil {
-				return http.StatusInternalServerError, nil, fmt.Errorf("failed to remove preview from gitops")
-			}
+		ctx, unlock, err := ah.lockPreview(ctx, projectName, appName, previewName)
+		if err != nil {
+			return 409, nil, err
 		}
-		if err := ah.appStore.DeleteAppEnvironment(ctx, projectName, appName, previewName); err != nil {
-			return http.StatusInternalServerError, nil, fmt.Errorf("failed to delete preview")
+		defer unlock()
+		fresh, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, previewName)
+		if err != nil || fresh.EnvType != domain.AppEnvPreview {
+			return 409, nil, fmt.Errorf("preview changed")
+		}
+		if err := ah.removePreview(ctx, projectName, appName, previewName, fresh); err != nil {
+			return 500, nil, err
 		}
 		// 204 No Content: nil result → dispatchOp writes just the status, no body.
 		return http.StatusNoContent, nil, nil
@@ -2766,6 +3193,10 @@ func (ah *appHandler) resolveEnvNamespaces(ctx context.Context, app *domain.App,
 	}
 
 	for _, env := range envs {
+		if app.Spec.CD.ManagedValidation() && env.EnvName == domain.ManagedValidationEnv {
+			env.Namespace = domain.ValidationIdentity(app.ProjectName, app.Name)
+			continue
+		}
 		ns, resolveErr := domain.ResolveNamespace(domain.NamespaceResolveInput{
 			AppName:           app.Name,
 			EnvName:           env.EnvName,
@@ -2843,13 +3274,20 @@ func (ah *appHandler) baseStableEnvName(ctx context.Context, app *domain.App) st
 // the publisher's preview base-domain resolution so a preview's stored routing
 // host matches what the chart renders) together with the org's effective
 // secure-endpoints flag (absent/unreadable org → true, i.e. https).
-func (ah *appHandler) previewRoutingForEnv(ctx context.Context, envName string) (baseDomain string, secure bool) {
+func (ah *appHandler) previewRoutingForEnv(ctx context.Context, envName string, app *domain.App) (baseDomain string, secure bool) {
 	if ah.orgProvider == nil {
 		return "localhost", true
 	}
 	org, err := ah.orgProvider.GetOrg(ctx)
 	if err != nil {
 		return "localhost", true
+	}
+	if app != nil && ah.clusterStore != nil && len(app.Spec.EnvironmentDefaults[envName].TargetClusters) > 0 {
+		if ref, err := org.PreviewTarget(app, envName); err == nil && ref != "" {
+			if cluster, err := ah.clusterStore.GetCluster(ctx, ref); err == nil && cluster != nil && cluster.BaseDomain != "" {
+				return cluster.BaseDomain, org.EffectiveSecureEndpoints()
+			}
+		}
 	}
 	baseDomain = "localhost"
 	for _, e := range org.Environments {
@@ -3291,6 +3729,15 @@ func (ah *appHandler) unpinAppEnvSpec(ctx context.Context, projectName, appName,
 	}
 	ov := app.Spec.EnvironmentDefaults[envName]
 	if ov.PinnedFrom == "" {
+		// A failed publication leaves the one-shot restore tag persisted.
+		// Retry that publication instead of treating the unpin as complete.
+		if ov.PinnedImageTag != "" {
+			targetEnv, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, envName)
+			if err != nil {
+				return nil, nil, "", true, err
+			}
+			return app, targetEnv, ov.PinnedImageTag, true, nil
+		}
 		return app, nil, "", false, nil
 	}
 
@@ -3779,6 +4226,7 @@ func (ah *appHandler) setAppEnvTargetClustersSpec(ctx context.Context, projectNa
 		app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{}
 	}
 	ov := app.Spec.EnvironmentDefaults[envName]
+	ov.NextTargets = nil
 	if len(clusters) == 0 {
 		ov.TargetClusters = nil // clear → inherit the env DeployMode default
 	} else {
@@ -3859,15 +4307,75 @@ func (ah *appHandler) handlePromoteApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "targetEnvironment is required"})
 		return
 	}
+	if req.Redeploy && req.Targets != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "redeploy cannot change targets"})
+		return
+	}
+	if req.Redeploy {
+		if req.Freight != "" {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "redeploy re-runs the current release; do not set freight"})
+			return
+		}
+		resp, err := ah.redeployAppEnv(r.Context(), projectName, appName, req.TargetEnvironment)
+		if err != nil {
+			writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
+			return
+		}
+		ah.recordPromotionActor(r.Context(), projectName, appName, resp)
+		recordAudit(r.Context(), ah.auditor, "app.redeploy", projectName, appName, audit.ResultSuccess,
+			map[string]string{"env": req.TargetEnvironment, "freight": resp.KargoPromotion.Freight})
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 
-	resp, err := ah.promoteAppEnv(r.Context(), projectName, appName, req.TargetEnvironment, req.Freight)
+	resp, err := ah.promoteWithTargets(r.Context(), projectName, appName, req.TargetEnvironment, req.Targets, req.Freight)
 	if err != nil {
 		writeJSON(w, statusForPromoteErr(err), errorResponse{Error: err.Error()})
 		return
 	}
+	ah.recordPromotionActor(r.Context(), projectName, appName, resp)
 	recordAudit(r.Context(), ah.auditor, "app.promote", projectName, appName, audit.ResultSuccess,
 		map[string]string{"to": req.TargetEnvironment})
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// redeployAppEnv re-runs the Kargo promotion of the release targetEnvName
+// already holds. Kargo rewrites the environment's image tags in Git through the
+// stage's normal steps, so this repairs values that lost the promoted tag
+// without anyone editing the GitOps repo by hand.
+func (ah *appHandler) redeployAppEnv(ctx context.Context, projectName, appName, targetEnvName string) (*AppPromoteResponse, error) {
+	app, err := ah.appStore.GetApp(ctx, projectName, appName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: app %q not found in project %q", errPromoteAppNotFound, appName, projectName)
+	}
+	if app.Spec.IsDirect() {
+		return nil, fmt.Errorf("%w: direct-delivery apps deploy each environment from its values; redeploy is disabled", errPromoteBadRequest)
+	}
+	targetEnv, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, targetEnvName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: environment %q not found for app %q", errPromoteBadRequest, targetEnvName, appName)
+	}
+	if targetEnv.EnvType == domain.AppEnvPreview {
+		return nil, fmt.Errorf("%w: cannot redeploy a preview environment", errPromoteBadRequest)
+	}
+	if ov := app.Spec.EnvironmentDefaults[targetEnvName]; ov.PinnedFrom != "" {
+		return nil, fmt.Errorf("%w: environment %q is pinned to %s; unpin it first", errPromoteBadRequest, targetEnvName, pinLabel(ov.PinnedFrom, ov.PinnedImageTag))
+	}
+	redeployer, ok := ah.kargoPromoter.(currentReleaseRedeployer)
+	if !ok {
+		return nil, fmt.Errorf("%w: redeploying the current release requires Kargo", errPromoteBadRequest)
+	}
+	result, err := redeployer.RedeployCurrentRelease(ctx, projectName, appName, targetEnvName)
+	if err != nil {
+		if errors.Is(err, kube.ErrKargoNoFreight) {
+			return nil, fmt.Errorf("%w: %s has no promoted release to redeploy", errPromoteBadRequest, targetEnvName)
+		}
+		return nil, fmt.Errorf("redeploy current release: %w", err)
+	}
+	return &AppPromoteResponse{Project: projectName, App: appName, Source: targetEnvName,
+		Destination: targetEnvName, Namespace: targetEnv.Namespace, Mechanism: "kargo",
+		Message:        "Redeploy of the current release queued",
+		KargoPromotion: &KargoPromotionDTO{Name: result.Name, Stage: result.Stage, Freight: result.Freight, Phase: result.Phase}}, nil
 }
 
 // Sentinels let the per-app HTTP handler map promoteAppEnv failures back to the
@@ -3953,6 +4461,10 @@ func (ah *appHandler) waitForTargetArgoApp(ctx context.Context, projectName, app
 // bundle in the local store. It is the shared core of the per-app promote
 // handler and the stack batch promote. Returns the populated response.
 func (ah *appHandler) promoteAppEnv(ctx context.Context, projectName, appName, targetEnvName string, selectedFreight ...string) (*AppPromoteResponse, error) {
+	return ah.promoteWithTargets(ctx, projectName, appName, targetEnvName, nil, selectedFreight...)
+}
+
+func (ah *appHandler) promoteWithTargets(ctx context.Context, projectName, appName, targetEnvName string, targets *PromotionTargets, selectedFreight ...string) (response *AppPromoteResponse, promotionErr error) {
 	app, err := ah.appStore.GetApp(ctx, projectName, appName)
 	if err != nil {
 		return nil, fmt.Errorf("%w: app %q not found in project %q", errPromoteAppNotFound, appName, projectName)
@@ -3992,6 +4504,46 @@ func (ah *appHandler) promoteAppEnv(ctx context.Context, projectName, appName, t
 		freight = selectedFreight[0]
 	}
 	promoter, supportsVerified := ah.kargoPromoter.(verifiedReleasePromoter)
+	if targets != nil || app.Spec.EnvironmentDefaults[targetEnvName].NextTargets != nil {
+		if supportsVerified {
+			resolver, ok := ah.kargoPromoter.(interface {
+				ResolveVerifiedRelease(context.Context, string, string, string, string, string) (string, error)
+			})
+			if !ok {
+				return nil, fmt.Errorf("%w: cannot verify release before changing targets", errPromoteBadRequest)
+			}
+			freight, err = resolver.ResolveVerifiedRelease(ctx, projectName, appName, sourceEnv.EnvName, targetEnvName, freight)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", errPromoteBadRequest, err)
+			}
+		} else if freight != "" || sourceEnv.Release == nil || sourceEnv.Release.Tag == "" || app.Spec.EnvironmentDefaults[sourceEnv.EnvName].PinnedFrom != "" {
+			return nil, fmt.Errorf("%w: no eligible release for target change", errPromoteBadRequest)
+		}
+		// Serialize workspace changes through publication and any compensation.
+		revision := app.StoreVersion
+		if kube.IsWorkspaceWrite(ctx) && ah.kubeClient != nil && revision != "" {
+			ctx = kube.TrackPublication(ctx, revision)
+			defer func() {
+				finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if err := kube.NewK8sAppStore(ah.kubeClient).FinishPublication(finish, projectName, appName, revision); err != nil {
+					promotionErr = errors.Join(promotionErr, fmt.Errorf("check promotion status before retrying: %w", err))
+				}
+			}()
+		}
+		copyApp := *app
+		app = &copyApp
+		app.Spec.EnvironmentDefaults = maps.Clone(app.Spec.EnvironmentDefaults)
+		rollback, err := ah.applyPromotionTargets(ctx, app, targetEnvName, targets)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if promotionErr != nil {
+				promotionErr = errors.Join(promotionErr, rollback())
+			}
+		}()
+	}
 	if supportsVerified || freight != "" {
 		if !supportsVerified {
 			return nil, fmt.Errorf("%w: verified release promotion requires Kargo", errPromoteBadRequest)
@@ -4292,6 +4844,13 @@ func (ah *appHandler) appDeployClusterRefs(ctx context.Context, projectName, app
 	if err != nil || org == nil {
 		return nil
 	}
+	if ah.appStore != nil && appName != "" {
+		if app, err := ah.appOnce(ctx, projectName, appName); err == nil && app.Spec.CD.ManagedValidation() && envName == domain.ManagedValidationEnv {
+			if env, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, envName); err == nil && env.BaseEnv != "" {
+				envName = env.BaseEnv
+			}
+		}
+	}
 	var deployTargets, clusterRefs []string
 	for _, e := range org.Environments {
 		if e.Name == envName {
@@ -4326,6 +4885,7 @@ func (ah *appHandler) workloadClustersForEnv(ctx context.Context, projectName, a
 	for _, ref := range targets {
 		c, err := ah.clusterPool.Get(ctx, ref)
 		if err != nil {
+			markProjectionFailure(ctx, err)
 			unreachable = append(unreachable, ref)
 			continue
 		}
@@ -4362,9 +4922,10 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	// workload cluster from the base env, else routing falls back to the local
 	// cluster and the preview always reads as 0/0 "not deployed".
 	routeEnv := env.EnvName
-	if env.EnvType == domain.AppEnvPreview && env.BaseEnv != "" {
+	if env.BaseEnv != "" {
 		routeEnv = env.BaseEnv
 	}
+	env.Status.Clusters = nil
 	clients, unreachable, routed := ah.workloadClustersForEnv(ctx, env.ProjectName, appName, routeEnv)
 
 	// instances are each component's workload identity: the app.kubernetes.io/
@@ -4374,6 +4935,47 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	// real status: its component workloads are NOT labelled instance={app}, so the
 	// old single instance={app} query read every composed app as "not deployed".
 	instances := ah.appWorkloadInstances(ctx, env.ProjectName, appName)
+	if ah.appStore != nil {
+		if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil && env.EnvName == app.Spec.CD.ReleaseValidationEnvironment && app.Spec.IsComposed() {
+			enabled := map[string]bool{}
+			for _, c := range app.Spec.Components {
+				enabled[c.Name] = c.EnabledInReleaseValidation()
+			}
+			filtered := make([]domain.WorkloadInstance, 0, len(instances))
+			for _, instance := range instances {
+				if enabled[instance.Component] {
+					filtered = append(filtered, instance)
+				}
+			}
+			instances = filtered
+		}
+	}
+
+	var previewOwners []string
+	if env.EnvType == domain.AppEnvPreview {
+		if ah.appStore != nil {
+			if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil && app.Spec.IsComposed() {
+				enabled := map[string]bool{}
+				for _, c := range app.Spec.ComposedComponents() {
+					enabled[c.Name] = c.Template != nil && c.EnabledInPreview() && (env.PreviewLease == nil || len(env.PreviewLease.Services) == 0 || slices.Contains(env.PreviewLease.Services, c.Name))
+				}
+				filtered := make([]domain.WorkloadInstance, 0, len(instances))
+				for _, wi := range instances {
+					if enabled[wi.Component] {
+						filtered = append(filtered, wi)
+					}
+				}
+				instances = filtered
+			}
+		}
+		owner := appName + "-" + env.EnvName
+		previewOwners = append(previewOwners, owner, owner+"-platform")
+		for _, wi := range instances {
+			if wi.Component != "" {
+				previewOwners = append(previewOwners, owner+"-"+wi.Component)
+			}
+		}
+	}
 
 	// No remote routing (single-cluster / fake mode): query the local provider.
 	if !routed {
@@ -4383,16 +4985,19 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 		// Prefer label-based app-native discovery when the provider is a real
 		// K8s provider; fakes/tests only implement the name-based interface.
 		if kp, ok := ah.runtimeProvider.(*runtime.K8sProvider); ok {
-			ah.applyComponentRuntimes(env, instances, runtimeByComponent(ctx, kp, env.Namespace, instances))
+			ah.applyComponentRuntimes(env, instances, runtimeByComponent(ctx, kp, env.Namespace, instances, previewOwners...))
 			return
 		}
 		if info, err := ah.runtimeProvider.GetServiceRuntime(ctx, env.Namespace, appName); err == nil {
 			ah.applyRuntimeInfo(env, info)
+		} else {
+			markProjectionFailure(ctx, err)
 		}
 		return
 	}
 
 	for _, name := range unreachable {
+		env.Status.Clusters = append(env.Status.Clusters, domain.ClusterRuntimeStatus{ClusterRef: name, Phase: domain.StatusUnknown})
 		env.Status.Diagnostics = append(env.Status.Diagnostics, domain.Diagnostic{
 			Source:  "runtime",
 			Level:   domain.DiagnosticWarning,
@@ -4423,7 +5028,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 				return org.EffectiveSecureEndpoints()
 			})
 		}
-		perCluster[i] = runtimeByComponent(ctx, prov, env.Namespace, instances)
+		perCluster[i] = runtimeByComponent(ctx, prov, env.Namespace, instances, previewOwners...)
 	})
 
 	// compAgg: component name → RuntimeInfo aggregated across all reachable clusters.
@@ -4431,6 +5036,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 	got := false
 	for i, nc := range clients {
 		byComp := perCluster[i]
+		env.Status.Clusters = append(env.Status.Clusters, clusterObservation(nc.name, instances, byComp))
 		if len(byComp) == 0 {
 			continue
 		}
@@ -4443,7 +5049,9 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 				compAgg[comp] = cur
 			}
 			mergeRuntime(cur, info)
-			mergeRuntime(clusterAgg, info)
+			if !slices.ContainsFunc(instances, func(w domain.WorkloadInstance) bool { return w.Component == comp && w.OneShot }) {
+				mergeRuntime(clusterAgg, info)
+			}
 		}
 		if len(clients) > 1 {
 			env.Status.Diagnostics = append(env.Status.Diagnostics, domain.Diagnostic{
@@ -4466,7 +5074,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 // read (so status still degrades gracefully to the pre-composed behaviour).
 func (ah *appHandler) appWorkloadInstances(ctx context.Context, project, appName string) []domain.WorkloadInstance {
 	if ah.appStore != nil {
-		if app, err := ah.appStore.GetApp(ctx, project, appName); err == nil && app != nil {
+		if app, err := ah.appOnce(ctx, project, appName); err == nil && app != nil {
 			if wis := app.WorkloadInstances(); len(wis) > 0 {
 				return wis
 			}
@@ -4476,18 +5084,25 @@ func (ah *appHandler) appWorkloadInstances(ctx context.Context, project, appName
 }
 
 // appStatefulComponents returns the names of a COMPOSED app's stateful components
-// (each of which renders as its own {argoAppName}-{component} ArgoCD Application).
+// (each of which renders as its own per-cluster ArgoCD Application).
 // Nil for single-source apps or when the app record can't be read.
-func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appName string) []string {
+func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appName string, envs ...string) []string {
 	if ah.appStore == nil {
 		return nil
 	}
-	app, err := ah.appStore.GetApp(ctx, project, appName)
+	app, err := ah.appOnce(ctx, project, appName)
 	if err != nil || app == nil || !app.Spec.IsComposed() {
 		return nil
 	}
+	if len(envs) > 0 {
+		app = domain.AppForReleaseValidation(app, envs[0])
+	}
 	var names []string
-	for _, c := range app.Spec.StatefulComponents() {
+	components := app.Spec.StatefulComponents()
+	if app.Spec.ServiceApplications && len(envs) > 0 {
+		components = app.Spec.ComposedComponents()
+	}
+	for _, c := range components {
 		names = append(names, c.Name)
 	}
 	return names
@@ -4498,22 +5113,39 @@ func (ah *appHandler) appStatefulComponents(ctx context.Context, project, appNam
 // succeeded for. The fallback name is the instance itself: a composed component's
 // workload fullname IS {app}-{component}, so the name-based fallback still resolves.
 //
-// One-shot components (job/cron) are skipped entirely: they have no steady-state
-// running pods, so a running-replica read would report "not deployed" — dragging
-// the composed app's worst-of aggregate down and showing the component itself as
-// undeployed. Omitting them keeps them out of the aggregate and the per-component
-// list, so the UI renders their row at the app's phase with "—" replicas. A
-// failed migration still surfaces via the app's ArgoCD sync diagnostics.
-func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace string, instances []domain.WorkloadInstance) map[string]*runtime.RuntimeInfo {
-	out := make(map[string]*runtime.RuntimeInfo, len(instances))
-	for _, wi := range instances {
+// Standalone Jobs contribute component results only, never replica health.
+func runtimeByComponent(ctx context.Context, kp *runtime.K8sProvider, namespace string, instances []domain.WorkloadInstance, owners ...string) map[string]*runtime.RuntimeInfo {
+	if len(owners) > 0 {
+		kp = kp.WithApplicationScope(owners...)
+	}
+	infos := make([]*runtime.RuntimeInfo, len(instances))
+	runBounded(len(instances), 4, func(i int) {
+		wi := instances[i]
 		if wi.OneShot {
-			continue
+			if len(instances) > 1 {
+				info, err := kp.LatestJobRuntime(ctx, namespace, wi.Instance)
+				if err != nil {
+					markProjectionFailure(ctx, err)
+					return
+				}
+				infos[i] = info
+			}
+			return
 		}
-		if info, err := kp.GetAppRuntime(ctx, namespace, wi.Instance, wi.Instance); err == nil {
-			out[wi.Component] = info
+		info, err := kp.GetAppRuntime(ctx, namespace, wi.Instance, wi.Instance)
+		if err != nil {
+			markProjectionFailure(ctx, err)
+			return
+		}
+		infos[i] = info
+	})
+	out := make(map[string]*runtime.RuntimeInfo, len(instances))
+	for i, info := range infos {
+		if info != nil {
+			out[instances[i].Component] = info
 		}
 	}
+
 	return out
 }
 
@@ -4534,7 +5166,54 @@ func mergeRuntime(dst, src *runtime.RuntimeInfo) {
 	if dst.Image == "" {
 		dst.Image = src.Image
 	}
-	dst.IngressURLs = append(dst.IngressURLs, src.IngressURLs...)
+	for _, url := range src.IngressURLs {
+		if !slices.Contains(dst.IngressURLs, url) {
+			dst.IngressURLs = append(dst.IngressURLs, url)
+		}
+	}
+}
+
+func componentObservation(name string, info *runtime.RuntimeInfo) domain.ComponentRuntimeStatus {
+	return domain.ComponentRuntimeStatus{
+		Component: name,
+		Phase:     info.Status,
+		Replicas:  info.Replicas,
+		Available: info.Available,
+		Image:     info.Image,
+		Tag:       imageTagFromRef(info.Image),
+	}
+}
+
+// clusterObservation uses only this target's live workloads, never an
+// environment release or a sibling cluster's measurements.
+func clusterObservation(name string, instances []domain.WorkloadInstance, byComp map[string]*runtime.RuntimeInfo) domain.ClusterRuntimeStatus {
+	out := domain.ClusterRuntimeStatus{ClusterRef: name, Phase: domain.StatusUnknown}
+	agg := &runtime.RuntimeInfo{Status: runtime.StatusHealthy}
+	for _, wi := range instances {
+		info := byComp[wi.Component]
+		if info == nil {
+			if !wi.OneShot {
+				mergeRuntime(agg, &runtime.RuntimeInfo{Status: runtime.StatusUnknown})
+				out.Phase = agg.Status
+			}
+			continue
+		}
+		if wi.OneShot {
+			out.Components = append(out.Components, componentObservation(wi.Component, info))
+			continue
+		}
+		mergeRuntime(agg, info)
+		out.Phase = agg.Status
+		if len(instances) == 1 {
+			out.Image = info.Image
+			out.Tag = imageTagFromRef(info.Image)
+		}
+		if wi.Component != "" {
+			out.Components = append(out.Components, componentObservation(wi.Component, info))
+		}
+	}
+	out.Replicas, out.Available, out.LastDeployed = agg.Replicas, agg.Available, agg.LastDeployed
+	return out
 }
 
 // applyComponentRuntimes aggregates per-component infos into the env-level status
@@ -4550,17 +5229,12 @@ func (ah *appHandler) applyComponentRuntimes(env *domain.AppEnvironment, instanc
 		if info == nil {
 			continue
 		}
-		got = true
-		mergeRuntime(agg, info)
+		if !wi.OneShot {
+			got = true
+			mergeRuntime(agg, info)
+		}
 		if len(instances) > 1 {
-			comps = append(comps, domain.ComponentRuntimeStatus{
-				Component: wi.Component,
-				Phase:     info.Status,
-				Replicas:  info.Replicas,
-				Available: info.Available,
-				Image:     info.Image,
-				Tag:       imageTagFromRef(info.Image),
-			})
+			comps = append(comps, componentObservation(wi.Component, info))
 		}
 	}
 	if !got {
@@ -4645,7 +5319,7 @@ func (ah *appHandler) argoAppNamesForEnv(ctx context.Context, projectName, appNa
 	for _, c := range clusters {
 		out = append(out, argoClusterApp{
 			cluster: c,
-			name:    gitops.RenderArgoAppName(pattern, projectName, appName, envName, c),
+			name:    gitops.RenderArgoAppName(ah.validationNamePattern(ctx, projectName, appName, envName, pattern), projectName, appName, envName, c),
 		})
 	}
 	return out
@@ -4727,10 +5401,21 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 	}
 	apps := ah.argoAppNamesForEnv(ctx, env.ProjectName, appName, env.EnvName)
 	// A composed app's stateful components each render as their OWN ArgoCD
-	// Application named {argoAppName}-{component} (BuildComponentApplication), so a
+	// Application named per cluster (BuildComponentApplication), so a
 	// failed/degraded database sync would otherwise produce no diagnostic. Read
 	// each alongside the main app + platform companion.
-	statefulComps := ah.appStatefulComponents(ctx, env.ProjectName, appName)
+	statefulComps := ah.appStatefulComponents(ctx, env.ProjectName, appName, env.EnvName)
+	includeMain := true
+	standaloneService := ""
+	if ah.appStore != nil {
+		if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil {
+			standaloneService = app.Spec.StandaloneServiceName()
+			if app.Spec.IsComposed() && (app.Spec.ServiceApplications || env.EnvName == app.Spec.CD.ReleaseValidationEnvironment) {
+				selected := domain.AppForReleaseValidation(app, env.EnvName)
+				includeMain = !app.Spec.ServiceApplications && len(selected.Spec.ComposedComponents()) > len(selected.Spec.StatefulComponents())
+			}
+		}
+	}
 	// Only tag diagnostics with a cluster when the env actually fans out, to keep
 	// single-cluster output unchanged.
 	multi := len(apps) > 1
@@ -4743,13 +5428,16 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 			cluster = ca.cluster
 		}
 		targets := []struct{ app, source string }{
-			{ca.name, "argocd"},
+			{gitops.ServiceAppName(ca.name, ca.cluster, standaloneService), "argocd"},
 			{ca.name + "-platform", "external-secrets"},
 		}
 		for _, comp := range statefulComps {
-			targets = append(targets, struct{ app, source string }{ca.name + "-" + comp, "argocd"})
+			targets = append(targets, struct{ app, source string }{gitops.ServiceAppName(ca.name, ca.cluster, comp), "argocd"})
 		}
 		for _, t := range targets {
+			if !includeMain && t.app == ca.name {
+				continue
+			}
 			var diags []domain.Diagnostic
 			if useSnapshot {
 				diags = lookup(t.app, t.source)
@@ -4757,6 +5445,7 @@ func (ah *appHandler) enrichEnvWithDiagnostics(ctx context.Context, appName stri
 				var err error
 				diags, err = ah.diagnosticsReader.GetAppDiagnostics(ctx, t.app, t.source)
 				if err != nil {
+					markProjectionFailure(ctx, err)
 					// Don't silently drop a read failure (RBAC, throttling, API down) —
 					// that would falsely present a broken env as having no problems.
 					// Surface it as a warning so the operator knows status is unknown.
@@ -4919,6 +5608,9 @@ func cdConfigFromDTO(dto *CDConfigDTO) domain.CDConfig {
 		return domain.CDConfig{}
 	}
 	cd := domain.CDConfig{Managed: dto.Managed, AutoPromote: dto.AutoPromote, Verification: dto.Verification}
+	if dto.ReleaseValidationManaged != nil {
+		cd.ReleaseValidationManaged = *dto.ReleaseValidationManaged
+	}
 	if dto.ReleaseValidationMode != nil {
 		cd.ReleaseValidationMode = *dto.ReleaseValidationMode
 	}
@@ -5009,6 +5701,16 @@ func (ah *appHandler) validateCDImageSource(ctx context.Context, app *domain.App
 		}
 		for _, c := range app.Spec.Components {
 			if c.Template != nil && c.Template.Name != "" {
+				if app.Spec.IsComposed() && !c.Stateful && c.Enabled {
+					if len(app.Spec.EnvironmentDefaults) == 0 && componentBuildRepository(c.Values, nil) != "" {
+						return nil
+					}
+					for _, env := range app.Spec.EnvironmentDefaults {
+						if (env.Deploy == nil || *env.Deploy) && componentBuildRepository(c.Values, env.ComponentValues[c.Name]) != "" {
+							return nil
+						}
+					}
+				}
 				names[c.Template.Name] = true
 			}
 		}
@@ -5044,12 +5746,22 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 	// Environments in promotion order with resolved Deploy/IsBase flags (shared
 	// with the list view so both agree on ordering and deploy state).
 	envDTOs := buildEnvSummaryDTOs(app, envs)
-
+	deps := map[string][]domain.PreviewDependency{}
+	for _, env := range envs {
+		if env.EnvType != domain.AppEnvPreview {
+			deps[env.EnvName] = app.Spec.PreviewDependencies(env.EnvName)
+		}
+	}
 	return AppDetailDTO{
-		Name:        app.Name,
-		Project:     app.ProjectName,
-		DisplayName: app.Spec.DisplayName,
-		Description: app.Spec.Description,
+		PreviewDependencies:         deps,
+		LegacyService:               app.LegacyService,
+		DeploymentAlertDelayMinutes: app.Spec.DeploymentAlertDelayMinutes,
+		SlackChannel:                app.Spec.SlackChannel,
+		GitHubRepository:            app.Spec.GitHubRepository,
+		Name:                        app.Name,
+		Project:                     app.ProjectName,
+		DisplayName:                 app.Spec.DisplayName,
+		Description:                 app.Spec.Description,
 		Template: AppTemplateRefDTO{
 			Name:    app.Spec.Template.Name,
 			Version: app.Spec.Template.Version,
@@ -5060,13 +5772,15 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 		Environments:        envDTOs,
 		ClusterOverrides:    clusterOverridesDTO(app.Spec.EnvironmentDefaults),
 		TargetClusters:      targetClustersDTO(app.Spec.EnvironmentDefaults),
+		NextTargets:         nextTargetsDTO(app.Spec.EnvironmentDefaults),
 		RawValues:           app.Spec.RawValues,
 		EnvRawValues:        envRawValuesDTO(app.Spec.EnvironmentDefaults),
 		EnvTemplateVersions: envTemplateVersionsDTO(app.Spec.EnvironmentDefaults),
-		CD:                  CDConfigDTO{ReleaseValidationMode: &app.Spec.CD.ReleaseValidationMode, PromotionSources: promotionSources, ReleaseValidationEnvironment: &app.Spec.CD.ReleaseValidationEnvironment, Managed: app.Spec.CD.Managed, AutoPromote: app.Spec.CD.AutoPromote, ImagesConfigured: app.Spec.CD.ImagesConfigured, Verification: app.Spec.CD.Verification},
+		CD:                  CDConfigDTO{ReleaseValidationManaged: &app.Spec.CD.ReleaseValidationManaged, ReleaseValidationMode: &app.Spec.CD.ReleaseValidationMode, PromotionSources: promotionSources, ReleaseValidationEnvironment: &app.Spec.CD.ReleaseValidationEnvironment, Managed: app.Spec.CD.Managed, AutoPromote: app.Spec.CD.AutoPromote, ImagesConfigured: app.Spec.CD.ImagesConfigured, Verification: app.Spec.CD.Verification},
 		Images:              appImageBindingsToDTO(app.Spec.Images),
 		DeliveryMode:        string(app.Spec.DeliveryMode),
-		PreviewsEnabled:     app.Spec.PreviewsEnabled,
+		PreviewsEnabled:     app.Spec.CanPreview(),
+		PreviewStorage:      app.Spec.PreviewStorage,
 	}
 }
 
@@ -5128,6 +5842,7 @@ func foldTargetClusters(defaults map[string]domain.EnvironmentOverride, targetCl
 	}
 	for envName, clusters := range targetClusters {
 		ov := ed[envName]
+		ov.NextTargets = nil
 		if len(clusters) == 0 {
 			ov.TargetClusters = nil
 		} else {
@@ -5138,20 +5853,23 @@ func foldTargetClusters(defaults map[string]domain.EnvironmentOverride, targetCl
 	return ed
 }
 
-// validateTargetClusters rejects any per-env cluster-targeting selection that
-// names a cluster not in that env's registered ClusterRefs. The
-// AllClustersSentinel ("*") and an empty/omitted list are always allowed. If
-// the org config can't be loaded or an env's ClusterRefs can't be resolved,
-// strict validation for that env is skipped — the generation layer drops
-// unknown refs anyway, so a lookup miss must not hard-fail the request.
+// Explicit selections require a registered destination. An empty update
+// clears a previous override and restores environment defaults.
 func (ah *appHandler) validateTargetClusters(ctx context.Context, targetClusters map[string][]string) error {
-	if len(targetClusters) == 0 || ah.orgProvider == nil {
+	if len(targetClusters) == 0 {
 		return nil
+	}
+	if ah.orgProvider == nil {
+		return fmt.Errorf("cannot verify deployment clusters without organization configuration")
 	}
 	org, err := ah.orgProvider.GetOrg(ctx)
 	if err != nil || org == nil {
-		return nil
+		return fmt.Errorf("cannot verify deployment clusters: organization unavailable")
 	}
+	return validateOrgTargets(org, targetClusters)
+}
+
+func validateOrgTargets(org *rbac.Org, targetClusters map[string][]string) error {
 	refsByEnv := make(map[string]map[string]struct{}, len(org.Environments))
 	for _, e := range org.Environments {
 		set := make(map[string]struct{}, len(e.ClusterRefs))
@@ -5162,10 +5880,18 @@ func (ah *appHandler) validateTargetClusters(ctx context.Context, targetClusters
 	}
 	for envName, sel := range targetClusters {
 		refs, ok := refsByEnv[envName]
-		if !ok || len(refs) == 0 {
-			continue // unknown env / unresolved refs → skip strict validation
+		if len(sel) == 0 {
+			continue
 		}
+		if !ok || len(refs) == 0 {
+			return fmt.Errorf("environment %q has no registered clusters", envName)
+		}
+		seen := map[string]bool{}
 		for _, c := range sel {
+			if seen[c] || (c == domain.AllClustersSentinel && len(sel) != 1) {
+				return fmt.Errorf("environment %q: invalid cluster selection", envName)
+			}
+			seen[c] = true
 			if c == domain.AllClustersSentinel {
 				continue
 			}
@@ -5229,6 +5955,7 @@ func appEnvToDTO(env *domain.AppEnvironment) AppEnvironmentSummaryDTO {
 
 func appRuntimeStatusDTO(s domain.AppRuntimeStatus) AppStatusSummaryDTO {
 	dto := AppStatusSummaryDTO{
+		Clusters:     s.Clusters,
 		Phase:        s.Phase,
 		Replicas:     s.Replicas,
 		Available:    s.Available,
@@ -5287,15 +6014,18 @@ func (ah *appHandler) resolveComponentSpecs(ctx context.Context, dtos []Componen
 			return nil, nil, fmt.Errorf("components[%d]: %w", i, err)
 		}
 		cs := domain.ComponentSpec{
-			Name:           c.Name,
-			Type:           ct,
-			Enabled:        c.Enabled,
-			ExposeMode:     mode,
-			Values:         c.Values,
-			InheritAppVars: c.InheritAppVars,
-			Images:         componentImagesFromDTO(c.Images),
-			Stateful:       c.Stateful,
-			PreviewEnabled: c.PreviewEnabled,
+			PreviewOverrides:            prev[c.Name].PreviewOverrides,
+			Name:                        c.Name,
+			Type:                        ct,
+			Enabled:                     c.Enabled,
+			ExposeMode:                  mode,
+			Values:                      c.Values,
+			InheritAppVars:              c.InheritAppVars,
+			Images:                      componentImagesFromDTO(c.Images),
+			Stateful:                    c.Stateful,
+			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
+			PreviewEnabled:              c.PreviewEnabled,
+			ReleaseValidationEnabled:    c.ReleaseValidationEnabled,
 		}
 		for _, e := range c.EnvVars {
 			cs.EnvVars = append(cs.EnvVars, domain.ComponentEnvVar{
@@ -5431,6 +6161,11 @@ func pruneRemovedComponentEnvState(spec *domain.AppSpec) {
 	for _, c := range spec.Components {
 		live[c.Name] = true
 	}
+	for name := range spec.PreviewStorage {
+		if !live[name] {
+			delete(spec.PreviewStorage, name)
+		}
+	}
 	for envName, ov := range spec.EnvironmentDefaults {
 		for name := range ov.ComponentValues {
 			if !live[name] {
@@ -5532,17 +6267,21 @@ func componentDTOs(components []domain.ComponentSpec, envDefaults map[string]dom
 	dtos := make([]ComponentSummaryDTO, 0, len(components))
 	for _, c := range components {
 		dto := ComponentSummaryDTO{
-			Name:             c.Name,
-			Type:             string(c.Type),
-			Enabled:          c.Enabled,
-			ExposeMode:       string(c.ExposeMode),
-			Values:           c.Values,
-			EnvValues:        envValsByComp[c.Name],
-			EnvEnvVars:       envVarsByComp[c.Name],
-			InheritAppVars:   c.InheritAppVars,
-			Stateful:         c.Stateful,
-			EnabledInPreview: c.EnabledInPreview(),
-			PreviewEnabled:   c.PreviewEnabled,
+			Name:                        c.Name,
+			Type:                        string(c.Type),
+			Enabled:                     c.Enabled,
+			ExposeMode:                  string(c.ExposeMode),
+			Values:                      c.Values,
+			EnvValues:                   envValsByComp[c.Name],
+			PreviewOverrides:            c.PreviewOverrides,
+			EnvEnvVars:                  envVarsByComp[c.Name],
+			InheritAppVars:              c.InheritAppVars,
+			Stateful:                    c.Stateful,
+			ReleaseValidationDataPolicy: c.ReleaseValidationDataPolicy,
+			EnabledInPreview:            c.EnabledInPreview(),
+			EnabledInReleaseValidation:  c.EnabledInReleaseValidation(),
+			PreviewEnabled:              c.PreviewEnabled,
+			ReleaseValidationEnabled:    c.ReleaseValidationEnabled,
 		}
 		if c.Template != nil {
 			dto.Template = c.Template.Name
@@ -5599,13 +6338,15 @@ func appPreviewToDTO(env *domain.AppEnvironment) AppPreviewSummaryDTO {
 		urls = []string{}
 	}
 	dto := AppPreviewSummaryDTO{
-		Name:      env.EnvName,
-		AppName:   env.AppName,
-		Project:   env.ProjectName,
-		Namespace: env.Namespace,
-		BaseEnv:   env.BaseEnv,
-		Status:    appRuntimeStatusDTO(env.Status),
-		URLs:      urls,
+		Lease:       env.PreviewLease,
+		Name:        env.EnvName,
+		AppName:     env.AppName,
+		Project:     env.ProjectName,
+		Namespace:   env.Namespace,
+		BaseEnv:     env.BaseEnv,
+		PullRequest: env.PullRequest,
+		Status:      appRuntimeStatusDTO(env.Status),
+		URLs:        urls,
 	}
 	if env.Release != nil {
 		dto.Release = &AppReleaseRefDTO{
@@ -5861,13 +6602,13 @@ func (ah *appHandler) handleGetAppDeploymentHistory(w http.ResponseWriter, r *ht
 
 	// Verify the app and environment exist before querying ArgoCD.
 	if _, err := ah.appStore.GetApp(r.Context(), projectName, appName); err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{
 			Error: "app \"" + appName + "\" not found in project \"" + projectName + "\"",
 		})
 		return
 	}
 	if _, err := ah.appStore.GetAppEnvironment(r.Context(), projectName, appName, envName); err != nil {
-		writeJSON(w, http.StatusNotFound, errorResponse{
+		writeJSON(w, projectionNotFoundStatus(r.Context(), err), errorResponse{
 			Error: "environment \"" + envName + "\" not found for app \"" + appName + "\"",
 		})
 		return

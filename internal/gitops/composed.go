@@ -196,7 +196,7 @@ func BuildComponentApplication(app *domain.App, c domain.ComponentSpec, opts Com
 		// Prune disabled: never remove the DB's resources on drift/sync. SelfHeal
 		// stays on so config drift is still corrected.
 		syncPolicy = &SyncPolicy{
-			Automated:   &AutomatedSyncPolicy{Prune: false, SelfHeal: true},
+			Automated:   &AutomatedSyncPolicy{Prune: c.DisposableInValidation(app.Spec.CD, opts.EnvName), SelfHeal: true},
 			SyncOptions: []string{"CreateNamespace=true"},
 		}
 	} else {
@@ -212,7 +212,7 @@ func BuildComponentApplication(app *domain.App, c domain.ComponentSpec, opts Com
 		APIVersion: argoAPIVersion,
 		Kind:       argoKind,
 		Metadata: ObjectMeta{
-			Name:        opts.AppName + "-" + c.Name,
+			Name:        ServiceAppName(opts.AppName, opts.ClusterName, c.Name),
 			Annotations: annotations,
 			Namespace:   argoNS,
 			Labels: map[string]string{

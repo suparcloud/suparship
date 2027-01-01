@@ -97,6 +97,18 @@ func (t *Template) Validate() error {
 		return err
 	}
 
+	sections := map[string]bool{}
+	for _, section := range t.Spec.DeveloperValueSections {
+		if strings.TrimSpace(section.ID) == "" || strings.TrimSpace(section.Title) == "" || sections[section.ID] {
+			return fmt.Errorf("spec.developerValueSections: each section needs a unique id and title (id %q)", section.ID)
+		}
+		sections[section.ID] = true
+	}
+	for _, field := range t.Spec.DeveloperValues {
+		if field.Section != "" && !sections[field.Section] {
+			return fmt.Errorf("spec.developerValues: %s references unknown section %q", field.Path, field.Section)
+		}
+	}
 	if err := validateDeveloperValues(t.Spec.DeveloperValues); err != nil {
 		return err
 	}
@@ -137,6 +149,11 @@ func validateDeveloperValues(fields []ValueField) error {
 		}
 		if f.Type == InputTypeEnum && len(f.Options) == 0 {
 			return fmt.Errorf("%s (%s): enum type requires at least one option", path, f.Path)
+		}
+		if f.Default != nil {
+			if err := validateDefault(Input{Name: f.Path, Type: f.Type, Default: f.Default, Options: f.Options}); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
 		}
 		if f.Min != nil && f.Max != nil && *f.Min > *f.Max {
 			return fmt.Errorf("%s (%s): min (%g) must not exceed max (%g)", path, f.Path, *f.Min, *f.Max)

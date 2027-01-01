@@ -1,5 +1,13 @@
 package domain
 
+// ValueSection groups developer fields without changing their Helm paths.
+type ValueSection struct {
+	ID          string `json:"id" yaml:"id"`
+	Title       string `json:"title" yaml:"title"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Expanded    bool   `json:"expanded" yaml:"expanded,omitempty"`
+}
+
 // TemplateOverride is an org/platform-level Helm values overlay layered on top of
 // a template's own DefaultValues/EnvValues and below a developer's per-app
 // overrides at publish. Platform engineers author it from the template UI to
@@ -44,7 +52,8 @@ type TemplateOverride struct {
 	// template's own projection at read, so an operator can curate which values a
 	// developer sees for a BYO chart without editing its source. Mirrors
 	// tpl.ValueField; the server layer converts.
-	DeveloperValues []ValueFieldOverride `json:"developerValues,omitempty" yaml:"developerValues,omitempty"`
+	DeveloperValueSections []ValueSection       `json:"developerValueSections,omitempty" yaml:"developerValueSections,omitempty"`
+	DeveloperValues        []ValueFieldOverride `json:"developerValues,omitempty" yaml:"developerValues,omitempty"`
 	// DeliveryMode overrides the template's default app delivery mode ("pipeline"
 	// or "direct") for read-only synced/built-in templates, so an operator can
 	// mark a synced off-the-shelf chart (valkey, redis, postgres) "direct" without
@@ -82,6 +91,7 @@ type TemplateImageOverride struct {
 // ValueFieldOverride mirrors tpl.ValueField for storage in a sync-safe override
 // (domain must not import tpl). The server layer converts between them.
 type ValueFieldOverride struct {
+	Section     string   `json:"section,omitempty" yaml:"section,omitempty"`
 	Path        string   `json:"path" yaml:"path"`
 	Mirrors     []string `json:"mirrors,omitempty" yaml:"mirrors,omitempty"`
 	Title       string   `json:"title,omitempty" yaml:"title,omitempty"`
@@ -125,7 +135,7 @@ func (o *TemplateOverride) IsEmpty() bool {
 	if len(o.Images) > 0 {
 		return false
 	}
-	if len(o.DeveloperValues) > 0 {
+	if len(o.DeveloperValueSections) > 0 || len(o.DeveloperValues) > 0 {
 		return false
 	}
 	if o.DeliveryMode != "" {

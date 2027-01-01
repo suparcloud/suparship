@@ -314,3 +314,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("snapshot aliased the source env: %+v", dst)
 	}
 }
+
+func TestPreviewRoutingUsesProjectCluster(t *testing.T) {
+	ah := appHandler{orgProvider: &countingOrgProvider{org: &rbac.Org{Environments: []rbac.OrgEnvironment{{Name: "staging", ClusterRefs: []string{"aks", "eks"}, ActiveClusterRef: "aks", BaseDomain: "azure.example.com"}}}}, clusterStore: &fakeClusterStore{clusters: []domain.Cluster{{Name: "eks", BaseDomain: "aws.example.com"}}}}
+	app := &domain.App{Spec: domain.AppSpec{EnvironmentDefaults: map[string]domain.EnvironmentOverride{"staging": {TargetClusters: []string{"eks"}}}}}
+	if got, _ := ah.previewRoutingForEnv(context.Background(), "staging", app); got != "aws.example.com" {
+		t.Fatal(got)
+	}
+}

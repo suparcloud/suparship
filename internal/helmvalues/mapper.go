@@ -56,10 +56,17 @@ func MapPlatformValuesForEnv(
 	// secure=false is arbitrary here: stripScheme discards the scheme, charts
 	// only ever see the bare host.
 	routingHost := stripScheme(domain.GenerateURLWithDomain(app.Name, envName, envType, effectiveBase, false))
+	if app.Spec.CD.ManagedValidation() && envName == domain.ManagedValidationEnv {
+		routingHost = domain.ValidationIdentity(app.ProjectName, app.Name) + "." + effectiveBase
+	}
 
+	projectName := app.TargetProject
+	if projectName == "" {
+		projectName = app.ProjectName
+	}
 	platform := PlatformValues{
 		Org:        orgName,
-		Project:    app.ProjectName,
+		Project:    projectName,
 		App:        app.Name,
 		Env:        envName,
 		EnvType:    string(envType),
@@ -79,6 +86,9 @@ func MapPlatformValuesForEnv(
 	// that component's name — in its values AND its env vars (this app-level map backs
 	// platformVarsContext). A multi-component app-level map has no single component,
 	// so Component stays empty (the composed path sets it per component instead).
+	if len(app.Spec.Components) == 0 {
+		platform.Service = app.Name
+	}
 	if len(app.Spec.Components) == 1 {
 		platform.Component = app.Spec.Components[0].Name
 	}
@@ -150,8 +160,11 @@ func MapComponentPlatformValuesForEnv(
 	// org tier precedence) the app-level mapper already baked into BaseDomain.
 	// Only consumed when the component is exposed; overriding unconditionally
 	// keeps the context self-consistent.
-	instanceName := app.Name + "-" + comp.Name
+	instanceName := app.ComponentRouteName(comp)
 	platform.RoutingHost = stripScheme(domain.GenerateURLWithDomain(instanceName, envName, envType, platform.BaseDomain, false))
+	if app.Spec.CD.ManagedValidation() && envName == domain.ManagedValidationEnv {
+		platform.RoutingHost = domain.ValidationIdentity(app.ProjectName, secrets.DedupProjectPrefix(app.Name, comp.Name)) + "." + platform.BaseDomain
+	}
 	platform.Component = comp.Name
 	return platform
 }

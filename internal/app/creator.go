@@ -137,7 +137,6 @@ func Create(req CreateRequest) (*CreateResult, error) {
 	app.Spec.Images = req.Images
 	app.Spec.DeliveryMode = req.DeliveryMode
 
-
 	// App-level (all-env) non-secret env vars set at creation.
 	if len(req.EnvConfig.Vars) > 0 || len(req.EnvConfig.SecretRefs) > 0 {
 		app.Spec.EnvConfig = req.EnvConfig
@@ -224,11 +223,9 @@ func EnabledComponents(components []domain.ComponentSpec) []domain.ComponentSpec
 
 // NewPreviewEnvironment builds a preview AppEnvironment for the given app and
 // sanitized preview name. It uses domain.AppPreviewNamespace for the namespace
-// convention. Previews are gated only by the app's PreviewsEnabled opt-in (an
-// app-level concept) — not by component enablement — so an app previews as a
-// whole, mirroring its base env.
+// convention. At least one service must allow previews.
 func NewPreviewEnvironment(a *domain.App, previewName string) (*domain.AppEnvironment, error) {
-	if !a.Spec.PreviewsEnabled {
+	if !a.Spec.CanPreview() {
 		return nil, fmt.Errorf("app %q has previews disabled", a.Name)
 	}
 	return &domain.AppEnvironment{

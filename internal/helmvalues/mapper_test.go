@@ -259,3 +259,13 @@ func TestStripScheme(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneMigratedIdentity(t *testing.T) {
+	app := webApp("calls")
+	app.ProjectName = "voiceai"
+	app.TargetProject = "telephony"
+	pv := MapPlatformValuesForEnv(app, "staging", domain.AppEnvStaging, "", "", "", "", nil, nil, nil)
+	if pv.Project != "telephony" || pv.Service != "calls" || pv.Component != "" {
+		t.Fatalf("unexpected identity: %+v", pv)
+	}
+}

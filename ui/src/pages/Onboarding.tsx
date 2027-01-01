@@ -54,18 +54,18 @@ const checklist: ChecklistItem[] = [
   {
     key: "hasProjects",
     title: "First project created",
-    description: "A project groups your apps and inherits the org's deployment pipeline.",
+    description: "A project groups your services and inherits the org's deployment pipeline.",
     successText: "Created",
     actionTo: "/?newProject=1",
     actionLabel: "Create project",
   },
   {
     key: "hasServices",
-    title: "First app deployed",
-    description: "An app has been created from a template and is running across its environments.",
+    title: "First service deployed",
+    description: "A service has been created from a template and is running across its environments.",
     successText: "Deployed",
-    actionTo: "/projects/demo/apps/new",
-    actionLabel: "Create app",
+    actionTo: "/",
+    actionLabel: "Choose project",
   },
 ];
 
@@ -84,14 +84,14 @@ interface CTA {
 const nextSteps: CTA[] = [
   {
     title: "Explore the platform",
-    description: "View your apps, templates, and environments on the dashboard.",
+    description: "View your services, templates, and environments on the dashboard.",
     to: "/",
     icon: "compass",
     primary: true,
   },
   {
     title: "Browse templates",
-    description: "Pick a golden path and deploy your first app to staging and prod.",
+    description: "Pick a golden path and deploy your first service to staging and prod.",
     to: "/templates",
     icon: "branch",
   },

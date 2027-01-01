@@ -1,7 +1,8 @@
+import { nativeProjectPath, useNativeProjects } from "../lib/nativeProjects";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-import { deleteAppPreview } from "../lib/previews";
+import { deleteProjectPreview } from "../lib/previews";
 import { StatusBadge } from "./StatusBadge";
 import type { PreviewGroup } from "../types";
 
@@ -39,18 +40,12 @@ export function PreviewGroupCard({
           <span className="font-semibold text-gray-900">{group.name}</span>
         </button>
         <div className="flex items-center gap-3">
-          <Link
-            to={`/projects/${encodeURIComponent(group.project)}`}
-            className="text-xs text-gray-500 hover:text-gray-800"
-          >
-            {group.project}
-          </Link>
           {group.baseEnv && (
             <span className="text-xs text-gray-400">from {group.baseEnv}</span>
           )}
           <StatusBadge status={group.health} />
           <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-500">
-            {group.apps.length} app{group.apps.length === 1 ? "" : "s"}
+            {group.apps.length} {"project"}{group.apps.length === 1 ? "" : "s"}
           </span>
         </div>
       </div>
@@ -89,13 +84,16 @@ function AppPreviewRow({
   url?: string;
   onDeleted: () => void;
 }) {
+  const catalog = useNativeProjects();
+  const owner = catalog.mode === "native" ? catalog.projects.find(p => p.sourceProject === project && p.sourceApp === appName) : undefined;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function remove() {
     setBusy(true);
     try {
-      await deleteAppPreview(project, appName, previewName);
+      if (owner) await deleteProjectPreview(owner.id, previewName);
+      else return;
       onDeleted();
     } catch {
       setBusy(false);
@@ -105,12 +103,12 @@ function AppPreviewRow({
 
   return (
     <div className="flex items-center justify-between px-5 py-2.5 pl-10">
-      <Link
-        to={`/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}`}
+      {!owner ? <span>{appName}</span> : <Link
+        to={nativeProjectPath(owner) + "?tab=previews"}
         className="font-mono text-sm text-gray-900 hover:text-indigo-600"
       >
-        {appName}
-      </Link>
+        {owner?.displayName || appName}
+      </Link>}
       <div className="flex items-center gap-3">
         <StatusBadge status={phase} />
         {url ? (
@@ -145,6 +143,7 @@ function AppPreviewRow({
           </span>
         ) : (
           <button
+            disabled={!owner}
             onClick={() => setConfirming(true)}
             className="text-xs font-medium text-gray-400 hover:text-red-600"
           >

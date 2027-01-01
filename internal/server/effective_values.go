@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 
 	"k8s.io/client-go/kubernetes"
 
@@ -43,7 +44,8 @@ type EffectiveValuesDTO struct {
 	// base, so the developer sees the handful of keys that are theirs. Empty = no
 	// projection declared; callers keep today's full-base seeding. Rides this
 	// response so the seeding call sites need no extra round trip.
-	DeveloperValues []ValueFieldDTO `json:"developerValues,omitempty"`
+	DeveloperValueSections []domain.ValueSection `json:"developerValueSections,omitempty"`
+	DeveloperValues        []ValueFieldDTO       `json:"developerValues,omitempty"`
 }
 
 // chartDefaults reads the template's chart bundle (.tgz stored as a cluster
@@ -169,6 +171,7 @@ func effectiveValuesDTO(chartVals map[string]any, available bool, t *tpl.Templat
 		Interpolated:           false,
 		Layers:                 layers,
 		DiscoveredImages:       imagesToDTO(annotateDeclaredImages(chartimport.DetectImageMappings(values), effectiveTemplateImageSlots(t, ov))),
+		DeveloperValueSections: effectiveSections(t, ov),
 		DeveloperValues:        developerValuesToDTO(EffectiveDeveloperValues(t, ov)),
 	}
 }
@@ -381,6 +384,16 @@ func effectiveTemplateImageSlots(t *tpl.Template, ov *domain.TemplateOverride) [
 	return nil
 }
 
+func effectiveSections(t *tpl.Template, ov *domain.TemplateOverride) []domain.ValueSection {
+	if ov != nil && len(ov.DeveloperValueSections) > 0 {
+		return ov.DeveloperValueSections
+	}
+	if t != nil {
+		return t.Spec.DeveloperValueSections
+	}
+	return nil
+}
+
 // EffectiveDeveloperValues returns the developer-facing values projection — the org
 // override's DeveloperValues when set (it REPLACES the template's own list, so an
 // operator can curate a read-only synced template without editing its source), else
@@ -393,6 +406,7 @@ func EffectiveDeveloperValues(t *tpl.Template, ov *domain.TemplateOverride) []tp
 		out := make([]tpl.ValueField, len(ov.DeveloperValues))
 		for i, f := range ov.DeveloperValues {
 			out[i] = tpl.ValueField{
+				Section:     f.Section,
 				Path:        f.Path,
 				Mirrors:     f.Mirrors,
 				Title:       f.Title,
@@ -457,7 +471,34 @@ func annotateDeclaredImages(discovered, slots []tpl.TemplateImage) []tpl.Templat
 func DiscoverComponentImages(ctx context.Context, kc kubernetes.Interface, t *tpl.Template, ov *domain.TemplateOverride, envName string, overlay, envOverlay map[string]any) []tpl.TemplateImage {
 	chartVals, _ := chartDefaults(ctx, kc, t)
 	values := computeEffectiveValues(chartVals, t, ov, envName, "", overlay, envOverlay)
-	return annotateDeclaredImages(chartimport.DetectImageMappings(values), effectiveTemplateImageSlots(t, ov))
+	images := annotateDeclaredImages(chartimport.DetectImageMappings(values), effectiveTemplateImageSlots(t, ov))
+	// A service can supply its own primary build image without a template slot.
+	// Never infer tracking from chart defaults, nested sidecars or arbitrary tags.
+	if repo := componentBuildRepository(overlay, envOverlay); repo != "" {
+		for i := range images {
+			img := &images[i]
+			if img.TagKey == "image.tag" && img.Repository == repo && !img.Declared {
+				img.Declared = true
+				img.TagPattern = fullBuildTag.String()
+				img.SelectionStrategy = "NewestBuild"
+			}
+		}
+	}
+	return images
+}
+
+var fullBuildTag = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func componentBuildRepository(base, env map[string]any) string {
+	baseImage, _ := base["image"].(map[string]any)
+	envImage, _ := env["image"].(map[string]any)
+	image := helmvalues.DeepMerge(helmvalues.DeepCopyMap(baseImage), envImage)
+	tag, _ := image["tag"].(string)
+	if !fullBuildTag.MatchString(tag) {
+		return ""
+	}
+	repo, _ := image["repository"].(string)
+	return repo
 }
 
 // EffectiveTemplateImageSlots exposes effectiveTemplateImageSlots to the publish

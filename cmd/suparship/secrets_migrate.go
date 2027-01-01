@@ -8,6 +8,7 @@ import (
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
+	"github.com/suparcloud/suparship/internal/registry"
 	"github.com/suparcloud/suparship/internal/secrets"
 )
 
@@ -62,6 +63,9 @@ func migrationTargets(
 	stacksByProject map[string][]*domain.Stack,
 ) []migrationTarget {
 	var out []migrationTarget
+	if org.AI != nil && org.AI.CredentialRef != "" {
+		out = append(out, migrationTarget{scope: secrets.GlobalScope(), tier: secrets.TierPlatform, app: org.AI.CredentialRef})
+	}
 	shared := func(scope secrets.Scope) {
 		out = append(out, migrationTarget{scope: scope, tier: secrets.TierShared})
 	}
@@ -201,4 +205,33 @@ func validateMigrateBackends(from, to string) error {
 		return fmt.Errorf("--from and --to are both %q — nothing to migrate", from)
 	}
 	return nil
+}
+
+// Registry source credentials follow the same explicit cross-backend migration
+// as application secrets. Legacy Kubernetes references migrate when saved first.
+func registryMigrationTargets(entries []registry.Config) []migrationTarget {
+	var result []migrationTarget
+	for _, entry := range entries {
+		if entry.CredentialRef != "" {
+			result = append(result, migrationTarget{scope: secrets.GlobalScope(), tier: secrets.TierPlatform, app: entry.CredentialRef})
+		}
+	}
+	return result
+}
+
+// Integration credentials share the platform tier with registry credentials.
+// Include disabled providers too: disabling delivery must not strand a saved
+// credential when the operator explicitly migrates the organization's backend.
+// Immutable references remain unchanged; only their backing items are copied.
+func integrationMigrationTargets(cfg rbac.OrgIntegrations) []migrationTarget {
+	var result []migrationTarget
+	seen := map[string]bool{}
+	for _, ref := range []string{cfg.Slack.CredentialRef, cfg.GitHub.CredentialRef} {
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		result = append(result, migrationTarget{scope: secrets.GlobalScope(), tier: secrets.TierPlatform, app: ref})
+	}
+	return result
 }

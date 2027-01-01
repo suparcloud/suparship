@@ -196,9 +196,13 @@ func (e OrgEnvironment) EffectiveProjectNamespacePattern() string {
 
 // Org represents a single organization.
 type Org struct {
-	Name        string `yaml:"name"`
-	DisplayName string `yaml:"displayName"`
-	CreatedAt   string `yaml:"createdAt,omitempty"`
+	Metrics      *MetricsSettings `json:"metrics,omitempty" yaml:"metrics,omitempty"`
+	BaseDomain   string           `yaml:"baseDomain,omitempty"` // Default for newly created environments.
+	Integrations OrgIntegrations  `yaml:"integrations,omitempty"`
+	Name         string           `yaml:"name"`
+	DisplayName  string           `yaml:"displayName"`
+	CreatedAt    string           `yaml:"createdAt,omitempty"`
+	AI           *AIConfig        `yaml:"ai,omitempty"`
 	// SchemaVersion is the org-config schema version this record was written
 	// with (version.Schema). Stamped on save; compared on startup to detect an
 	// upgrade across a breaking config change. Empty = pre-versioning.
@@ -539,4 +543,34 @@ func (o *Org) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("marshaling org config: %w", err)
 	}
 	return data, nil
+}
+
+// AIConfig references a platform item in the selected global secrets backend.
+type AIConfig struct {
+	Model         string `yaml:"model" json:"model"`
+	Provider      string `yaml:"provider" json:"provider"`
+	CredentialRef string `yaml:"credentialRef" json:"credentialRef"`
+}
+
+// PreviewTarget selects one workload cluster for both claim discovery and GitOps.
+// Keep the active cluster when the project inherits the environment defaults.
+func (o *Org) PreviewTarget(app *domain.App, base string) (string, error) {
+	for _, e := range o.Environments {
+		if e.Name != base {
+			continue
+		}
+		sel := app.Spec.EnvironmentDefaults[base].TargetClusters
+		if len(sel) == 0 {
+			return e.EffectiveClusterRef(), nil
+		}
+		targets := domain.ResolveAppClusterTargets(sel, nil, e.ClusterRefs)
+		if len(targets) == 1 && len(sel) == 1 {
+			return targets[0], nil
+		}
+		if slices.Contains(targets, e.EffectiveClusterRef()) {
+			return e.EffectiveClusterRef(), nil
+		}
+		return "", fmt.Errorf("cannot select a single preview cluster for %s from %v", base, sel)
+	}
+	return "", fmt.Errorf("unknown preview base environment %s", base)
 }

@@ -36,6 +36,7 @@ type SecretKeyDTO struct {
 
 // SecretKeysResponse is the JSON body for GET .../secrets.
 type SecretKeysResponse struct {
+	CanReveal  bool           `json:"canReveal,omitempty"`
 	Keys       []SecretKeyDTO `json:"keys"`
 	SecretName string         `json:"secretName"`
 	Version    string         `json:"version,omitempty"`
@@ -88,13 +89,16 @@ type sealClientPool interface {
 }
 
 type secretsHandler struct {
-	orgStore        rbac.OrgStore
-	appStore        domain.AppStore
-	vault           secrets.VaultStore
-	auditor         secrets.SecretAuditor
-	logger          *slog.Logger
-	saTokenStore    SATokenStore
-	saClientFactory SAClientFactory
+	republish           func(context.Context, *domain.App) error
+	onAppSecretsChanged func(*http.Request, secrets.Scope)
+	orgStore            rbac.OrgStore
+	appStore            domain.AppStore
+	canReveal           func(*http.Request) bool
+	vault               secrets.VaultStore
+	auditor             secrets.SecretAuditor
+	logger              *slog.Logger
+	saTokenStore        SATokenStore
+	saClientFactory     SAClientFactory
 	// vaultTokenStore persists suparship's HashiCorp Vault write token; the
 	// prober validates an (org vault config, token) pair by dialing Vault.
 	// Both nil in fake mode — the paste endpoint then stores without probing.
@@ -963,6 +967,9 @@ func (h *secretsHandler) scopeForRequestBase(r *http.Request) secrets.Scope {
 		return scope
 	}
 	env, err := h.appStore.GetAppEnvironment(r.Context(), project, app, scope.Env)
+	if err == nil && env != nil && env.EnvName == domain.ManagedValidationEnv && env.BaseEnv != "" {
+		return secrets.ValidationScope(env.BaseEnv)
+	}
 	if err != nil || env == nil || env.EnvType != domain.AppEnvPreview {
 		return scope
 	}
@@ -982,7 +989,9 @@ func (h *secretsHandler) handleListSecrets(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list secrets: " + err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, secretKeysResponseFromEntries(entries, secrets.ItemName(scope, tier, app)))
+	response := secretKeysResponseFromEntries(entries, secrets.ItemName(scope, tier, app))
+	response.CanReveal = r.PathValue("app") != "" && h.canReveal != nil && h.canReveal(r)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h *secretsHandler) handleUpsertSecrets(w http.ResponseWriter, r *http.Request) {
@@ -998,6 +1007,9 @@ func (h *secretsHandler) handleUpsertSecrets(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	h.audit(r, secrets.AuditActionUpsert, scope, tier, app, keysOf(req.Entries))
+	if tier == secrets.TierApp && h.onAppSecretsChanged != nil {
+		h.onAppSecretsChanged(r, scope)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -1011,6 +1023,9 @@ func (h *secretsHandler) handleDeleteSecret(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.audit(r, secrets.AuditActionDelete, scope, tier, app, []string{key})
+	if tier == secrets.TierApp && h.onAppSecretsChanged != nil {
+		h.onAppSecretsChanged(r, scope)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -1039,7 +1054,7 @@ func (h *secretsHandler) handleGetResolvedSecrets(w http.ResponseWriter, r *http
 	// Read the env band from the base env and fold in the preview band + this
 	// preview's own overrides on top.
 	readEnvName := envName
-	var previewBase, previewName string
+	var previewBase, previewName, validationBase string
 	if h.appStore != nil {
 		if e, err := h.appStore.GetAppEnvironment(ctx, project, appName, envName); err == nil && e != nil && e.EnvType == domain.AppEnvPreview {
 			previewName = envName
@@ -1051,6 +1066,12 @@ func (h *secretsHandler) handleGetResolvedSecrets(w http.ResponseWriter, r *http
 		}
 	}
 
+	if h.appStore != nil {
+		if e, err := h.appStore.GetAppEnvironment(ctx, project, appName, envName); err == nil && e != nil && envName == domain.ManagedValidationEnv && e.BaseEnv != "" {
+			validationBase = e.BaseEnv
+			readEnvName = e.BaseEnv
+		}
+	}
 	global := read(secrets.GlobalScope())
 	env := read(secrets.EnvScope(readEnvName))
 	if previewName != "" {
@@ -1078,6 +1099,10 @@ func (h *secretsHandler) handleGetResolvedSecrets(w http.ResponseWriter, r *http
 		cluster = read(secrets.ClusterScope(readEnvName, clusterRef))
 	}
 
+	if validationBase != "" {
+		override := read(secrets.ValidationScope(validationBase))
+		cluster.App = append(cluster.App, override.App...)
+	}
 	resolved := secrets.ResolveScopes(global, projectGlobal, stackGlobal, env, projectEnv, stackEnv, cluster)
 	sortedKeys := make([]string, 0, len(resolved))
 	for k := range resolved {
@@ -1230,4 +1255,30 @@ func keysOf(m map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// handleRevealSecret is registered only behind project-admin authorization.
+func (h *secretsHandler) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Key == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "a secret key is required"})
+		return
+	}
+	scope := h.scopeForRequest(r)
+	tier, app := tierAndApp(r)
+	value, found, err := secrets.ReadValue(r.Context(), h.vault, scope, tier, app, req.Key)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "secret value is unavailable"})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "secret key not found"})
+		return
+	}
+	h.audit(r, secrets.AuditActionReveal, scope, tier, app, []string{req.Key})
+	writeJSON(w, http.StatusOK, map[string]string{"value": string(value)})
 }

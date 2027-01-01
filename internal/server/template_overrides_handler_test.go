@@ -104,9 +104,15 @@ func TestPutTemplateOverride_PreservesDeveloperValues(t *testing.T) {
 	}
 
 	// 1. Curate the projection via the metadata editor (sync-safe override).
-	fields := []ValueFieldDTO{{Path: "image.repository", Title: "Image", Required: true}}
+	sections := []domain.ValueSection{{ID: "image", Title: "Image", Expanded: true}}
+	fields := []ValueFieldDTO{{Path: "image.repository", Title: "Image", Required: true, Section: "image", Default: "example"}}
+	invalid := httptest.NewRecorder()
+	th.handleUpdateTemplateMetadata(invalid, patchReq("voiceai-livekit-agent", templateMetadataPatch{DeveloperValues: &fields}))
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown section returned %d", invalid.Code)
+	}
 	rec := httptest.NewRecorder()
-	th.handleUpdateTemplateMetadata(rec, patchReq("voiceai-livekit-agent", templateMetadataPatch{DeveloperValues: &fields}))
+	th.handleUpdateTemplateMetadata(rec, patchReq("voiceai-livekit-agent", templateMetadataPatch{DeveloperValues: &fields, DeveloperValueSections: &sections}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("seed projection override: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -139,7 +145,10 @@ func TestPutTemplateOverride_PreservesDeveloperValues(t *testing.T) {
 	th.handleDetail(getRec, getReq)
 	var detail TemplateDetailDTO
 	_ = json.NewDecoder(getRec.Body).Decode(&detail)
-	if len(detail.DeveloperValues) != 1 || !detail.DeveloperValues[0].Required {
+	if len(detail.DeveloperValueSections) != 1 || detail.DeveloperValueSections[0] != sections[0] {
+		t.Fatalf("sections lost: %+v", detail.DeveloperValueSections)
+	}
+	if len(detail.DeveloperValues) != 1 || !detail.DeveloperValues[0].Required || detail.DeveloperValues[0].Section != "image" || detail.DeveloperValues[0].Default != "example" {
 		t.Errorf("detail GET developerValues = %+v, want the curated projection", detail.DeveloperValues)
 	}
 }

@@ -153,7 +153,7 @@ tasks:
   # ── Demo ───────────────────────────────────────────────────────────────
 
   demo:shipnotes:
-    desc: "One command → working demo: mirror suparship-demo into Gitea, CI to the local registry, composed app (frontend+api+db) deployed to staging with previews + promotion wired"
+    desc: "One command → working demo: mirror suparship-demo into Gitea, CI to the local registry, composed app (frontend+api+worker+db) deployed to staging with previews + promotion wired"
     cmds:
       - hack/dev/demo-shipnotes.sh
 

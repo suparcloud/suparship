@@ -1,12 +1,33 @@
+import { PreviewDependencies, previewDependencies, previewLookupName } from "../components/PreviewDependencies";
+import {useServiceSecretDrafts} from "../lib/serviceSecretDrafts";
+import { Braces, CodeXml, SlidersHorizontal } from "lucide-react";
+import {Steps, Plan, WorkloadIcon, type Creation} from "../components/ServiceWizard";
+import { TargetSettings, ServiceReview, usePlacement, useEnvironment } from "../components/DeploymentPlan";
+import { MigrateProject } from "../components/MigrateProject";
+import { ServiceScope, type ServiceScopeOptions } from "../components/ServiceScope";
+import { ReleaseTargets } from "../components/ReleaseTargets";
 import { useAssistantEnvironment } from "../components/Assistant";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
+import { AppChangeReviewSettings } from "../components/ChangeReviewSettings";
+import { ChangeReviews } from "../components/ChangeReviews";
+import { AppIntegrationSettings } from "../components/IntegrationSettings";
+import { ComponentDraftContext, ComponentDraftWorkspace, ServiceDraftFooter } from "../components/ComponentDraftWorkspace";
+import { AppConfigurationTable } from "../components/AppConfigurationTable";
+import "./AppDetail.css";
+import { EditorVisibility } from "../components/EditorVisibility";
+import { CompareEnvironments } from "../components/CompareEnvironments";
+import { ComponentDrawer } from "../components/ComponentDrawer";
+import { revealAppSecret } from "../lib/secrets";
+import { ApiError } from "../lib/api";
+import { useReadView } from "../lib/readViews";
+import { Suspense, lazy, useContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
-import { getPromotionCandidates, fetchAppLogs, getApp, getAppDeploymentHistory, getAppEnvironment, getKargoAppPipeline, getKargoPromotionStatus, getRollbackCandidates, previewAppValues, pinAppEnv, promoteApp, resumeAppEnv, rollbackAppEnv, suspendAppEnv, syncApp, deleteApp, renameApp, undeployAppEnv, unpinAppEnv, updateApp, upgradeAppComponents, retemplateAppComponents, getAppGitopsDrift } from "../lib/apps";
+import { getPromotionCandidates, fetchAppLogs, getApp, serviceEnvValues, getAppDeploymentHistory, getAppEnvironment, getKargoAppPipeline, getKargoPromotionStatus, getRollbackCandidates, previewAppValues, pinAppEnv, promoteApp, resumeAppEnv, rollbackAppEnv, suspendAppEnv, syncApp, deleteApp, renameApp, undeployAppEnv, unpinAppEnv, updateApp, upgradeAppComponents, retemplateAppComponents, getAppGitopsDrift } from "../lib/apps";
 import type { RetemplateWarning, AppGitopsDrift } from "../lib/apps";
 import type { ClusterValueOverride, RollbackCandidate, RollbackCandidatesResponse, UpdateAppRequest } from "../lib/apps";
-import { listConfigVariables } from "../lib/configVars";
+import { listConfigVariables, serviceVariableContext } from "../lib/configVars";
 import type { ConfigVariables } from "../lib/configVars";
 import { deepEqual, diffOverlay, mergeOverlay, parseYamlOverlay, stringifyOverlay } from "../lib/yamlDoc";
 import { useAuth } from "../lib/AuthContext";
@@ -21,6 +42,7 @@ import type {
   TemplateImage,
   TemplateSummary,
   ValueField,
+  ValueSection,
 } from "../types";
 import { declaredPaths, hasProjection, splitPath, stringifyProjection } from "../lib/valuesProjection";
 import { ProjectionForm } from "../components/ProjectionForm";
@@ -29,6 +51,7 @@ import { ComponentEnvPanel } from "../components/ComponentEnvPanel";
 import { effectiveComponentEnvVars } from "../lib/componentEnv";
 import {
   groupByRepo,
+  missingComponentImageBindings,
   imageRulesToAppImages,
   imageRulesToComponentImages,
   savedByTagKeyFromApp,
@@ -37,14 +60,17 @@ import {
   type ImageRules,
 } from "../lib/imageRules";
 import {
-  ComposeComponents,
+  ComposeComponents, scalarFields,
+  newComponentDraft,
   type ComponentDraft,
   draftFromSummary,
   draftsToEnvComponentValues,
   draftsToEnvComponentEnvVars,
   toComponentCreate,
 } from "../components/ComposeComponents";
-import { createAppPreview, deleteAppPreview } from "../lib/previews";
+import { PreviewProgress } from "../components/PreviewProgress";
+import { PreviewExceptions, readOverrides } from "../components/PreviewOverrides";
+import { createAppPreview, createProjectPreview, deleteAppPreview } from "../lib/previews";
 import {
   getAppEnvConfig,
   getAppEnvEnvConfig,
@@ -99,17 +125,18 @@ import type {
 // Tab types
 // ---------------------------------------------------------------------------
 
-// Variables & secrets are CONFIGURATION, not runtime observation, so they live
-// under Settings (the GitHub/Vercel model) rather than as a top-level tab under
-// the env pipeline widget — one place to configure, and the widget scopes only
-// the runtime tabs.
-type TabId = "overview" | "deployments" | "previews" | "settings" | "logs" | "traffic";
+// Runtime views use the pipeline selector. Variables and comparison own their
+// explicit scope selectors; component editing stays on Overview.
+type TabId = "reviews" | "compare" | "variables" | "overview" | "deployments" | "previews" | "settings" | "logs" | "traffic";
 
 // The runtime (env-scoped) views. Settings is NOT here — it renders as a
 // right-aligned gear tab, set apart as the app-level configuration destination.
 const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "Overview" },
+  { id: "variables", label: "Variables & secrets" },
+  { id: "compare", label: "Compare environments" },
   { id: "deployments", label: "Deployments" },
+  { id: "reviews", label: "Change reviews" },
   { id: "previews", label: "Previews" },
   { id: "logs", label: "Logs" },
   { id: "traffic", label: "Traffic" },
@@ -701,7 +728,7 @@ function EnvPipelineBar({
       )}
       {/* Pipeline row: stable envs connected by promotion arrows; each env
           carries its previews stacked beneath it. */}
-      <div className="flex flex-wrap items-start gap-2">
+      <div className="app-details-environments flex flex-wrap items-start gap-2">
         {nonPreviewEnvs.map((env, i) => {
           const stage = stageMap[env.envName];
           const isSelected = selectedEnvName === env.envName;
@@ -716,6 +743,7 @@ function EnvPipelineBar({
               <div className="flex items-center">
               <button
                 onClick={() => onSelect(env.envName)}
+                aria-pressed={isSelected}
                 className={`flex min-w-[108px] flex-col gap-1.5 rounded-xl border px-3 py-2 text-left transition-all ${
                   isSelected
                     ? "border-gray-900 bg-gray-900 shadow-sm"
@@ -890,19 +918,25 @@ function EnvPipelineBar({
 // AppDetail page
 // ---------------------------------------------------------------------------
 
-export function AppDetail() {
-  const { project, app: appName } = useParams<{
+export function AppDetail({ release }: { release?: import("../components/WorkspaceRelease").ReleaseContext } = {}) {
+  const params = useParams<{
     project: string;
     app: string;
   }>();
+  const project = release?.app.project ?? params.project;
+  const appName = release?.app.name ?? params.app;
   const navigate = useNavigate();
 
-  const [data, setData] = useState<AppDetailType | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loaded, setData] = useState<AppDetailType | null>(null);
+  const data = release?.app ?? loaded;
+  const [loading, setLoading] = useState(!release);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
-  const [selectedEnvName, setSelectedEnvName] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return TABS.find(item => item.id === tab)?.id ?? "overview";
+  });
+  const [selectedEnvName, setSelectedEnvName] = useState<string | null>(release?.environment ?? release?.app.environments.find(e => e.envType !== "preview")?.envName ?? null);
   useAssistantEnvironment(`/projects/${encodeURIComponent(project ?? "")}/apps/${encodeURIComponent(appName ?? "")}`, selectedEnvName);
   // Freshly-fetched detail for the selected environment; falls back to the
   // summary embedded in the app detail response when unavailable.
@@ -912,8 +946,11 @@ export function AppDetail() {
   // Preview form
   const [showPreviewForm, setShowPreviewForm] = useState(false);
   const [previewName, setPreviewName] = useState("");
+  const [previewHours,setPreviewHours]=useState("");
+  const [previewServices,setPreviewServices]=useState<string[]|undefined>(release?.previewService?[release.previewService]:undefined);
   const [previewBaseEnv, setPreviewBaseEnv] = useState("");
   const [previewImageTag, setPreviewImageTag] = useState("");
+  const [previewPullRequest, setPreviewPullRequest] = useState("");
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewSubmitting, setPreviewSubmitting] = useState(false);
 
@@ -921,6 +958,8 @@ export function AppDetail() {
   const [showPromoteModal, setShowPromoteModal] = useState(false);
   const [promoteSource, setPromoteSource] = useState("");
   const [promoteTarget, setPromoteTarget] = useState("");
+  const promotionEnv = useEnvironment(showPromoteModal ? promoteTarget : "");
+  const rollout = usePlacement(promotionEnv, data ?? undefined, true);
   const [promoteFreight, setPromoteFreight] = useState("");
   const [promotionCandidates, setPromotionCandidates] = useState<string[]>([]);
   const [candidateLabels, setCandidateLabels] = useState<Record<string, string>>({});
@@ -939,7 +978,7 @@ export function AppDetail() {
       setVerifiedPromotionAvailable(result.available);
       setPromotionCandidates(result.releases);
       setCandidateLabels(Object.fromEntries((result.details ?? []).map(release => [release.name, `${[...new Set(release.images.map(image => image.Tag))].join(", ") || release.name} · ${new Date(release.createdAt).toLocaleString()} · ${release.name.slice(0, 12)}`])));
-      setPromoteFreight(result.releases[0] ?? "");
+      setPromoteFreight(release && result.available ? "" : result.releases[0] ?? "");
     }).catch(() => {
       if (!cancelled) { setVerifiedPromotionAvailable(true); setPromoteError("Could not load verified releases. Close and retry."); }
     }).finally(() => { if (!cancelled) setCandidatesLoading(false); });
@@ -991,6 +1030,12 @@ export function AppDetail() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  function openDeleteConfirmation() {
+    setDeleteConfirmInput("");
+    setDeleteError(null);
+    setShowDeleteConfirm(true);
+  }
+
   // Rename app
   const [showRename, setShowRename] = useState(false);
   const [renameInput, setRenameInput] = useState("");
@@ -1018,7 +1063,7 @@ export function AppDetail() {
   const [retemplateWarnings, setRetemplateWarnings] = useState<RetemplateWarning[] | null>(null);
 
   useEffect(() => {
-    if (!project || !appName) return;
+    if (release || !project || !appName) return;
     let cancelled = false;
 
     getApp(project, appName)
@@ -1029,7 +1074,9 @@ export function AppDetail() {
           (e) => e.envType === "staging",
         );
         const first = res.app.environments[0];
-        setSelectedEnvName(staging?.envName ?? first?.envName ?? null);
+        const requestedEnvironment = new URLSearchParams(window.location.search).get("environment");
+        const requested = res.app.environments.find(e => e.envName === requestedEnvironment);
+        setSelectedEnvName(requested?.envName ?? staging?.envName ?? first?.envName ?? null);
       })
       .catch((err) => {
         if (!cancelled)
@@ -1044,25 +1091,28 @@ export function AppDetail() {
     };
   }, [project, appName]);
 
-  useEffect(() => {
+  useReadView(!release && project && appName ? `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}` : undefined, async (isCurrent) => {
     if (!project || !appName) return;
-    let cancelled = false;
-    let inFlight = false;
-    const timer = setInterval(async () => {
-      if (inFlight || document.hidden) return;
-      inFlight = true;
-      try {
-        const res = await getApp(project, appName);
-        if (!cancelled) setData((previous) => previous ? { ...previous, environments: res.app.environments } : res.app);
-        if (selectedEnvName) {
-          const detail = await getAppEnvironment(project, appName, selectedEnvName);
-          if (!cancelled) setSelectedEnvDetail(detail.environment);
-        }
-      } catch { /* Keep the last known state during transient failures. */ }
-      finally { inFlight = false; }
-    }, 5000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [project, appName, selectedEnvName]);
+    const res = await getApp(project, appName).catch(error => {
+      if (isCurrent() && error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+        setData(null);
+        setError(error.status === 404 ? "This app no longer exists." : "You no longer have access to this app.");
+      }
+      throw error;
+    });
+    if (!isCurrent()) return;
+    // Refresh runtime observations without replacing editable configuration.
+    setData(previous => previous ? { ...previous, environments: res.app.environments } : res.app);
+  });
+  useReadView(!release && project && appName && selectedEnvName ? `/projects/${encodeURIComponent(project)}/apps/${encodeURIComponent(appName)}/environments/${encodeURIComponent(selectedEnvName)}` : undefined, async (isCurrent) => {
+    if (!project || !appName || !selectedEnvName) return;
+    const result = await getAppEnvironment(project, appName, selectedEnvName).catch(error => {
+      if (isCurrent() && error instanceof ApiError && error.status === 404) setSelectedEnvDetail(null);
+      throw error;
+    });
+    if (!isCurrent()) return;
+    setSelectedEnvDetail(result.environment);
+  });
 
   // Upgrade rows: one per component whose template is version-managed. The
   // versions come from the app detail response (server-side, one pass over the
@@ -1212,7 +1262,7 @@ export function AppDetail() {
   // fresh runtime data. Errors are silently swallowed; the embedded summary
   // from the app detail response is used as fallback.
   useEffect(() => {
-    if (!project || !appName || !selectedEnvName) {
+    if (release || !project || !appName || !selectedEnvName) {
       setSelectedEnvDetail(null);
       return;
     }
@@ -1232,9 +1282,9 @@ export function AppDetail() {
     };
   }, [project, appName, selectedEnvName]);
 
-  function handleDeletePreview(previewName: string) {
+  async function handleDeletePreview(previewName: string) {
     if (!project || !appName) return;
-    deleteAppPreview(project, appName, previewName)
+    return deleteAppPreview(project, appName, previewName)
       .then(() => {
         setData((prev) => {
           if (!prev) return prev;
@@ -1301,14 +1351,25 @@ export function AppDetail() {
     data.environments.find((e) => e.envName === selectedEnvName) ?? null;
   // Prefer the freshly-fetched env detail when available; fall back to summary.
   const currentEnv: AppEnvironmentSummary | null =
-    selectedEnvDetail ?? currentEnvSummary;
+    selectedEnvDetail?.envName === selectedEnvName
+      ? selectedEnvDetail
+      : currentEnvSummary;
   const overallStatus = overallPhase(data.environments);
-  const primaryUrl =
-    currentEnv?.urls[0] ??
-    data.environments.find((e) => e.urls.length > 0)?.urls[0];
+  const primaryUrl = currentEnv?.urls?.[0];
+  const stableEnvNames = nonPreviewEnvs.map(e => e.envName);
+  const eligible = (data.components ?? []).filter(c => c.enabledInPreview).map(c => c.name);
+  const baseEnv = previewBaseEnv || defaultBaseEnv || "";
+  const lookupName = previewLookupName(previewName);
+  const existingLease = (release?.previews ?? data.environments)
+    .find(e => e.envType === "preview" && e.envName === lookupName)?.preview?.lease;
+  const storageRows = release && showPreviewForm
+    ? previewDependencies(data, baseEnv, existingLease?.services ?? previewServices ?? eligible, existingLease) : [];
+  const storageBlocked = storageRows.some(row => !row.mode);
 
   return (
-    <div className="space-y-6">
+    <ArgoLinks project={data.project} app={data.name} env={release ? undefined : currentEnv?.envName}>
+    <div className="app-details space-y-5">
+      {!release && <>
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1.5 text-sm text-gray-400">
         <Link to="/" className="hover:text-gray-600">
@@ -1322,14 +1383,17 @@ export function AppDetail() {
         <span className="text-gray-600">{appName}</span>
       </nav>
 
+      </>}
       {/* App header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
+      <div className="app-details-heading flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        {release?.previewsOnly && <h2>Preview environments</h2>}
+        {!release && <div className="min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="truncate text-2xl font-semibold text-gray-900">
               {data.displayName ?? data.name}
             </h1>
             <StatusBadge status={overallStatus} size="lg" />
+            <MigrateProject key={project + "/" + data.name} scope={project!} name={data.name} />
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-500">
             {(data.components?.length ?? 0) > 1 ? (
@@ -1394,10 +1458,14 @@ export function AppDetail() {
               <span className="text-gray-400">{data.description}</span>
             )}
           </div>
-        </div>
+        </div>}
 
         {/* Quick actions */}
         <div className="flex flex-shrink-0 flex-wrap gap-2">
+          {!release?.previewsOnly && <>
+          {release && upgradeRows.length > 0 && (
+            <button className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium" onClick={() => setShowUpgradeDialog(true)}>Manage template versions</button>
+          )}
           {primaryUrl && (
             <a
               href={primaryUrl}
@@ -1406,27 +1474,35 @@ export function AppDetail() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50"
             >
               {icons.externalLink}
-              Open app
+              {release ? "Open endpoint" : "Open app"}
             </a>
           )}
+          {!release && <ArgoLink />}
+          </>}
           {/* No Logs button here — the Logs tab is the one way to logs. */}
           <button
             onClick={() => {
               setShowPreviewForm(true);
               setPreviewName("");
+              setPreviewHours("");
+              setPreviewPullRequest("");
+              setPreviewImageTag("");
+              setPreviewBaseEnv("");
+              setPreviewServices(release?.previewService ? [release.previewService] : undefined);
               setPreviewError(null);
             }}
-            disabled={data?.previewsEnabled === false}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={previewSubmitting || data?.previewsEnabled === false}
+            className={release?.previewsOnly ? "pw-btn pw-main disabled:opacity-50" : "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"}
             title={
               data?.previewsEnabled === false
-                ? "Previews are disabled for this app (enable them in the values/settings tab)"
+                ? "Enable previews in Configure Service → Settings"
                 : "Create preview environment"
             }
           >
             {icons.branch}
-            Preview
+            {release?.previewsOnly ? "Create preview" : "Preview"}
           </button>
+          {!release?.previewsOnly && <>
           <button
             onClick={async () => {
               if (!project || !appName || syncState === "syncing") return;
@@ -1510,6 +1586,8 @@ export function AppDetail() {
                   setPromoteFreight("");
                   setPromoteError(null);
                   setPromoteResult(null);
+                  setCandidatesLoading(true);
+                  rollout.reset();
                   setShowPromoteModal(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-gray-700"
@@ -1520,8 +1598,13 @@ export function AppDetail() {
               </button>
             );
           })()}
-          {/* Rename/Delete live in Settings → General's danger zone — the
-              header keeps only operational actions. */}
+          <button
+            className="rounded-lg border border-red-300 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
+            onClick={openDeleteConfirmation}
+          >
+            {data.legacyService ? "Delete service" : "Delete app"}
+          </button>
+          </>}
         </div>
       </div>
       {syncState === "error" && syncError && (
@@ -1555,6 +1638,7 @@ export function AppDetail() {
         </div>
       )}
 
+      {release && !release.previewsOnly && <PinControls project={data.project} app={data.name} currentEnv={currentEnv} environments={data.environments} isDirect={data.deliveryMode === "direct"} onChanged={async () => release.onChanged()} />}
       {/* Preview form */}
       {showPreviewForm && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-5">
@@ -1567,31 +1651,43 @@ export function AppDetail() {
                 Create preview environment
               </h3>
               <p className="mt-0.5 text-xs text-gray-500">
-                Deploy <span className="font-medium">{appName}</span> to an
+                {release ? "Create an isolated namespace using the base environment’s cluster, configuration and secrets, then apply preview overrides." : <>Deploy <span className="font-medium">{appName}</span> to an
                 isolated preview namespace. It clones the base env's cluster,
                 config and secrets, then applies this app's preview overrides
-                (Values dropdown + Variables → "Preview band").
+                (Values dropdown + Variables → "Preview band").</>}
               </p>
+              <fieldset disabled={previewSubmitting}>
               <form
-                className="mt-3 flex items-end gap-2"
+                className="mt-3 flex flex-wrap items-end gap-2"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!previewName.trim() || !project || !appName) return;
+                  if (previewSubmitting || !previewName.trim() || !project || !appName || storageBlocked) return;
+                  if (!existingLease && previewServices?.length===0) {setPreviewError("Select at least one service.");return;}
                   setPreviewSubmitting(true);
                   setPreviewError(null);
                   try {
-                    await createAppPreview(project, appName, {
+                    const overrides = release?.canManage && !existingLease
+                      ? readOverrides(e.currentTarget, previewServices ?? eligible)
+                      : undefined;
+                    const request = {
                       name: previewName.trim(),
+                      duration: previewHours ? previewHours+"h" : undefined,
+                      services: existingLease?.services ?? previewServices,
+                      overrides: overrides && Object.keys(overrides).length ? overrides : undefined,
+                      pullRequest: previewPullRequest ? Number(previewPullRequest) : undefined,
                       // Omit baseEnv to default to the first stable env (staging).
                       baseEnv: previewBaseEnv || undefined,
                       // Omit imageTag to inherit the base env's image.
                       imageTag: previewImageTag.trim() || undefined,
-                    });
+                    };
+                    if (release) await createProjectPreview(release.projectId, request);
+                    else await createAppPreview(project, appName, request);
                     setShowPreviewForm(false);
                     toast.success("Preview created", {
                       description: `Preview environment "${previewName.trim()}" is being provisioned.`,
                     });
-                    navigate("/previews");
+                    if (release) release.onChanged();
+                    else navigate("/previews");
                   } catch (err) {
                     const msg = err instanceof Error ? err.message : "Failed to create";
                     setPreviewError(msg);
@@ -1601,6 +1697,20 @@ export function AppDetail() {
                   }
                 }}
               >
+                {release && <fieldset className="flex w-full flex-wrap items-center gap-3 text-sm">
+                  <legend className="mb-2 font-medium">Services sharing this preview lease</legend>
+                  {eligible.map(name=><label className="flex items-center gap-1" key={name}>
+                    <input type="checkbox" disabled={!!existingLease} checked={(existingLease?.services ?? previewServices)?.includes(name)??true} onChange={e=>{
+                      const active=previewServices??eligible;
+                      setPreviewServices(e.target.checked?[...active,name]:active.filter(n=>n!==name));
+                    }}/>{name}</label>)}
+                  <label>Lease hours <input type="number" min="1" max={release.previewPolicy?.maxHours} placeholder={String(release.previewPolicy?.defaultHours??8)} value={previewHours} onChange={e=>setPreviewHours(e.target.value)} className="w-24 rounded border p-1"/></label>
+                  <small>Redeploying preserves the current expiry.</small>
+                </fieldset>}
+                {release?.canManage && (existingLease
+                  ? <p className="w-full text-sm">This preview already exists. Use Redeploy on its card to edit overrides.</p>
+                  : <PreviewExceptions services={previewServices ?? eligible}/>)}
+                {release && <PreviewDependencies rows={storageRows} existing={!!existingLease} />}
                 <div className="flex-1">
                   <label
                     htmlFor="preview-name"
@@ -1620,9 +1730,6 @@ export function AppDetail() {
                   />
                 </div>
                 {(() => {
-                  const stableEnvNames = (data?.environments ?? [])
-                    .filter((e) => e.envType !== "preview")
-                    .map((e) => e.envName);
                   if (stableEnvNames.length === 0) return null;
                   return (
                     <div>
@@ -1634,7 +1741,7 @@ export function AppDetail() {
                       </label>
                       <select
                         id="preview-base-env"
-                        value={previewBaseEnv || stableEnvNames[0]}
+                        value={baseEnv}
                         onChange={(e) => setPreviewBaseEnv(e.target.value)}
                         className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                       >
@@ -1663,9 +1770,13 @@ export function AppDetail() {
                     className="w-40 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900 placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                   />
                 </div>
+                <div>
+                  <label htmlFor="preview-pull-request" className="mb-1 block text-xs font-medium text-gray-700">GitHub PR <span className="text-gray-400">(optional)</span></label>
+                  <input id="preview-pull-request" type="number" min="1" step="1" value={previewPullRequest} onChange={e => setPreviewPullRequest(e.target.value)} placeholder="42" className="w-24 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm" />
+                </div>
                 <button
                   type="submit"
-                  disabled={previewSubmitting || !previewName.trim()}
+                  disabled={previewSubmitting || !previewName.trim() || storageBlocked}
                   className="rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {previewSubmitting ? "Creating…" : "Create"}
@@ -1678,6 +1789,10 @@ export function AppDetail() {
                   Cancel
                 </button>
               </form>
+              </fieldset>
+              {previewSubmitting && <div className="mt-3">
+                <PreviewProgress action={existingLease ? "Redeploying" : "Creating"} name={previewName.trim()} />
+              </div>}
               {previewError && (
                 <p className="mt-2 text-xs text-red-600">{previewError}</p>
               )}
@@ -1689,7 +1804,7 @@ export function AppDetail() {
       {/* Promote modal */}
       {showPromoteModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="mx-4 w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div className="mx-4 w-full max-h-[92dvh] overflow-y-auto max-w-4xl rounded-2xl bg-white p-6 shadow-xl">
             {promoteResult ? (
               <PromoteSuccessView
                 result={promoteResult}
@@ -1698,7 +1813,7 @@ export function AppDetail() {
                 app={appName}
                 onDone={() => {
                   setShowPromoteModal(false);
-                  if (promoteTarget) setSelectedEnvName(promoteTarget);
+                  if (!release && promoteTarget) setSelectedEnvName(promoteTarget);
                 }}
               />
             ) : (
@@ -1707,16 +1822,18 @@ export function AppDetail() {
                   {icons.rocket}
                 </div>
                 <h3 className="text-lg font-semibold text-gray-900">
-                  Promote {appName}
+                  {rollout.review ? "Review promotion" : "Promote " + appName}
                 </h3>
                 <p className="mt-1 text-sm text-gray-500">
-                  Promote this app from{" "}
+                  {'Promote this project from'}{" "}
                   <span className="font-medium capitalize">{promoteSource}</span>{" "}
                   to{" "}
                   <span className="font-medium capitalize">{promoteTarget}</span>
                   .
                 </p>
 
+                <div className="mt-4 grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                <div className="min-w-0">
                 {/* Source → target visual */}
                 <div className="mt-4 flex items-center gap-3">
                   <div className="flex-1 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-center">
@@ -1746,15 +1863,23 @@ export function AppDetail() {
                   </div>
                 </div>
 
+                {release && <>
+                  <ReleaseTargets env={data.environments.find(e => e.envName === promoteSource)} />
+                  <ReleaseTargets env={data.environments.find(e => e.envName === promoteTarget)} />
+                </>}
                 {verifiedPromotionAvailable && <label className="mt-4 block text-sm">
                   Verified release
                   <select className="mt-1 w-full rounded border px-3 py-2" value={promoteFreight}
-                    onChange={(event) => setPromoteFreight(event.target.value)} disabled={promoteSubmitting || candidatesLoading}>
+                    onChange={(event) => setPromoteFreight(event.target.value)} disabled={rollout.review || promoteSubmitting || candidatesLoading}>
                     {promotionCandidates.length === 0 && <option value="">{candidatesLoading ? "Loading verified releases…" : promoteError ? "Release verification unavailable" : "No verified releases available"}</option>}
+                    {release && promotionCandidates.length > 0 && <option value="" disabled>Select a verified release</option>}
                     {promotionCandidates.map(release => <option key={release} value={release}>{candidateLabels[release] ?? release}</option>)}
                   </select>
                   <span className="mt-1 block text-xs text-slate-500">Promotes this release without changing the upstream environment. Verification is checked again when submitted.</span>
                 </label>}
+                </div>
+                <fieldset className="mt-4 min-w-0" disabled={promoteSubmitting}>{rollout.panel ?? <p className="text-sm text-slate-500">Using configured deployment targets for {promoteTarget}.</p>}</fieldset>
+                </div>
                 {promoteError && (
                   <div className="mt-3 rounded-md bg-red-50 px-3 py-2">
                     <p className="text-sm text-red-700">{promoteError}</p>
@@ -1764,14 +1889,17 @@ export function AppDetail() {
                   <button
                     onClick={async () => {
                       if (!project || !appName || !promoteTarget) return;
+                      if (!rollout.review) {rollout.show(true); return;}
                       setPromoteSubmitting(true);
                       setPromoteError(null);
                       try {
                         const result = await promoteApp(project, appName, {
                           targetEnvironment: promoteTarget,
+                          targets: rollout.targets,
                           freight: promoteFreight.trim() || undefined,
                         });
                         setPromoteResult(result);
+                        release?.onChanged();
                         if (result.kargoPromotion) {
                           toast.info("Kargo promotion initiated", {
                             description: `Promoting to ${promoteTarget} — tracking phase…`,
@@ -1789,17 +1917,17 @@ export function AppDetail() {
                         setPromoteSubmitting(false);
                       }
                     }}
-                    disabled={promoteSubmitting || !promoteTarget || candidatesLoading || (verifiedPromotionAvailable && !promoteFreight)}
-                    className="flex-1 rounded-lg bg-gray-900 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+                    disabled={rollout.invalid || (rollout.review && rollout.needsConfirmation) || promoteSubmitting || !promoteTarget || candidatesLoading || (verifiedPromotionAvailable && !promoteFreight)}
+                    className="flex-1 rounded-lg bg-blue-700 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50"
                   >
-                    {promoteSubmitting ? "Promoting…" : `Promote to ${promoteTarget}`}
+                    {promoteSubmitting ? "Promoting…" : !rollout.review ? "Review promotion" : `Promote to ${promoteTarget}`}
                   </button>
                   <button
-                    onClick={() => setShowPromoteModal(false)}
+                    onClick={() => rollout.review ? rollout.show(false) : setShowPromoteModal(false)}
                     disabled={promoteSubmitting}
                     className="flex-1 rounded-lg border border-gray-300 bg-white py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
                   >
-                    Cancel
+                    {rollout.review ? "Back" : "Cancel"}
                   </button>
                 </div>
               </>
@@ -2031,7 +2159,8 @@ export function AppDetail() {
                       toast.success(`Re-published ${appName} from suparship's stored state`);
                       setShowUpgradeDialog(false);
                       const refreshed = await getApp(project, appName);
-                      setData(refreshed.app);
+                      if (release) release.onChanged();
+                      else setData(refreshed.app);
                       void checkDrift(true);
                       return;
                     }
@@ -2063,7 +2192,8 @@ export function AppDetail() {
                     if (pendingUpgrades.length === 0) {
                       setShowUpgradeDialog(false);
                       const refreshed = await getApp(project, appName);
-                      setData(refreshed.app);
+                      if (release) release.onChanged();
+                      else setData(refreshed.app);
                       return;
                     }
                     const res = await upgradeAppComponents(
@@ -2085,7 +2215,8 @@ export function AppDetail() {
                     setShowUpgradeDialog(false);
                     // Refresh app detail so the pins reflect the new state.
                     const refreshed = await getApp(project, appName);
-                    setData(refreshed.app);
+                    if (release) release.onChanged();
+                      else setData(refreshed.app);
                   } catch (err) {
                     toast.error(err instanceof Error ? err.message : "Upgrade failed");
                   } finally {
@@ -2117,6 +2248,7 @@ export function AppDetail() {
         </div>
       )}
 
+      {!release && <>
       {/* Delete app confirmation modal */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -2128,8 +2260,9 @@ export function AppDetail() {
             </div>
             <h3 className="text-lg font-semibold text-gray-900">Delete {appName}</h3>
             <p className="mt-1 text-sm text-gray-500">
-              This action cannot be undone. The app and all its environments will be permanently removed.
-              GitOps manifests will be deleted from the repository.
+              {data.legacyService
+                ? "This permanently removes the service from Suparship. Deployed resources stay in place."
+                : "This permanently removes the app and its environments. Only verified, unchanged GitOps files will be removed. Argo CD may prune managed workloads."}
             </p>
             <p className="mt-3 text-sm text-gray-700">
               Type <span className="font-mono font-semibold text-gray-900">{appName}</span> to confirm.
@@ -2168,7 +2301,7 @@ export function AppDetail() {
                 disabled={deleting || deleteConfirmInput !== appName}
                 className="flex-1 rounded-lg bg-red-600 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
               >
-                {deleting ? "Deleting…" : "Delete app"}
+                {deleting ? "Deleting…" : data.legacyService ? "Delete service" : "Delete app"}
               </button>
               <button
                 onClick={() => setShowDeleteConfirm(false)}
@@ -2265,11 +2398,12 @@ export function AppDetail() {
           widget belongs to the env-scoped tabs' content, not to the page
           chrome. Settings (app-level configuration) renders with no
           environment context at all. */}
-      <div className="border-b border-gray-200">
-        <nav className="-mb-px flex items-center gap-6">
+      <div className="app-details-tabs border-b border-gray-200">
+        <nav className="-mb-px flex flex-wrap items-center gap-x-6 gap-y-3">
           {TABS.map((tab) => (
             <button
               key={tab.id}
+              aria-current={activeTab === tab.id ? "page" : undefined}
               onClick={() => setActiveTab(tab.id)}
               className={`pb-3 text-sm font-medium transition-colors ${
                 activeTab === tab.id
@@ -2301,7 +2435,7 @@ export function AppDetail() {
 
       {/* Environment pipeline bar: stable envs as pipeline nodes, previews as
           pills — the env selector for the runtime tabs below it. */}
-      {activeTab !== "settings" && (
+      {activeTab !== "settings" && activeTab !== "variables" && activeTab !== "compare" && (
         <EnvPipelineBar
           project={project ?? ""}
           appName={appName ?? ""}
@@ -2317,8 +2451,11 @@ export function AppDetail() {
       )}
 
       {/* Tab panels */}
-      {activeTab === "overview" && (
+      {activeTab === "reviews" && <ChangeReviews key={`${data.project}/${data.name}/${currentEnv?.envName}`} project={data.project} app={data.name} environment={currentEnv?.envType === "preview" ? "" : currentEnv?.envName ?? ""} />}
+      {activeTab === "compare" && <CompareEnvironments data={data} onSaved={async () => {const refreshed = await getApp(data.project, data.name); setData(refreshed.app);}} />}
+      <div hidden={activeTab !== "overview"}><EditorVisibility value={activeTab === "overview"}>
         <OverviewTab
+          key={`${data.project}/${data.name}`}
           data={data}
           currentEnv={currentEnv}
           project={data.project}
@@ -2328,7 +2465,8 @@ export function AppDetail() {
           }}
           onUpgrade={() => setShowUpgradeDialog(true)}
         />
-      )}
+      </EditorVisibility></div>
+      <div hidden={activeTab !== "variables"}><EditorVisibility value={activeTab === "variables"}><EnvVarsTab key={`${data.project}/${data.name}`} project={data.project} appName={data.name} environments={data.environments} selectedEnvName={currentEnv?.envName ?? null} /></EditorVisibility></div>
       {activeTab === "deployments" && (
         <DeploymentsTab
           project={project ?? ""}
@@ -2361,11 +2499,7 @@ export function AppDetail() {
             setRenameError(null);
             setShowRename(true);
           }}
-          onDelete={() => {
-            setDeleteConfirmInput("");
-            setDeleteError(null);
-            setShowDeleteConfirm(true);
-          }}
+          onDelete={openDeleteConfirmation}
         />
       )}
       {activeTab === "logs" && (
@@ -2378,7 +2512,9 @@ export function AppDetail() {
         />
       )}
       {activeTab === "traffic" && <TrafficTab />}
+      </>}
     </div>
+    </ArgoLinks>
   );
 }
 
@@ -2619,7 +2755,8 @@ function ValuesLayers({
 }
 
 
-function AppValuesEditor({
+export function AppValuesEditor({
+  identity,
   data,
   project,
   currentEnvName,
@@ -2630,6 +2767,7 @@ function AppValuesEditor({
   project: string;
   currentEnvName: string | null;
   onSaved: () => Promise<void>;
+  identity?: { project: string; service: string };
   // composed hides the app-level VALUES editor (inert for composed apps — each
   // component has its own values), while keeping the delivery/CD/images/previews
   // settings below it, which ARE app-level and apply to composed apps too.
@@ -2657,26 +2795,17 @@ function AppValuesEditor({
   const [validationMode, setValidationMode] = useState<"persistent" | "ephemeral">("persistent");
   const [separateValidation, setSeparateValidation] = useState(false);
   const [verification, setVerification] = useState<Record<string, string>>({});
+ const [validationPolicies,setValidationPolicies]=useState<Record<string,"retain"|"disposable">>({});
+ const [validationValues,setValidationValues]=useState<Record<string,string>>({});
   const [cdSaving, setCdSaving] = useState(false);
-  const [previewsEnabled, setPreviewsEnabled] = useState(true);
   const [deliveryMode, setDeliveryMode] = useState("pipeline");
   const [deliverySaving, setDeliverySaving] = useState(false);
   // Per-env deploy opt-in for direct apps, keyed by env name. Seeded from each
   // env's effective `deploy`.
   const [deployEnvs, setDeployEnvs] = useState<Record<string, boolean>>({});
   const [deploySaving, setDeploySaving] = useState(false);
-  const [previewsSaving, setPreviewsSaving] = useState(false);
   // Org environments (for resolving each env's clusterRefs / active cluster).
   const [orgEnvs, setOrgEnvs] = useState<OrgEnvironment[]>([]);
-  // Per-env target-cluster selection draft, keyed env name → selected cluster
-  // names. ["*"] means all of that env's clusters; any other list is an explicit
-  // subset. The inherit state (env default only) is shown as the active cluster
-  // selected and omitted from the save payload.
-  const [targetClusters, setTargetClusters] = useState<Record<string, string[]>>(
-    {},
-  );
-  const [targetClustersSaving, setTargetClustersSaving] = useState(false);
-
   // Keep the values scope in step with the environment selected above: a preview
   // selects the shared preview band, a stable env selects its own overrides. So
   // the editor (and effective pane) reflect what you're looking at.
@@ -2724,7 +2853,8 @@ function AppValuesEditor({
   const baselineReposRef = useRef<ReadonlySet<string> | null>(null);
   const [imagesSaving, setImagesSaving] = useState(false);
 
-  const environmentConfigKey = JSON.stringify((data.environments ?? []).map(env => [env.envName, env.deploy]));
+  const componentValidationConfigKey = JSON.stringify(data.components.map(c=>[c.name,c.stateful,c.releaseValidationDataPolicy,c.envValues]));
+ const environmentConfigKey = JSON.stringify((data.environments ?? []).map(env => [env.envName, env.deploy]));
   // Health-only updates must not reset unsaved settings.
 
   useEffect(() => {
@@ -2739,10 +2869,11 @@ function AppValuesEditor({
     setCdManaged(data.cd?.managed ?? false);
     setAutoPromote(data.cd?.autoPromote ?? false);
     setValidationEnvironment(data.cd?.releaseValidationEnvironment ?? "");
-    setValidationMode(data.cd?.releaseValidationMode === "ephemeral" ? "ephemeral" : "persistent");
+    setValidationMode(!data.cd?.releaseValidationEnvironment || data.cd?.releaseValidationMode === "ephemeral" ? "ephemeral" : "persistent");
     setSeparateValidation(Boolean(data.cd?.releaseValidationEnvironment));
+    setValidationValues(Object.fromEntries(data.components.filter(c=>c.stateful && c.enabledInReleaseValidation !== false).map(c=>[c.name,stringifyOverlay(c.envValues?.[data.cd?.releaseValidationEnvironment || "release-validation"])])));
+    setValidationPolicies(Object.fromEntries(data.components.filter(c=>c.stateful && c.enabledInReleaseValidation !== false).map(c=>[c.name,c.releaseValidationDataPolicy==="disposable"?"disposable":"retain"])));
     setVerification(Object.fromEntries(Object.entries(data.cd?.verification ?? {}).map(([env, names]) => [env, names.join(", ")])));
-    setPreviewsEnabled(data.previewsEnabled ?? true);
     setDeliveryMode(data.deliveryMode === "direct" ? "direct" : "pipeline");
     const de: Record<string, boolean> = {};
     for (const e of data.environments ?? []) {
@@ -2750,7 +2881,7 @@ function AppValuesEditor({
     }
     setDeployEnvs(de);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.rawValues, data.envRawValues, data.cd, data.previewsEnabled, data.deliveryMode, environmentConfigKey]);
+  }, [data.rawValues, data.envRawValues, data.cd, data.previewsEnabled, data.deliveryMode, componentValidationConfigKey, environmentConfigKey]);
 
   // Seed the per-unique-image CD rules from the app's saved bindings (or
   // inherit-from-template declared defaults when none), grouped by repository. On a
@@ -2899,6 +3030,8 @@ function AppValuesEditor({
   }
 
   const cdDirty =
+ Object.entries(validationValues).some(([name,text])=>{const parsed=parseYamlOverlay(text);const component=data.components.find(c=>c.name===name);return parsed.error!==null || !deepEqual(parsed.value??{},component?.envValues?.[validationEnvironment||"release-validation"]??{});}) ||
+ JSON.stringify(validationPolicies)!==JSON.stringify(Object.fromEntries(data.components.filter(c=>c.stateful && c.enabledInReleaseValidation !== false).map(c=>[c.name,c.releaseValidationDataPolicy==="disposable"?"disposable":"retain"]))) ||
     cdManaged !== (data.cd?.managed ?? false) ||
     autoPromote !== (data.cd?.autoPromote ?? false) ||
     (separateValidation ? validationEnvironment : "") !== (data.cd?.releaseValidationEnvironment ?? "") ||
@@ -2953,100 +3086,6 @@ function AppValuesEditor({
     }
   }
 
-  // Resolve an env's bound clusters + its default (active) cluster from the org
-  // env registry, mirroring AppClusterSecrets: clusterRefs, else [activeClusterRef].
-  function resolveEnvClusters(envName: string): {
-    clusters: string[];
-    defaultCluster: string;
-  } {
-    const oe = orgEnvs.find((e) => e.name === envName);
-    const clusters = oe?.clusterRefs?.length
-      ? oe.clusterRefs
-      : oe?.activeClusterRef
-        ? [oe.activeClusterRef]
-        : [];
-    const defaultCluster = oe?.activeClusterRef || clusters[0] || "";
-    return { clusters, defaultCluster };
-  }
-
-  // Only envs with more than one cluster to choose from get a picker.
-  const targetClusterEnvs = stableEnvList
-    .map((e) => ({ envName: e.envName, ...resolveEnvClusters(e.envName) }))
-    .filter((e) => e.clusters.length > 1);
-
-  // Seed the target-cluster draft from the persisted selection whenever the app
-  // data or the resolved org envs change. ["*"] → all; a stored subset → those;
-  // absent/empty → the env default (active cluster), shown as the inherit state.
-  useEffect(() => {
-    const next: Record<string, string[]> = {};
-    for (const e of targetClusterEnvs) {
-      const saved = data.targetClusters?.[e.envName];
-      if (saved && saved.length === 1 && saved[0] === "*") {
-        next[e.envName] = ["*"];
-      } else if (saved && saved.length > 0) {
-        next[e.envName] = saved.filter((c) => e.clusters.includes(c));
-      } else {
-        next[e.envName] = e.defaultCluster ? [e.defaultCluster] : [];
-      }
-    }
-    setTargetClusters(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, orgEnvs]);
-
-  // Normalize a per-env selection to its wire value, or null to inherit (omit).
-  // ["*"] → all; just the default cluster (or nothing) → inherit; else the subset.
-  function targetClusterValue(
-    envName: string,
-    sel: string[],
-  ): string[] | null {
-    if (sel.length === 1 && sel[0] === "*") return ["*"];
-    const { clusters, defaultCluster } = resolveEnvClusters(envName);
-    const chosen = sel.filter((c) => clusters.includes(c));
-    if (chosen.length === 0) return null;
-    if (chosen.length === 1 && chosen[0] === defaultCluster) return null;
-    return [...chosen].sort();
-  }
-
-  function buildTargetClusters(
-    source: Record<string, string[]>,
-  ): Record<string, string[]> {
-    const out: Record<string, string[]> = {};
-    for (const e of targetClusterEnvs) {
-      const v = targetClusterValue(e.envName, source[e.envName] ?? []);
-      if (v) out[e.envName] = v;
-    }
-    return out;
-  }
-
-  const savedTargetClusters = buildTargetClusters(
-    Object.fromEntries(
-      targetClusterEnvs.map((e) => [
-        e.envName,
-        data.targetClusters?.[e.envName] ?? [],
-      ]),
-    ),
-  );
-  const draftTargetClusters = buildTargetClusters(targetClusters);
-  const targetClustersDirty =
-    JSON.stringify(savedTargetClusters) !== JSON.stringify(draftTargetClusters);
-
-  async function saveTargetClusters() {
-    setTargetClustersSaving(true);
-    try {
-      await updateApp(project, data.name, {
-        targetClusters: draftTargetClusters,
-      });
-      toast.success("Target clusters saved — re-publishing to GitOps.");
-      await onSaved();
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to save target clusters",
-      );
-    } finally {
-      setTargetClustersSaving(false);
-    }
-  }
-
   async function removeFromCluster(envName: string) {
     if (
       !window.confirm(
@@ -3080,10 +3119,16 @@ function AppValuesEditor({
   }
 
   async function saveCD() {
+    const componentOverrides: Record<string,Record<string,unknown>>={};
+ if(separateValidation && validationMode === "ephemeral") {
+ for(const [name,text] of Object.entries(validationValues)) {
+ const parsed=parseYamlOverlay(text);if(parsed.error){toast.error(`Invalid validation values for ${name}: ${parsed.error}`);return;}componentOverrides[name]=parsed.value??{};
+ }
+ }
     setCdSaving(true);
     const progress = toast.loading("Saving CD settings — publishing to GitOps…");
     try {
-      await updateApp(project, data.name, { cd: { managed: cdManaged, autoPromote, releaseValidationEnvironment: separateValidation ? validationEnvironment : "", releaseValidationMode: separateValidation ? validationMode : "persistent", verification: Object.fromEntries(Object.entries(verification).map(([env, names]) => [env, names.split(",").map(name => name.trim()).filter(Boolean)])) } });
+      await updateApp(project, data.name, { componentValidationPolicies: validationPolicies, ...(Object.keys(componentOverrides).length ? {envComponentValues:{[validationEnvironment]:componentOverrides}} : {}), cd: { managed: cdManaged, autoPromote, releaseValidationManaged: separateValidation && (data.cd?.releaseValidationManaged === true || !data.cd?.releaseValidationEnvironment), releaseValidationEnvironment: separateValidation ? validationEnvironment : "", releaseValidationMode: separateValidation ? validationMode : "persistent", verification: Object.fromEntries(Object.entries(verification).map(([env, names]) => [env, names.split(",").map(name => name.trim()).filter(Boolean)])) } });
       toast.success("CD settings saved and published to GitOps.", { id: progress });
       await onSaved();
     } catch (err) {
@@ -3098,7 +3143,11 @@ function AppValuesEditor({
 
   // Dirty = the edited rules differ from the saved baseline (re-seeded from the
   // persisted bindings), so Save enables only on an actual change.
+  const missingImageBindings = composedApp
+    ? missingComponentImageBindings(discoveredImages, imageRules, data.components ?? [])
+    : [];
   const imagesDirty = (() => {
+    if (missingImageBindings.length > 0) return true;
     const savedTK = composedApp
       ? savedByTagKeyFromComponents(data.components ?? [])
       : savedByTagKeyFromApp(data.images);
@@ -3143,21 +3192,6 @@ function AppValuesEditor({
       );
     } finally {
       setImagesSaving(false);
-    }
-  }
-
-  const previewsDirty = previewsEnabled !== (data.previewsEnabled ?? true);
-
-  async function savePreviews() {
-    setPreviewsSaving(true);
-    try {
-      await updateApp(project, data.name, { previewsEnabled });
-      toast.success("Preview settings saved.");
-      await onSaved();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save preview settings");
-    } finally {
-      setPreviewsSaving(false);
     }
   }
 
@@ -3211,7 +3245,7 @@ function AppValuesEditor({
                       {env} overrides{dirtyValueScopes.includes(env) ? " •" : ""}
                     </option>
                   ))}
-                  {previewsEnabled && (
+                  {data.previewsEnabled && (
                     <option value={PREVIEW_SCOPE}>
                       preview overrides (all previews)
                       {dirtyValueScopes.includes(PREVIEW_SCOPE) ? " •" : ""}
@@ -3267,6 +3301,10 @@ function AppValuesEditor({
         >
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <ValuesEditor
+              variableContext={serviceVariableContext(
+                identity?.project ?? project, identity?.service ?? data.name, data.name,
+                scope === BASE_SCOPE ? "" : scope, data.components?.length === 1 ? data.components[0]!.name : "",
+              )}
               label={scope === BASE_SCOPE ? "Base overrides" : `${scope} overrides`}
               value={activeText}
               configVars={configVars}
@@ -3401,7 +3439,7 @@ function AppValuesEditor({
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-gray-700">Environments</p>
               <p className="mt-1 text-xs text-gray-400">
-                Remove an app from an environment above the base to take it out
+                {'Remove this project from an environment'} above the base to take it out
                 of the promotion pipeline — its workload is pruned and its Kargo
                 stage is dropped, re-linking the chain. The base env can't be
                 removed. Re-deploy to add it back, then promote.
@@ -3427,7 +3465,7 @@ function AppValuesEditor({
                         </span>
                       )}
                     </span>
-                    {!e.isBase &&
+                    {data.cd?.releaseValidationManaged && e.envName === "release-validation" ? <span className="text-xs text-gray-500">Managed by delivery settings</span> : !e.isBase &&
                       (e.deploy ? (
                         <button
                           onClick={() => removeFromCluster(e.envName)}
@@ -3450,101 +3488,15 @@ function AppValuesEditor({
           </div>
         )}
 
-        {targetClusterEnvs.length > 0 && (
-          <div className="mt-4 border-t border-gray-100 pt-4">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-gray-700">
-                  Target clusters
-                </p>
-                <p className="mt-1 text-xs text-gray-400">
-                  Choose which of each environment's clusters this app deploys
-                  to. Leave the default (the environment's active cluster) to
-                  inherit, pick a specific subset, or select “All clusters” to
-                  follow every cluster the environment has.
-                </p>
-                <div className="mt-3 space-y-3">
-                  {targetClusterEnvs.map((e) => {
-                    const sel = targetClusters[e.envName] ?? [];
-                    const isAll = sel.length === 1 && sel[0] === "*";
-                    return (
-                      <div
-                        key={e.envName}
-                        className="rounded-lg border border-gray-200 p-3"
-                      >
-                        <p className="mb-2 text-xs font-medium capitalize text-gray-700">
-                          {e.envName}
-                        </p>
-                        <div className="flex flex-wrap gap-x-4 gap-y-2">
-                          <label className="flex items-center gap-2 text-xs text-gray-600">
-                            <input
-                              type="checkbox"
-                              checked={isAll}
-                              onChange={(ev) =>
-                                setTargetClusters((cur) => ({
-                                  ...cur,
-                                  [e.envName]: ev.target.checked
-                                    ? ["*"]
-                                    : e.defaultCluster
-                                      ? [e.defaultCluster]
-                                      : [],
-                                }))
-                              }
-                              className="h-4 w-4 rounded border-gray-300"
-                            />
-                            <span className="font-medium">All clusters</span>
-                          </label>
-                          {e.clusters.map((cluster) => (
-                            <label
-                              key={cluster}
-                              className="flex items-center gap-2 text-xs text-gray-600"
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={isAll}
-                                checked={isAll || sel.includes(cluster)}
-                                onChange={(ev) =>
-                                  setTargetClusters((cur) => {
-                                    const prev = cur[e.envName] ?? [];
-                                    const nextSel = ev.target.checked
-                                      ? [
-                                          ...prev.filter((c) => c !== "*"),
-                                          cluster,
-                                        ]
-                                      : prev.filter((c) => c !== cluster);
-                                    return { ...cur, [e.envName]: nextSel };
-                                  })
-                                }
-                                className="h-4 w-4 rounded border-gray-300 disabled:opacity-50"
-                              />
-                              <span className="font-mono">{cluster}</span>
-                              {cluster === e.defaultCluster && (
-                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600">
-                                  active
-                                </span>
-                              )}
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              <button
-                onClick={saveTargetClusters}
-                disabled={targetClustersSaving || !targetClustersDirty}
-                className="shrink-0 rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-              >
-                {targetClustersSaving ? "Saving…" : "Save"}
-              </button>
-            </div>
+        {orgEnvs.filter(o => (o.clusterRefs?.length ?? 0)>1 && stableEnvList.some(e=>e.envName===o.name)).map(o=>
+          <div key={o.name} className="mt-4 border-t border-gray-100 pt-4">
+            <TargetSettings app={data} env={o} reload={onSaved} />
           </div>
         )}
 
         {!isDirect && (
           <div className="mt-4 border-t border-gray-100 pt-4">
-            <div className="flex items-start justify-between gap-4">
+            <div className="space-y-4">
               <div className="min-w-0">
                 <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
                   <input
@@ -3575,32 +3527,39 @@ function AppValuesEditor({
                   Promotes a verified release automatically after the upstream rollout and configured checks pass. A pinned source does not block releases already verified.
                 </p>
                 <label className="mt-4 flex items-center gap-2 text-sm font-medium text-gray-700">
-                  <input type="checkbox" checked={separateValidation} onChange={event => { setSeparateValidation(event.target.checked); if (event.target.checked) setCdManaged(true); }} />
+                  <input type="checkbox" checked={separateValidation} onChange={event => { setSeparateValidation(event.target.checked); if (event.target.checked) { setCdManaged(true); if (!data.cd?.releaseValidationEnvironment) setValidationEnvironment("release-validation"); } }} />
                   Use a separate release validation environment
                 </label>
                 <p className="mt-1 text-xs text-gray-500">Optional. Keep new releases moving while staging is pinned. Choose whether validation workloads stay running between releases.</p>
                 {separateValidation && (
                   <div className="mt-2 space-y-2">
-                    <label className="block text-xs font-medium text-gray-700">
+                    {data.cd?.releaseValidationEnvironment && !data.cd?.releaseValidationManaged ? <label className="block text-xs font-medium text-gray-700">
                       Validation environment
                       <select className="mt-1 block w-full rounded border border-gray-300 px-2 py-1" value={validationEnvironment} onChange={event => setValidationEnvironment(event.target.value)}>
                         <option value="">Choose an environment</option>
                         {orgEnvs.filter(env => env.name !== "prod" && env.name !== "production" && env.name !== data.environments.find(e => e.isBase)?.envName && (env.clusterRefs?.length ?? 0) > 0).map(env => <option key={env.name} value={env.name}>{env.displayName || env.name}</option>)}
                       </select>
-                    </label>
+                    </label> : <p className="text-xs text-gray-700">Managed automatically on the base environment’s cluster, in a dedicated release-validation namespace. No environment or cluster registration is needed.</p>}
                     <label className="block text-xs font-medium text-gray-700">
                       Validation lifecycle
                       <select className="mt-1 block w-full rounded border border-gray-300 px-2 py-1" value={validationMode} onChange={event => setValidationMode(event.target.value as "persistent" | "ephemeral")}>
-                        <option value="persistent">Persistent (default)</option>
-                        <option value="ephemeral">Ephemeral — create for each release</option>
+                        <option value="persistent">{data.cd?.releaseValidationEnvironment && !data.cd?.releaseValidationManaged ? "Persistent (default)" : "Persistent"}</option>
+                        <option value="ephemeral">{data.cd?.releaseValidationEnvironment && !data.cd?.releaseValidationManaged ? "Ephemeral — create for each release" : "Ephemeral (default) — create for each release"}</option>
                       </select>
                     </label>
-                    <p className="text-xs text-gray-500">{validationMode === "ephemeral" ? "Creates workloads for validation, then deletes them after checks pass. Failed runs remain for one hour for debugging. All chart-managed resources are disposable; keep databases and other persistent data outside this environment. Namespace and platform configuration remain. One run at a time; newer queued builds are combined into the latest release." : "Workloads stay running between releases and consume resources continuously. Use this for stable endpoints or stateful dependencies."}</p>
-                    <p className="text-xs text-gray-500">Create and bind a separate environment in Settings → Environments first. Configure its databases, queues, secrets and external-service test accounts independently. Existing pins stay in place.</p>
-                    {validationEnvironment && <p className="text-xs text-gray-700">Main builds → {validationEnvironment} → downstream release environments. The base staging environment receives main builds independently when unpinned. Configure acceptance checks for {validationEnvironment} below; checks are not copied from staging.</p>}
+                    <p className="text-xs text-gray-500">{validationMode === "ephemeral" ? "Creates workloads for validation, then deletes them after checks pass. Failed runs remain for one hour for debugging. Chart-managed resources are removed. Stateful components require explicit disposal and temporary storage; keep persistent dependencies outside this environment. Namespace and platform configuration remain. One run at a time; newer queued builds are combined into the latest release." : "Workloads stay running between releases and consume resources continuously. Use this for stable endpoints or stateful dependencies."}</p>
+                    <p className="text-xs text-gray-500">Managed validation inherits base values, configuration and secrets, with its own HTTPRoute and hostname. Use release-validation overrides for isolated credentials or different behavior. Shared credentials still access the same external systems. Existing registered validation environments retain their own configuration.</p>
+                    {validationEnvironment && <p className="text-xs text-gray-700">Main builds → {validationEnvironment} → downstream release environments. The base staging environment receives main builds independently when unpinned. Configure acceptance checks for {validationEnvironment} below; configure checks explicitly for this validation source.</p>}
                     <p className="text-xs text-gray-500">Disabling restores the ordered pipeline. For ephemeral validation, wait until cleanup finishes before changing lifecycle or environment. Pins and rollbacks require persistent mode; suspension pauses new runs.</p>
                   </div>
                 )}
+                {separateValidation && validationMode === "ephemeral" && data.components.some(c=>c.stateful && c.enabledInReleaseValidation !== false) && (
+ <fieldset className="mt-3 space-y-2 rounded border border-gray-200 p-3">
+ <legend className="px-1 text-sm font-medium text-gray-700">Stateful validation data</legend>
+ <p className="text-xs text-gray-500">Each stateful component must be explicitly disposable. Disable persistence in its release-validation values. Suparship checks the rendered chart and rejects PVCs, volume claim templates and external storage. Staging and production keep their storage protection.</p>
+ {data.components.filter(c=>c.stateful && c.enabledInReleaseValidation !== false).map(c=><div key={c.name} className="space-y-2"><label className="flex items-center gap-2 text-xs text-gray-700"><input type="checkbox" checked={validationPolicies[c.name]==="disposable"} onChange={e=>setValidationPolicies(current=>({...current,[c.name]:e.target.checked?"disposable":"retain"}))} />Dispose of {c.name} data only in ephemeral release validation</label>{validationPolicies[c.name]==="disposable" && <label className="block text-xs text-gray-600">{c.name} validation values<textarea className="mt-1 block w-full rounded border border-gray-300 p-2 font-mono text-xs" rows={4} value={validationValues[c.name]??""} placeholder={"persistence:\n  enabled: false"} onChange={e=>setValidationValues(current=>({...current,[c.name]:e.target.value}))} /><span className="mt-1 block text-gray-500">Only validation is affected. Use the persistence settings supported by this component’s chart; other environments keep their existing values.</span></label>}</div>)}
+ </fieldset>
+ )}
                 <p className="mt-3 text-sm font-medium text-gray-700">Acceptance checks</p>
                 <p className="mt-1 text-xs text-gray-500">Enter existing AnalysisTemplate names, separated by commas. Templates must exist in the project's Kargo namespace. Empty means rollout health checks only.</p>
                 {Array.from(new Set([...envs, ...(separateValidation && validationEnvironment ? [validationEnvironment] : [])])).filter(env => env !== PREVIEW_SCOPE).map(env => (
@@ -3610,13 +3569,20 @@ function AppValuesEditor({
                   </label>
                 ))}
               </div>
-              <button
-                onClick={saveCD}
-                disabled={cdSaving || !cdDirty || (separateValidation && !validationEnvironment)}
-                className="shrink-0 rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-              >
-                {cdSaving ? "Saving…" : "Save CD"}
-              </button>
+              <div className="flex flex-wrap items-center gap-3 border-t border-gray-100 pt-3">
+                <button
+                  onClick={saveCD}
+                  disabled={cdSaving || !cdDirty || (separateValidation && !validationEnvironment)}
+                  className="shrink-0 rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
+                >
+                  {cdSaving ? "Saving…" : "Save delivery settings"}
+                </button>
+                {separateValidation && !validationEnvironment && (
+                  <p role="status" className="text-xs text-amber-700">
+                    Choose a validation environment to save. If none are available, create one and assign a cluster in Settings → Environments first.
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -3629,9 +3595,15 @@ function AppValuesEditor({
                   Images (CD pull)
                 </p>
                 <p className="mb-3 mt-1 text-xs text-gray-400">
-                  Detected from this app's effective values. One rule per unique
+                  {"Detected from this project's effective values."} One rule per unique
                   image — pick which Kargo watches and how it selects tags.
                 </p>
+                {missingImageBindings.length > 0 && (
+                  <p className="mb-3 text-sm text-amber-700" role="status">
+                    The selected image rule is not saved for: {missingImageBindings.join(", ")}.
+                    Save to apply it to every listed component.
+                  </p>
+                )}
                 <ImagePullRules
                   discovered={discoveredImages}
                   rules={imageRules}
@@ -3649,34 +3621,6 @@ function AppValuesEditor({
             </div>
           </div>
         )}
-
-        <div className="mt-4 border-t border-gray-100 pt-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                <input
-                  type="checkbox"
-                  checked={previewsEnabled}
-                  onChange={(e) => setPreviewsEnabled(e.target.checked)}
-                  className="h-4 w-4 rounded border-gray-300"
-                />
-                Previews enabled
-              </label>
-              <p className="mt-1 text-xs text-gray-400">
-                When enabled, this app can be deployed to ephemeral preview
-                (PR) environments. A preview clones a base env (default staging)
-                and deploys all the app's enabled components.
-              </p>
-            </div>
-            <button
-              onClick={savePreviews}
-              disabled={previewsSaving || !previewsDirty}
-              className="shrink-0 rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-            >
-              {previewsSaving ? "Saving…" : "Save"}
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );
@@ -3719,7 +3663,7 @@ function ClusterOverridesEditor({
             value: String(v),
           }));
           envMap[cluster] = {
-            replicas: existing?.replicas ? String(existing.replicas) : "",
+            replicas: existing?.replicas != null ? String(existing.replicas) : "",
             rows,
           };
         }
@@ -3765,21 +3709,27 @@ function ClusterOverridesEditor({
     try {
       const payload: NonNullable<UpdateAppRequest["clusterOverrides"]> = {};
       for (const env of fanoutEnvs) {
-        const envPayload: Record<string, ClusterValueOverride> = {};
+        const envPayload: Record<string, ClusterValueOverride> = {...data.clusterOverrides?.[env.name]};
         for (const cluster of env.clusters) {
           const cd = draft[env.name]?.[cluster];
           if (!cd) continue;
+          const existing = envPayload[cluster];
           const values: Record<string, unknown> = {};
           for (const r of cd.rows) {
-            if (r.key.trim()) values[r.key.trim()] = r.value;
+            const key = r.key.trim();
+            if (!key) continue;
+            // Preserve types of nested YAML and scalar values the user left alone.
+            const original = existing?.values?.[key];
+            values[key] = original !== undefined && String(original) === r.value ? original : r.value;
           }
-          const ov: ClusterValueOverride = {};
+          const ov: ClusterValueOverride = {...existing};
+          delete ov.replicas;
+          delete ov.values;
           const n = parseInt(cd.replicas, 10);
           if (cd.replicas.trim() && !Number.isNaN(n)) ov.replicas = n;
           if (Object.keys(values).length > 0) ov.values = values;
-          if (ov.replicas !== undefined || ov.values) {
-            envPayload[cluster] = ov;
-          }
+          if (Object.keys(ov).length) envPayload[cluster] = ov;
+          else delete envPayload[cluster];
         }
         payload[env.name] = envPayload;
       }
@@ -3956,7 +3906,7 @@ function ClusterOverridesEditor({
 // PinControls promotes a PR preview's image to a stable env without merging and
 // pins it (CD paused for that env), or unpins a pinned env. Shown when a preview
 // is selected (offer pin) or a pinned stable env is selected (offer unpin).
-function PinControls({
+export function PinControls({
   project,
   app,
   currentEnv,
@@ -4172,117 +4122,41 @@ function OverviewTab({
     ? componentTags.map((c) => `${c.component}: ${c.tag}`).join("  ·  ")
     : undefined;
   const lastDeployed = formatTime(currentEnv?.status.lastDeployed);
-  const urls = currentEnv?.urls ?? [];
+  const urls = [...new Set(currentEnv?.urls ?? [])];
 
   return (
     <div className="space-y-6">
-      {/* Environment context bar: status, primary URL, namespace */}
-      {currentEnv ? (
-        <div className="flex flex-wrap items-center justify-between gap-y-1.5 rounded-lg border border-gray-100 bg-gray-50/50 px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <StatusBadge status={currentEnv.status.phase} />
+      <section aria-label="Environment summary" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div className="grid gap-0 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4">
+          <QuickStat label="Ready replicas" value={replicas} />
+          <QuickStat label="Release" value={releaseTag} mono hint={releaseHint} tone={mixedRelease ? "warning" : undefined} />
+          <QuickStat label="Last deployed" value={lastDeployed} />
+          <div className="min-w-0 px-4 py-3">
+            <p className="text-xs text-gray-500">Endpoints</p>
+            {urls.length ? urls.map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="mt-1 block truncate text-sm text-blue-600 hover:underline" title={url}>{url.replace(/^https?:\/\//, "")} ↗</a>) : <p className="mt-1 text-sm text-gray-500">No public endpoint</p>}
           </div>
-          {/* Namespace shown subtly for advanced users; not the focus of the view */}
-          <span
-            className="font-mono text-xs text-gray-400"
-            title="Kubernetes namespace"
-          >
-            {currentEnv.namespace}
-          </span>
         </div>
-      ) : (
-        <div className="rounded-lg border border-dashed border-gray-200 bg-gray-50/50 px-4 py-8 text-center">
-          <p className="text-sm text-gray-500">Not yet deployed</p>
-          <p className="mt-1 text-xs text-gray-400">
-            No environment data available for this selection.
-          </p>
-        </div>
-      )}
-
-      {/* Pin a preview to a stable env (promote without merging) / unpin */}
-      <PinControls
-        project={project}
-        app={data.name}
-        currentEnv={currentEnv}
-        environments={data.environments}
-        isDirect={data.deliveryMode === "direct"}
-        onChanged={onSaved}
-      />
-
-      {/* Delivery diagnostics — why an env is stuck / "not deployed" */}
+      </section>
       <DiagnosticsPanel diagnostics={currentEnv?.status.diagnostics ?? []} />
-
-      {/* Quick stats */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <QuickStat label="Replicas" value={replicas} />
-        <QuickStat
-          label="Release"
-          value={releaseTag !== "—" ? releaseTag : "—"}
-          mono
-          hint={releaseHint}
-          tone={mixedRelease ? "warning" : undefined}
-        />
-        <QuickStat label="Last deployed" value={lastDeployed} />
-      </div>
-
-      {/* Endpoints */}
-      {urls.length > 0 && (
-        <div className="rounded-xl border border-gray-200 bg-white">
-          <div className="border-b border-gray-100 px-5 py-3">
-            <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">
-              Endpoints
-            </h2>
-          </div>
-          <div className="divide-y divide-gray-50">
-            {urls.map((url) => (
-              <div
-                key={url}
-                className="flex items-center justify-between px-5 py-2.5"
-              >
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-sm text-blue-600 hover:text-blue-800 hover:underline"
-                >
-                  {url}
-                </a>
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-gray-400 hover:text-gray-600"
-                >
-                  <svg
-                    className="h-4 w-4"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={1.5}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25"
-                    />
-                  </svg>
-                </a>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Components: view + per-component values (on-demand) + manage
           (add/remove/retemplate), all in one section. */}
-      <ComponentsTable
+      <ComponentDraftWorkspace data={data} onSaved={onSaved}><ComponentsTable
         data={data}
         components={data.components}
         currentEnv={currentEnv}
         project={project}
         onSaved={onSaved}
         onUpgrade={onUpgrade}
-      />
+      /></ComponentDraftWorkspace>
+
+      <details className="rounded-lg border border-gray-200 bg-white px-4 py-3" open={!!currentEnv?.suspended || !!currentEnv?.pinnedTag}>
+        <summary className="cursor-pointer text-sm font-medium text-gray-600">Environment actions & details</summary>
+        <div className="mt-3 space-y-3">
+          {currentEnv && <p className="text-xs text-gray-500">Namespace: <code>{currentEnv.namespace}</code></p>}
+          <PinControls project={project} app={data.name} currentEnv={currentEnv} environments={data.environments} isDirect={data.deliveryMode === "direct"} onChanged={onSaved} />
+        </div>
+      </details>
 
       {/* App-wide settings (delivery / CD-images / previews / clusters) live on
           the Settings tab now — Overview is the app's components + their values. */}
@@ -4320,12 +4194,13 @@ function OverviewTab({
 // editing lives per component on the Overview tab, so this tab is settings-only.
 // ---------------------------------------------------------------------------
 
-function SettingsTab({
+export function SettingsTab({
   data,
   currentEnv,
   project,
   onSaved,
   onRename,
+  hideDanger = false,
   onDelete,
 }: {
   data: AppDetailType;
@@ -4334,43 +4209,12 @@ function SettingsTab({
   onSaved: () => Promise<void>;
   // Open the rename / delete dialogs (owned by the page). Rare management
   // actions live here in the danger zone, not as always-visible header buttons.
+  hideDanger?: boolean;
   onRename: () => void;
   onDelete: () => void;
 }) {
-  // Settings is the configuration home (the GitHub/Vercel model): General for
-  // delivery/CD/clusters, Variables & secrets for runtime env config. Both are
-  // app-owned — the env widget above renders env-unscoped here.
-  const [section, setSection] = useState<"general" | "variables">("general");
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-gray-500">
-          App-level settings — these apply to the whole app, across all
-          environments.
-        </p>
-        <div className="inline-flex overflow-hidden rounded-md border border-gray-200 text-xs font-medium">
-          {(
-            [
-              ["general", "General"],
-              ["variables", "Variables & secrets"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSection(id)}
-              className={`px-3 py-1 ${
-                section === id
-                  ? "bg-gray-900 text-white"
-                  : "bg-white text-gray-500 hover:bg-gray-50"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {section === "general" ? (
         <>
           <AppValuesEditor
             data={data}
@@ -4379,12 +4223,15 @@ function SettingsTab({
             onSaved={onSaved}
             composed={true}
           />
+          <AppIntegrationSettings data={data} project={project} onSaved={onSaved} />
+          <AppChangeReviewSettings data={data} project={project} currentEnvironment={currentEnv?.envName} />
           {/* Legacy structured config (from the old form) — frozen, read-only. */}
           <LegacyConfigNotice data={data} />
           {/* Per-cluster overrides — only for fan-out environments. Advanced. */}
           <Disclosure title="Per-cluster overrides (advanced)">
             <ClusterOverridesEditor data={data} project={project} onSaved={onSaved} />
           </Disclosure>
+          {!hideDanger && <>
           {/* Danger zone — the GitHub/Vercel convention for rare, high-impact
               management actions. */}
           <div className="rounded-xl border border-red-200 bg-white p-5">
@@ -4393,10 +4240,10 @@ function SettingsTab({
               <div className="flex items-center justify-between gap-4 pb-3">
                 <div>
                   <p className="text-sm font-medium text-gray-900">
-                    Rename this app
+                    {'Rename this project'}
                   </p>
                   <p className="text-xs text-gray-500">
-                    Renames the app everywhere, including its gitops manifests.
+                    {'Renames the project and updates its GitOps manifests.'}
                   </p>
                 </div>
                 <button
@@ -4409,10 +4256,10 @@ function SettingsTab({
               <div className="flex items-center justify-between gap-4 pt-3">
                 <div>
                   <p className="text-sm font-medium text-red-700">
-                    Delete this app
+                    {'Delete this project'}
                   </p>
                   <p className="text-xs text-gray-500">
-                    Removes the app and its gitops manifests. This cannot be
+                    {'Removes the project and its verified GitOps files.'} This cannot be
                     undone.
                   </p>
                 </div>
@@ -4425,15 +4272,8 @@ function SettingsTab({
               </div>
             </div>
           </div>
+          </>}
         </>
-      ) : (
-        <EnvVarsTab
-          project={project}
-          appName={data.name}
-          environments={data.environments}
-          selectedEnvName={currentEnv?.envName ?? null}
-        />
-      )}
     </div>
   );
 }
@@ -4442,15 +4282,19 @@ function SettingsTab({
 // Tab: Deployments
 // ---------------------------------------------------------------------------
 
-function DeploymentsTab({
+export function DeploymentsTab({
   project,
   appName,
   envName,
+  clusterScope,
+  hideRollback,
   onChanged,
 }: {
   project: string;
   appName: string;
   envName: string;
+  clusterScope?: string;
+  hideRollback?: boolean;
   onChanged: () => Promise<void>;
 }) {
   const [historyData, setHistoryData] = useState<AppDeploymentHistoryResponse | null>(null);
@@ -4491,12 +4335,13 @@ function DeploymentsTab({
 
   return (
     <div className="space-y-4">
-    <RollbackPanel
+    {!hideRollback && <RollbackPanel
+      clusterScope={clusterScope}
       project={project}
       appName={appName}
       envName={envName}
       onChanged={onChanged}
-    />
+    />}
     <div className="rounded-xl border border-gray-200 bg-white">
       <div className="border-b border-gray-100 px-5 py-3">
         <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">
@@ -4532,7 +4377,7 @@ function DeploymentsTab({
         </div>
       )}
 
-      {!loading && !unavailable && historyData?.history.length === 0 && (
+      {!loading && !unavailable && historyData?.history?.length === 0 && (
         <div className="px-5 py-10 text-center">
           <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-gray-100 text-gray-400">
             {icons.clock}
@@ -4547,7 +4392,7 @@ function DeploymentsTab({
         </div>
       )}
 
-      {!loading && !unavailable && historyData && historyData.history.length > 0 && (
+      {!loading && !unavailable && historyData && historyData.history?.length > 0 && (
         <ul className="divide-y divide-gray-50">
           {historyData.history.map((entry) => (
             <DeploymentHistoryRow key={entry.id} entry={entry} />
@@ -4569,11 +4414,13 @@ function RollbackPanel({
   project,
   appName,
   envName,
+  clusterScope,
   onChanged,
 }: {
   project: string;
   appName: string;
   envName: string;
+  clusterScope?: string;
   onChanged: () => Promise<void>;
 }) {
   const [data, setData] = useState<RollbackCandidatesResponse | null>(null);
@@ -4589,8 +4436,8 @@ function RollbackPanel({
     load();
   }, [load]);
 
-  // A single entry is just the current image — nothing to roll back to.
-  if (!data?.available || data.candidates.length < 2) return null;
+  // Even a lone current image can be redeployed, so only hide when there is none.
+  if (!data?.available || data.candidates.length === 0) return null;
 
   const tagsLabel = (c: RollbackCandidate): string => {
     const tags = [...new Set(c.images.map((im) => im.tag).filter(Boolean))];
@@ -4607,6 +4454,7 @@ function RollbackPanel({
     if (
       !window.confirm(
         `Roll back ${envName} to ${label}?\n\n` +
+          (clusterScope ? `Project ${project}/${appName} · ${clusterScope}\nFreight ${c.freight}\nAll services in this environment may change.\n\n` : "") +
           "The image is re-promoted through the normal pipeline steps, and CD " +
           "for this environment is paused until you resume it — new builds " +
           "won't deploy here while the rollback holds.",
@@ -4621,6 +4469,33 @@ function RollbackPanel({
       await onChanged();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Rollback failed");
+    } finally {
+      setBusyFreight(null);
+    }
+  }
+
+  // Redeploy re-runs the current image's promotion so Kargo rewrites this env's
+  // image tags in Git. It repairs values that lost the promoted tag; CD is not
+  // paused.
+  async function redeploy(c: RollbackCandidate) {
+    const label = tagsLabel(c);
+    if (
+      !window.confirm(
+        `Redeploy ${label} to ${envName}?\n\n` +
+          (clusterScope ? `Project ${project}/${appName} · ${clusterScope}\nFreight ${c.freight}\nAll services in this environment may change.\n\n` : "") +
+          "The current image is promoted again through the normal pipeline " +
+          "steps, which rewrites its image tags in Git. CD stays on.",
+      )
+    )
+      return;
+    setBusyFreight(c.freight);
+    try {
+      await promoteApp(project, appName, { targetEnvironment: envName, redeploy: true });
+      toast.success(`Redeploying ${label} to ${envName}.`);
+      load();
+      await onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Redeploy failed");
     } finally {
       setBusyFreight(null);
     }
@@ -4659,7 +4534,15 @@ function RollbackPanel({
                 </span>
               )}
             </div>
-            {!c.current && (
+            {c.current ? (
+              <button
+                onClick={() => redeploy(c)}
+                disabled={busyFreight !== null}
+                className="shrink-0 rounded-md border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                {busyFreight === c.freight ? "Redeploying…" : "Redeploy"}
+              </button>
+            ) : (
               <button
                 onClick={() => rollback(c)}
                 disabled={busyFreight !== null}
@@ -4747,15 +4630,18 @@ function DeploymentHistoryRow({ entry }: { entry: DeploymentHistoryEntry }) {
 // Tab: Previews
 // ---------------------------------------------------------------------------
 
-function PreviewsTab({
+export function PreviewsTab({
+  allowDelete = true,
   previewEnvs,
   baseEnv,
   onDeletePreview,
 }: {
   previewEnvs: AppEnvironmentSummary[];
   baseEnv?: string;
-  onDeletePreview: (previewName: string) => void;
+  allowDelete?: boolean;
+  onDeletePreview: (previewName: string) => Promise<void>;
 }) {
+  const [deletingName, setDeletingName] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
 
   if (previewEnvs.length === 0) {
@@ -4765,11 +4651,7 @@ function PreviewsTab({
           No preview environments{baseEnv ? ` for ${baseEnv}` : ""}
         </p>
         <p className="mx-auto mt-1 max-w-lg text-xs text-gray-400">
-          A preview is an ephemeral copy of this app — typically one per pull
-          request. It clones a base env (default: staging) plus the app's
-          preview overrides, runs in its own namespace, and is torn down when you
-          delete it. Use the <span className="font-medium">Preview</span> button
-          above to create one, or automate it from CI (see docs/previews.md).
+          Create an isolated environment to test a branch before release.
         </p>
       </div>
     );
@@ -4806,7 +4688,7 @@ function PreviewsTab({
                 </span>
               )}
             </div>
-            <div className="ml-4 flex flex-shrink-0 items-center gap-3">
+            <div className="component-row-status flex flex-wrap items-center gap-2">
               <StatusBadge status={env.status.phase} />
               {env.urls[0] && (
                 <a
@@ -4818,13 +4700,14 @@ function PreviewsTab({
                   Open ↗
                 </a>
               )}
-              {isConfirming ? (
+              {!allowDelete ? null : deletingName === previewName ? <PreviewProgress action="Deleting" name={previewName} /> : isConfirming ? (
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs text-gray-500">Delete?</span>
                   <button
                     onClick={() => {
                       setConfirmingDelete(null);
-                      onDeletePreview(previewName);
+                      setDeletingName(previewName);
+                      void onDeletePreview(previewName).finally(() => setDeletingName(""));
                     }}
                     className="rounded-md bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-700"
                   >
@@ -4839,6 +4722,7 @@ function PreviewsTab({
                 </div>
               ) : (
                 <button
+                  disabled={!!deletingName}
                   onClick={() => setConfirmingDelete(previewName)}
                   className="rounded p-1 text-gray-300 transition-colors hover:bg-red-50 hover:text-red-500"
                   title="Delete preview"
@@ -4881,7 +4765,7 @@ interface LogsTabProps {
   environments: AppEnvironmentSummary[];
 }
 
-function LogsTab({
+export function LogsTab({
   project,
   appName,
   selectedEnvName,
@@ -5208,6 +5092,27 @@ function componentVisibilityBadge(comp: ComponentSummary) {
   );
 }
 
+function AddServicePanel({open,title,children,onClose}: React.ComponentProps<typeof ComponentDrawer>) {
+  useEffect(()=>{
+    if(!open) return;
+    function close(e: KeyboardEvent){if(e.key==="Escape"&&!e.defaultPrevented) onClose()}
+    document.addEventListener("keydown",close);
+    return ()=>document.removeEventListener("keydown",close);
+  },[open,onClose]);
+  return <section role="dialog" aria-label={title} hidden={!open} className="space-y-5">
+
+    {children}
+  </section>
+}
+
+// Older single-service wizards wrote component overlays. Prefer the actual
+// single-source values whenever present, and recover old drafts for editing.
+function serviceDrafts(app: AppDetailType) {
+  return app.components.map(c => draftFromSummary(app.components.length === 1
+    ? {...c, envValues: serviceEnvValues(app, c.name, true)}
+    : c));
+}
+
 /**
  * Runtime components section.
  *
@@ -5216,14 +5121,22 @@ function componentVisibilityBadge(comp: ComponentSummary) {
  *  - 1+ components → expanded by default so the runtime topology is always
  *    immediately visible without requiring extra interaction.
  */
-function ComponentsTable({
+export function ComponentsTable({
+  projectName,
   data,
   components,
   currentEnv,
   project,
   onSaved,
   onUpgrade,
+  onCompare,
+  serviceScope,
+  creation, manageServices = false,
 }: {
+  projectName?: string;
+  creation?: Creation; manageServices?: boolean;
+  serviceScope?: ServiceScopeOptions;
+  onCompare?: () => void;
   data: AppDetailType;
   components: ComponentSummary[];
   currentEnv: AppEnvironmentSummary | null;
@@ -5237,6 +5150,16 @@ function ComponentsTable({
   // every component carries a template, so the signal is component count.
   const composed = components.length > 1;
   const [expanded, setExpanded] = useState(true);
+  const [componentQuery, setComponentQuery] = useState("");
+  const [activeComponent, setActiveComponent] = useState<string | null>(null);
+  const [drawerEnvs, setDrawerEnvs] = useState<Record<string,string>>({});
+  const [visitedEnvs, setVisitedEnvs] = useState<Record<string,string[]>>({});
+  function visitEnvironment(component: string, env: string) {
+    setDrawerEnvs(old => ({...old, [component]: env}));
+    setVisitedEnvs(old => ({...old, [component]: [...new Set([...(old[component] ?? []), env])]}));
+  }
+  const manageInitialized = useRef(false);
+  const manageBaseline = useRef<ComponentDraft[]>([]);
   // Manage mode (merged from the old separate "Edit components" section): add /
   // remove / retemplate components as a draft, saved as the whole list. Structural
   // only — each component's VALUES are edited inline in its card (on-demand).
@@ -5247,8 +5170,20 @@ function ComponentsTable({
   // component name. The env panel writes the widget-selected env's overrides
   // (fallback: first stable env).
   const [cardSection, setCardSection] = useState<
-    Record<string, "values" | "env" | null>
+    Record<string, "values" | "env" | "settings" | null>
   >({});
+  const savedVersion = useContext(ComponentDraftContext)?.savedVersion;
+  useEffect(() => {
+    if (savedVersion && serviceScope) {
+      manageInitialized.current = false;
+      setManaging(false);
+      setDrafts([]);
+    }
+    if (savedVersion && activeComponent && (serviceScope || cardSection[activeComponent] === "values")) {
+      setActiveComponent(null);
+    }
+    // Close only on a successful save, never when opening a subsequent draft.
+  }, [savedVersion]);
   const [envSavingFor, setEnvSavingFor] = useState<string | null>(null);
   const envPanelStableNames = (data.environments ?? [])
     .filter((e) => e.envType !== "preview")
@@ -5261,6 +5196,8 @@ function ComponentsTable({
   const [manageConfigVars, setManageConfigVars] = useState<ConfigVariables | null>(
     null,
   );
+  const secretDraft=useServiceSecretDrafts();
+  const [retrySecrets,setRetrySecrets]=useState(false);
   const [manageSaving, setManageSaving] = useState(false);
   const [manageError, setManageError] = useState<string | null>(null);
   // CD image pull, live in the manage canvas: images DISCOVERED from the draft
@@ -5271,6 +5208,7 @@ function ComponentsTable({
   const [manageDiscovered, setManageDiscovered] = useState<TemplateImage[]>([]);
   const [manageRules, setManageRules] = useState<ImageRules>({});
   const [manageImagesLoading, setManageImagesLoading] = useState(false);
+  const [manageImagesError, setManageImagesError] = useState<string | null>(null);
   // Repos present when manage mode OPENED. A repo missing from this set appeared
   // mid-session, so an absent saved binding means "new", not "the user disabled it" —
   // see seedImageRules' knownRepos. null until the first discovery lands.
@@ -5287,23 +5225,90 @@ function ComponentsTable({
         .map((e) => e.envName),
     ),
   ];
-  // The env discovery runs against: the one being viewed, else the first stable env.
-  // Bindings are app-wide (keyed by tag key), so one env is enough to find the repos —
-  // a repo set ONLY in another env's override surfaces when that env is viewed.
+  // The selected environment remains the canvas editing scope. Image discovery
+  // covers every editable environment because CD bindings are app-wide.
   const discEnv = currentEnv?.envName ?? manageEnvs[0] ?? "";
 
-  function beginManage() {
-    setDrafts(data.components.map(draftFromSummary));
+  const location = useLocation();
+  const navigate = useNavigate();
+  const incoming = location.state?.assistantDraft as import("../lib/assistant").AppDraft | undefined;
+  const focusedLink = useRef("");
+  useEffect(() => {
+    const target = new URLSearchParams(location.search).get("component");
+    if (!target || (serviceScope && target !== serviceScope.component) || !envPanelEnv || !components.some(component => component.name === target) || focusedLink.current === location.key) return;
+    focusedLink.current = location.key;
+    visitEnvironment(target, envPanelEnv);
+    const section = new URLSearchParams(location.search).get("section");
+    if (section === "settings" && !serviceScope) {
+      setFocusedManageIndex(components.findIndex(c => c.name === target));
+      beginManage();
+      return;
+    }
+    setCardSection(sections => ({...sections, [target]: section === "settings" ? "settings" : section === "env" ? "env" : "values"}));
+    setActiveComponent(target);
+  }, [location.key, location.search, envPanelEnv, components]);
+  const consumed = useRef("");
+  useEffect(() => {
+    if (!incoming || incoming.app !== data.name || incoming.project !== project || consumed.current === location.key) return;
+    consumed.current = location.key;
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (manageInitialized.current || currentEnv?.envName !== incoming.environment || !manageEnvs.includes(incoming.environment)) {
+      beginManage();
+      setManageError("Check the selected environment and finish any existing draft before adding a component.");
+      setManaging(true);
+      return;
+    }
+    beginManage(incoming);
+  }, [location.key]);
+
+  // A catalog handoff opens a draft only. The existing editor owns validation and publication.
+  useEffect(() => {
+    const next = location.state?.serviceDraft;
+    if (!next || next.app !== data.name || next.project !== project || consumed.current === location.key) return;
+    consumed.current = location.key;
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    if (manageInitialized.current) {
+      setManaging(true);
+      setManageError("Finish the current draft before adding a Service.");
+      return;
+    }
+    if (typeof next.component === "string" && /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(next.component)) beginManage(next);
+  }, [location.key, data.name, project]);
+
+  function beginManage(add?: Pick<import("../lib/assistant").AppDraft,"component"|"template"|"version">) {
+    if (!serviceScope) setActiveComponent(null);
+    if (manageInitialized.current) {setManaging(true); return;}
+    if (add && manageServices) setFocusedManageIndex(data.components.length);
+    placement.reset();
+    secretDraft.clear();
+    setRetrySecrets(false);
+    manageInitialized.current = true;
+    manageBaseline.current = serviceDrafts(data);
+    setDrafts(manageBaseline.current);
     setManageError(null);
     setManaging(true);
     // Reset discovery so the first pass re-establishes the baseline for this session.
     baselineReposRef.current = null;
     setManageDiscovered([]);
     setManageRules({});
-    if (templates.length === 0) {
+    if (add || templates.length === 0) {
       fetchTemplates()
-        .then((r) => setTemplates(r.templates))
-        .catch(() => {});
+        .then(({ templates }) => {
+          if (!Array.isArray(templates)) {
+            setManageError("Template catalog unavailable. Reopen the draft to retry.");
+            return;
+          }
+          setTemplates(templates);
+          if (!add || !manageInitialized.current) return;
+          const template = templates.find(t => !t.disabled && t.name === add.template && t.version === add.version);
+          if (!template || data.components.some(c => c.name === add.component)) {
+            setManageError(nativeEditor ? "The template changed or this service already exists. Choose a new template or service name." : "The template changed or this component already exists. Request a fresh draft.");
+            return;
+          }
+          const next = newComponentDraft(template, add.component);
+          setDrafts(old => old.some(c => c.name === next.name) ? old : [...old, { ...next, templateVersion: template.version }]);
+        })
+        .catch(() => setManageError("Could not load templates. Reopen the draft to retry."));
     }
     if (!manageConfigVars) {
       listConfigVariables(project)
@@ -5320,7 +5325,7 @@ function ComponentsTable({
     .map(
       (d) =>
         `${d.name}:${d.template}:${JSON.stringify(d.values)}:${JSON.stringify(
-          d.envValues[discEnv] ?? {},
+          d.envValues,
         )}`,
     )
     .join("|");
@@ -5332,16 +5337,17 @@ function ComponentsTable({
     const composedDraft = drafts.length > 1;
     let cancelled = false;
     setManageImagesLoading(true);
+    setManageImagesError(null);
     // The first pass runs immediately so it reflects the UNEDITED drafts — that result
     // is the session baseline, and a fast edit must not be able to poison it.
     const delay = baselineReposRef.current === null ? 0 : 400;
     const handle = setTimeout(() => {
       Promise.all(
-        drafts.map((d) =>
+        drafts.flatMap((d) => manageEnvs.map((imageEnv) =>
           d.template
             ? previewTemplateEffectiveValues(
                 d.template,
-                discEnv,
+                imageEnv,
                 "",
                 {
                   // The component's effective overlay is its legacy all-envs base
@@ -5349,7 +5355,7 @@ function ComponentsTable({
                   // DiscoverComponentImages as (values, envOverlay).
                   defaultValues: mergeOverlay(
                     d.values,
-                    d.envValues[discEnv] ?? {},
+                    d.envValues[imageEnv] ?? {},
                   ),
                 },
                 false, // preview
@@ -5362,18 +5368,23 @@ function ComponentsTable({
                     component: composedDraft ? d.name.trim() : undefined,
                   })),
                 )
-                .catch(() => [] as TemplateImage[])
-            : Promise.resolve([] as TemplateImage[]),
+            : Promise.resolve([] as TemplateImage[])),
         ),
       ).then((lists) => {
         if (cancelled) return;
-        const flat = lists.flat();
+        const flat = [...new Map(lists.flat().map((img) => [
+          `${img.component ?? ""}:${img.tagKey}:${img.repository}`, img,
+        ])).values()];
         if (baselineReposRef.current === null) {
           baselineReposRef.current = new Set(
             groupByRepo(flat).map((g) => g.repository),
           );
         }
         setManageDiscovered(flat);
+        setManageImagesLoading(false);
+      }).catch(() => {
+        if (cancelled) return;
+        setManageImagesError("Could not discover component images. Reopen Manage components to retry before saving.");
         setManageImagesLoading(false);
       });
     }, delay);
@@ -5406,7 +5417,104 @@ function ComponentsTable({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managing, manageDiscovered, data]);
 
+  // The service inspector shares discovery with Manage Services, but only
+  // stages the selected definition in the existing review workspace.
+  const selectedService = serviceScope?.component;
+  const definitionIndex = components.findIndex(c => c.name === selectedService);
+  const definitionOpen = selectedService && activeComponent === selectedService && cardSection[selectedService] === "settings";
+  useEffect(() => {
+    if (definitionOpen && !manageInitialized.current) beginManage();
+  }, [definitionOpen]);
+
+  const reportDefinition = useContext(ComponentDraftContext)?.report;
+  useEffect(() => {
+    if (!selectedService || !reportDefinition || !managing) return;
+    const baseline = manageBaseline.current;
+    const original = baseline[definitionIndex];
+    const draft = drafts[definitionIndex];
+    if (!draft || !original) return;
+    const key = "definition/" + selectedService;
+    const fields = (d: ComponentDraft) => ({
+      name: d.name.trim(), template: d.template, version: d.templateVersion,
+      type: d.type, exposure: d.exposeMode, stateful: d.stateful,
+      releaseValidation: d.releaseValidationEnabled,
+    });
+    const seeded = seedImageRules(manageDiscovered, savedByTagKeyFromComponents(data.components),
+      data.cd?.imagesConfigured, baselineReposRef.current ?? undefined);
+    const imagesChanged = !isDirect && !deepEqual(seeded, manageRules);
+    const before = {...fields(original), ...(imagesChanged ? {imageTracking: seeded} : {})};
+    const after = {...fields(draft), ...(imagesChanged ? {imageTracking: manageRules} : {})};
+    if (deepEqual(before, after)) {
+      reportDefinition(key, null);
+      return;
+    }
+    const renamed = after.name !== selectedService;
+    const retemplated = after.template !== original.template;
+    const reset = () => {
+      manageInitialized.current = false;
+      setManaging(false);
+      setDrafts([]);
+      reportDefinition(key,null);
+    };
+    const invalid = !after.name || !after.template || drafts.some((d,i)=>i!==definitionIndex && d.name.trim()===after.name);
+    reportDefinition(key, {
+      component: selectedService, appLevel: false,
+      scopes: {"Service definition": {before, after, error: invalid ? "Choose a unique service name and template." : null}},
+      discard: () => {
+        reset();
+        if (definitionOpen) beginManage();
+      },
+      committed: reset,
+      definition: (latest, mixed) => {
+        if (mixed && (renamed || retemplated)) throw new Error("Publish name or template changes separately from values and variables.");
+        const current = serviceDrafts(latest);
+        // Eligibility saves independently. Keep the latest flag on every service.
+        const comparable = (rows: ComponentDraft[]) => rows.map(d=>({...d,previewEnabled:undefined}));
+        if (!deepEqual(comparable(current), comparable(baseline)))
+          throw new Error("Service configuration changed. Reload before publishing this definition.");
+        const patch: UpdateAppRequest = {};
+        if (!deepEqual(fields(original),fields(draft))) {
+          patch.components = current.map((d,i)=>({
+            ...toComponentCreate(i===definitionIndex ? {...draft, previewEnabled:d.previewEnabled} : d),
+            enabled: latest.components[i]!.enabled ?? true,
+          }));
+          if (renamed || retemplated) {
+            if (current.length===1) patch.envRawValues=Object.fromEntries(manageEnvs.map(env=>[env,draft.envValues[env]??{}]));
+            else patch.envComponentValues=draftsToEnvComponentValues([draft],manageEnvs,true);
+            if (renamed) patch.envComponentEnvVars=draftsToEnvComponentEnvVars([draft],manageEnvs);
+          }
+        }
+        if (!isDirect && (imagesChanged || renamed || retemplated)) {
+          if (manageImagesLoading || manageImagesError) throw new Error("Wait for image discovery to complete before publishing.");
+          const names = drafts.map(d=>d.name.trim());
+          patch.images = drafts.length > 1 ? [] : imageRulesToAppImages(manageDiscovered,manageRules);
+          patch.componentImages = drafts.length > 1 ? imageRulesToComponentImages(manageDiscovered,manageRules,names) : {[after.name]:[]};
+        }
+        return patch;
+      },
+    });
+  }, [selectedService, definitionOpen, reportDefinition, managing, drafts, definitionIndex, manageDiscovered, manageRules, manageImagesLoading, manageImagesError, data, isDirect]);
+
+  const inlineDefinition = serviceScope && managing && definitionIndex >= 0 && (
+    <section className="mb-4 space-y-3 text-sm" aria-label="Service definition">
+      <h3 className="font-semibold">Service definition</h3>
+      <p className="text-slate-600">Definition changes apply across environments. Changing the template resets its values and image bindings.</p>
+      <ComposeComponents service definitionOnly focusedIndex={definitionIndex} templates={templates}
+        components={drafts} onChange={setDrafts} environments={manageEnvs}/>
+      {drafts.some((d,i)=>i!==definitionIndex && d.name.trim()===drafts[definitionIndex]?.name.trim()) &&
+        <p role="alert" className="text-red-700">A service with this name already exists.</p>}
+      {manageError && <p role="alert" className="text-red-700">{manageError}</p>}
+      {!isDirect && <details className="rounded-lg border border-slate-200 p-3">
+        <summary className="cursor-pointer font-semibold">Image tracking</summary>
+        <p className="my-2">Each repository has one rule shared by all services that use it.</p>
+        <ImagePullRules discovered={manageDiscovered} rules={manageRules} onChange={setManageRules} loading={manageImagesLoading}/>
+        {manageImagesError && <p role="alert" className="text-red-700">{manageImagesError}</p>}
+      </details>}
+    </section>
+  );
+
   async function saveManage() {
+    if (!isDirect && (manageImagesLoading || manageImagesError)) return;
     if (drafts.length === 0) {
       setManageError("Add at least one component.");
       return;
@@ -5414,12 +5522,16 @@ function ComponentsTable({
     const names = new Set<string>();
     for (const d of drafts) {
       const nm = d.name.trim();
+      if (addingService && d === drafts[components.length] && !/^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(nm)) {
+        setManageError("Use 2–63 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.");
+        return;
+      }
       if (!nm) {
-        setManageError("Every component needs a name.");
+        setManageError(nativeEditor ? "Every service needs a name." : "Every component needs a name.");
         return;
       }
       if (names.has(nm)) {
-        setManageError(`Duplicate component name "${nm}".`);
+        setManageError(`Duplicate ${nativeEditor ? "service" : "component"} name "${nm}".`);
         return;
       }
       names.add(nm);
@@ -5429,7 +5541,15 @@ function ComponentsTable({
       }
     }
     if (drafts.some((d) => Object.values(d.envValuesError).some(Boolean))) {
-      setManageError("Fix the component values YAML before saving.");
+      setManageError(nativeEditor ? "Fix the service values YAML before publishing." : "Fix the component values YAML before saving.");
+      return;
+    }
+    if(secretDraft.items.some(item=>addingService ? item.service!==added?.name.trim() : !names.has(item.service))){
+      setManageError("A service with pending secrets was renamed or removed. Discard those secrets or restore the name.");
+      return;
+    }
+    if (addingService && !placement.review) {
+      placement.show(true);
       return;
     }
     setManageSaving(true);
@@ -5437,57 +5557,76 @@ function ComponentsTable({
     // The whole save (chart syncs + per-env render for every component) runs
     // async server-side; the loading toast holds until the task completes.
     const progress = toast.loading(
-      "Saving components — publishing to GitOps in the background…",
+      "Publishing services to GitOps…",
     );
     try {
-      // Send the component list (structure + preserved legacy base values) plus the
-      // per-env component overlays edited in the canvas. envComponentValues covers
-      // every stable env the canvas offered so cleared overlays are pruned server-
-      // side; preview values are left untouched (edited in the card).
-      const envComponentValues = draftsToEnvComponentValues(
-        drafts,
-        manageEnvs,
-        true, // send cleared overlays as {} so the server prunes them
-      );
-      // Fan the per-unique-image rules out to bindings. These MUST ride the sibling
-      // images / componentImages fields rather than components[].images: only those
-      // mark cd.imagesConfigured, without which an intentional "watch nothing" reverts
-      // to the template auto-bind on the next publish. The server applies the component
-      // list before matching these by name, so a component added here gets its binding
-      // in this same request. Send the shape matching the POST-save topology and clear
-      // the other, so a 1↔N split or collapse leaves no stale bindings behind.
-      const draftNames = drafts.map((d) => d.name.trim());
-      const imagePatch: Pick<UpdateAppRequest, "images" | "componentImages"> =
-        isDirect
-          ? {}
-          : drafts.length > 1
-            ? {
-                componentImages: imageRulesToComponentImages(
-                  manageDiscovered,
-                  manageRules,
-                  draftNames,
-                ),
-                images: [],
-              }
-            : {
-                images: imageRulesToAppImages(manageDiscovered, manageRules),
-                componentImages: Object.fromEntries(
-                  draftNames.map((n) => [n, []]),
-                ),
-              };
-      await updateApp(project, data.name, {
-        components: drafts.map(toComponentCreate),
-        envComponentValues,
-        envComponentEnvVars: draftsToEnvComponentEnvVars(drafts, manageEnvs),
-        ...imagePatch,
-      });
-      toast.success("Components updated and published to GitOps.", {
+      if (!retrySecrets) {
+        const {app: latest} = await getApp(project, data.name);
+        if (addingService && placement.changed && JSON.stringify(latest.targetClusters?.[baseName]) !== JSON.stringify(data.targetClusters?.[baseName])) {
+          throw new Error("Deployment targets changed. Reload the project before publishing.");
+        }
+        if (!deepEqual(serviceDrafts(latest), manageBaseline.current)) {
+          throw new Error("Service configuration changed while this draft was open. Reopen Manage services to load the latest configuration.");
+        }
+
+        // Send the component list (structure + preserved legacy base values) plus the
+        // per-env component overlays edited in the canvas. envComponentValues covers
+        // every stable env the canvas offered so cleared overlays are pruned server-
+        // side; preview values are left untouched (edited in the card).
+        const envComponentValues = draftsToEnvComponentValues(
+          drafts,
+          manageEnvs,
+          true, // send cleared overlays as {} so the server prunes them
+        );
+        // Fan the per-unique-image rules out to bindings. These MUST ride the sibling
+        // images / componentImages fields rather than components[].images: only those
+        // mark cd.imagesConfigured, without which an intentional "watch nothing" reverts
+        // to the template auto-bind on the next publish. The server applies the component
+        // list before matching these by name, so a component added here gets its binding
+        // in this same request. Send the shape matching the POST-save topology and clear
+        // the other, so a 1↔N split or collapse leaves no stale bindings behind.
+        const draftNames = drafts.map((d) => d.name.trim());
+        const imagePatch: Pick<UpdateAppRequest, "images" | "componentImages"> =
+          isDirect
+            ? {}
+            : drafts.length > 1
+              ? {
+                  componentImages: imageRulesToComponentImages(
+                    manageDiscovered,
+                    manageRules,
+                    draftNames,
+                  ),
+                  images: [],
+                }
+              : {
+                  images: imageRulesToAppImages(manageDiscovered, manageRules),
+                  componentImages: Object.fromEntries(
+                    draftNames.map((n) => [n, []]),
+                  ),
+                };
+        await updateApp(project, data.name, {
+          ...(addingService ? placement.patch : {}),
+          components: drafts.map(toComponentCreate),
+          ...(drafts.length === 1
+            ? {envRawValues: Object.fromEntries(manageEnvs.map(env => [env, drafts[0]!.envValues[env] ?? {}]))}
+            : {envComponentValues}),
+          envComponentEnvVars: draftsToEnvComponentEnvVars(drafts, manageEnvs),
+          ...imagePatch,
+        });
+      }
+      if (!(await secretDraft.flush(project, data.name))) {
+        setRetrySecrets(true);
+        throw new Error("Service saved. Some secret changes still need to be saved or published. Retry to finish.");
+      }
+      setRetrySecrets(false);
+      toast.success("Services published to GitOps.", {
         id: progress,
       });
       await onSaved();
       setManaging(false);
+      manageInitialized.current = false;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to save components";
+      const msg = e instanceof Error ? e.message : "Failed to save services";
       toast.error(msg, { id: progress });
       setManageError(msg);
     } finally {
@@ -5524,10 +5663,34 @@ function ComponentsTable({
     return "—";
   }
 
+  const [focusedManageIndex, setFocusedManageIndex] = useState<number | null>(creation ? components.length : null);
+  const nativeEditor = manageServices || !!serviceScope;
+  const addingService = manageServices && focusedManageIndex === components.length;
+  const baseName = data.environments.find(e=>e.isBase && e.envType!=="preview")?.envName ?? manageEnvs[0] ?? "";
+  const baseConfig = useEnvironment(addingService ? baseName : "");
+  const placement = usePlacement(baseConfig, data);
+  const Editor = addingService ? AddServicePanel : ComponentDrawer;
+  const added=drafts[components.length];
+  const duplicate=addingService && components.some(c=>c.name===added?.name.trim());
+  const selected=templates.find(t=>t.name===added?.template);
+  const goBack=()=>{if(!manageSaving) creation?.back(added?.name??"")};
   const headerTitle = "Components";
+  const openedManager = useRef(false);
+  useEffect(() => {
+    if (!manageServices || openedManager.current) return;
+    openedManager.current = true;
+    if (creation) beginManage(creation);
+    else if (!location.state?.serviceDraft && !incoming) beginManage();
+  }, [manageServices]);
 
   return (
-    <div className="rounded-xl border border-gray-200 bg-white">
+    <div className={nativeEditor ? "contents" : "app-details-components rounded-xl border border-gray-200 bg-white"}>
+      {manageServices && !(addingService && managing) && <section className="pw-panel pw-pad">
+        <h2>Services</h2>
+        <p className="my-3 text-sm text-slate-600">Manage templates, deployment settings and image tracking for this project.</p>
+        <button className="pw-btn pw-main" onClick={() => beginManage()}>{manageInitialized.current ? "Resume service draft" : "Edit services"}</button>
+      </section>}
+      {!nativeEditor && <>
       {/* Header: a toggle (left) for compact/expand + a Manage action (right).
           Add/remove/retemplate lives here now — no separate "Edit components". */}
       <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3">
@@ -5547,7 +5710,7 @@ function ComponentsTable({
           >
             <path strokeLinecap="round" strokeLinejoin="round" d="m9 18 6-6-6-6" />
           </svg>
-          <h2 className="text-xs font-medium uppercase tracking-wider text-gray-400">
+          <h2 className="text-sm font-semibold text-gray-900">
             {headerTitle}
           </h2>
           {composed && (
@@ -5576,7 +5739,7 @@ function ComponentsTable({
           {!managing && (
             <button
               type="button"
-              onClick={beginManage}
+              onClick={() => {setFocusedManageIndex(null); beginManage();}}
               className="rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50"
             >
               {components.length > 1 ? "Manage components" : "Add / split components"}
@@ -5585,28 +5748,86 @@ function ComponentsTable({
         </div>
       </div>
 
+      </>}
       {/* Manage mode: the add/remove/retemplate draft canvas (structural only). */}
-      {managing && (
-        <div className="space-y-4 p-5">
-          <p className="text-xs text-gray-400">
-            Add, remove, or retemplate components. Two or more make this a composed
+      {!serviceScope && <Editor service={nativeEditor} open={managing}
+        context={nativeEditor ? "Service configuration" : undefined}
+        description={nativeEditor ? "Review the deployment targets and settings before publishing to GitOps." : undefined}
+        title={addingService ? "Add service" : manageServices ? "Manage services" : "Manage components"} onClose={creation ? goBack : () => setManaging(false)}>
+        <div className="space-y-4">
+          <div className={addingService ? "sw-grid" : "contents"}>
+          {addingService && <aside className="min-w-0 space-y-3 lg:col-start-2 lg:row-start-1">
+            <Plan title={selected?.title} version={added?.templateVersion} draft={added} project={data.displayName||data.name} base={baseName} targets={placement.resolved} existing={components.map(c=>c.name)}/>
+
+            <p className="text-xs text-slate-600">Values apply to {baseName}. Service definitions and image tracking are shared across environments.</p>
+          </aside>}
+          <div className={addingService?"sw-editor space-y-5 lg:col-start-1 lg:row-start-1":"min-w-0 space-y-4"}>
+          {addingService&&<Steps step={placement.review?2:1}/>}
+          {addingService&&!placement.review&&<>
+            <div className="sw-banner"><WorkloadIcon type={added?.type??""}/><b className="flex-1">{selected?.title||"Loading template…"} · v{added?.templateVersion}</b>{creation&&<button className="font-medium text-blue-700" onClick={goBack}>Change template</button>}</div>
+            <h2>Configure service</h2>
+          </>}
+          {addingService && (placement.review ? <ServiceReview drafts={drafts.slice(components.length)} base={baseName}/> :
+            drafts.slice(0,components.length).some(d=>d.template===drafts[components.length]?.template) &&
+            <label className="block text-sm font-medium">Reuse {baseName} values
+              <select className="ml-2 rounded-lg border p-2" value="" onChange={event=>{
+                const source = drafts.find(d=>d.name===event.target.value);
+                if (!source) return;
+                setDrafts(previous=>previous.map((d,i)=>i===components.length?{...d,
+                  envValues:{...d.envValues,[baseName]:structuredClone(source.envValues[baseName]??{})},
+                  envValuesText:{...d.envValuesText,[baseName]:stringifyOverlay(source.envValues[baseName])},
+                  envValuesError:{...d.envValuesError,[baseName]:null}
+                }:d));
+              }}>
+                <option disabled value="">Copy from a matching service</option>
+                {drafts.slice(0,components.length).filter(d=>d.template===drafts[components.length]?.template).map(d=><option key={d.name}>{d.name}</option>)}
+              </select>
+            </label>)}
+          <div hidden={addingService && placement.review} className="space-y-4">
+          {focusedManageIndex !== null && components[focusedManageIndex] && <div className="component-editor-tabs">
+            {(["values", "env"] as const).map(section => <button key={section} aria-pressed={false} className="component-editor-tab" onClick={() => {
+              const name = components[focusedManageIndex]?.name;
+              if (!name) return;
+              setManaging(false);
+              setActiveComponent(name);
+              setCardSection(previous => ({...previous, [name]: section}));
+              const env = drawerEnvs[name] ?? currentEnv?.envName ?? envPanelStableNames[0];
+              if (env) visitEnvironment(name, env);
+            }}>{section === "values" ? "Values" : "Variables"}</button>)}
+            <button aria-pressed={true} className="component-editor-tab">{"Component settings"}</button>
+          </div>}
+          {!addingService && focusedManageIndex !== null && <button className="text-sm text-cyan-700" onClick={()=>setFocusedManageIndex(null)}>{nativeEditor ? "Show all services" : "Show all components"}</button>}
+          <p hidden={addingService} className="text-xs text-gray-400">
+            {nativeEditor ? "Changes to a service template apply across environments. Values and variables apply to the selected environment." : <>Add, remove, or retemplate components. Two or more make this a composed
             app (one chart source each). Expand a component's <em>values</em> to set
             its per-env overrides here, or edit them later in its card. Saving
-            re-publishes to GitOps.
+            re-publishes to GitOps.</>}
           </p>
           <ComposeComponents
+            secretDraft={nativeEditor ? secretDraft : undefined}
+            projectName={projectName ?? project}
+            service={nativeEditor}
+            wizard={addingService} startWithValues={addingService}
+            focusedIndex={addingService ? 0 : focusedManageIndex}
             templates={templates}
-            components={drafts}
-            onChange={setDrafts}
+            components={addingService ? drafts.slice(components.length) : drafts}
+            onChange={addingService ? change => setDrafts(prev => {
+              const pending = prev.slice(components.length);
+              const next = typeof change === "function" ? change(pending) : change;
+              return next === pending ? prev : [...prev.slice(0, components.length), ...next];
+            }) : setDrafts}
             configVars={manageConfigVars}
-            environments={manageEnvs}
+            environments={addingService ? [baseName] : manageEnvs}
             // Open the canvas on the env selected in the page header (a preview
             // selection isn't in manageEnvs and falls back to the first env).
-            initialEnv={currentEnv?.envName}
+            initialEnv={addingService ? baseName : currentEnv?.envName}
             // Existing app: the variables drawer can show the inherited-keys
             // checklist.
             appRef={{ project, appName: data.name }}
           />
+          {duplicate&&<p role="alert" className="text-red-700">This project already has a service with that name.</p>}
+          {addingService&&!placement.review&&<fieldset disabled={manageSaving}>{placement.panel}</fieldset>}
+          <details open={!addingService}><summary hidden={!addingService || isDirect} className="cursor-pointer font-medium text-slate-600">Image tracking</summary>
           {/* CD image pull for the DRAFT components — one row per unique repo across
               all of them, so a component added above is wired to Kargo by the same
               Save instead of needing a second trip to Settings. */}
@@ -5614,8 +5835,7 @@ function ComponentsTable({
             <div className="border-t border-gray-100 pt-4">
               <p className="text-sm font-medium text-gray-700">Images (CD pull)</p>
               <p className="mb-3 mt-1 text-xs text-gray-400">
-                Detected from these components' values
-                {discEnv ? ` for ${discEnv}` : ""}. One rule per unique image — pick
+                {nativeEditor ? "Detected from service values across environments." : "Detected from these components' values across environments."} One rule per unique image — pick
                 which Kargo watches and how it selects tags.
               </p>
               <ImagePullRules
@@ -5626,47 +5846,57 @@ function ComponentsTable({
               />
             </div>
           )}
+          </details></div>
+          {secretDraft.summary&&<p className="break-all text-sm">Service secrets · {secretDraft.summary} {!retrySecrets&&<button type="button" className="text-blue-700" onClick={secretDraft.clear}>Discard secrets</button>}</p>}
+          {addingService&&placement.review&&placement.panel}
+          {manageImagesError && <p className="text-sm text-red-600">{manageImagesError}</p>}
           {manageError && <p className="text-sm text-red-600">{manageError}</p>}
-          <div className="flex items-center gap-2">
+          <div className={addingService ? "sw-actions flex-row-reverse" : "flex items-center gap-2"}>
             <button
               type="button"
               onClick={saveManage}
-              disabled={manageSaving}
-              className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={manageSaving || duplicate || (addingService && (placement.invalid || (placement.review && placement.needsConfirmation) || drafts.length<=components.length)) || (!isDirect && (manageImagesLoading || !!manageImagesError))}
+              className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {manageSaving ? "Saving…" : "Save components"}
+              {manageSaving ? "Saving…" : retrySecrets ? "Retry secrets" : addingService ? placement.review ? "Create service" : "Review service" : nativeEditor ? "Publish services" : "Save components"}
             </button>
             <button
               type="button"
-              onClick={() => setManaging(false)}
+              onClick={() => {if(retrySecrets){secretDraft.clear();setManaging(false);manageInitialized.current=false;void onSaved();return;} if (addingService && placement.review) {placement.show(false); return;} if (creation) {goBack();return;} if (window.confirm(nativeEditor ? "Discard service changes?" : "Discard component-management changes?")) {setManaging(false); setFocusedManageIndex(null); manageInitialized.current = false;}}}
               disabled={manageSaving}
               className="rounded-md px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
             >
-              Cancel
+              {retrySecrets?"Close":addingService && (placement.review || creation) ? "Back" : "Cancel"}
             </button>
           </div>
-        </div>
-      )}
+        </div></div></div>
+      </Editor>}
 
-      {expanded && !managing && (
+      {!nativeEditor && <input aria-label="Search components" placeholder="Search components…" value={componentQuery} onChange={(e) => setComponentQuery(e.target.value)} className="m-4 w-[calc(100%-2rem)] max-w-sm rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm focus:border-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-100" />}
+      <div hidden={!expanded}>
+        {!nativeEditor && <div className="component-table-head"><span>Component</span><span>Template</span><span>Status & replicas</span><span>Actions</span></div>}
         <div className="divide-y divide-gray-50">
           {components.map((comp) => {
+            if (manageServices || (serviceScope && serviceScope.component !== comp.name)) return null;
             const cs = componentStatus.get(comp.name);
             // Prefer the component's own live status; fall back to the app-level
             // phase + the aggregate replica heuristic when it isn't reported.
-            const compPhase = cs?.phase ?? phase;
+            const excludedFromValidation = currentEnv?.envName === data.cd?.releaseValidationEnvironment && comp.enabledInReleaseValidation === false;
+ const compPhase = cs?.phase ?? phase;
             const replicas =
               comp.type === "cron" || comp.type === "job"
                 ? "—"
                 : cs
                   ? `${cs.available}/${cs.replicas}`
                   : replicaLabel(comp);
+            const drawerEnv = drawerEnvs[comp.name] ?? envPanelEnv;
             return (
-              <div key={comp.name} className="px-5 py-2.5">
-                <div className="flex items-center justify-between">
+              <div key={comp.name} hidden={!comp.name.toLowerCase().includes(componentQuery.toLowerCase())} className={serviceScope ? "contents" : "component-table-row"}>
+                {!serviceScope && <>
+                <div className="component-row-content">
                   {/* Left: name + type + visibility, plus the component's template. */}
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <div className="flex min-w-0 items-center gap-2">
+                  <div className="component-row-identity">
+                    <div className="component-row-name flex min-w-0 flex-wrap items-center gap-2">
                       <span className="font-mono text-sm text-gray-900">
                         {comp.name}
                       </span>
@@ -5674,6 +5904,7 @@ function ComponentsTable({
                         {comp.type}
                       </span>
                       {componentVisibilityBadge(comp)}
+                      <ArgoLink component={comp.name} />
                     </div>
                     {comp.template && (() => {
                       // Version + upgrade badge for the environment selected at
@@ -5687,7 +5918,7 @@ function ComponentsTable({
                           ? comp.envUpgradeAvailable[envPanelEnv]
                           : !!comp.upgradeAvailable;
                       return (
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-400">
+                      <div className="component-row-template flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
                         <span className="truncate">
                           template{" "}
                           <span className="font-medium text-gray-500">
@@ -5741,14 +5972,14 @@ function ComponentsTable({
                   </div>
 
                   {/* Right: replicas + status + preview eligibility */}
-                  <div className="ml-4 flex flex-shrink-0 items-center gap-3">
-                    {replicas !== "—" && (
+                  <div className="component-row-status flex flex-wrap items-center gap-2">
+                    {!excludedFromValidation && replicas !== "—" && (
                       <span className="text-xs text-gray-400">
                         {replicas}{" "}
                         <span className="text-gray-300">replicas</span>
                       </span>
                     )}
-                    <StatusBadge status={compPhase} />
+                    {excludedFromValidation ? <span className="text-xs text-gray-500">Excluded from validation</span> : <StatusBadge status={compPhase} />}
                     {!comp.enabledInPreview && (
                       <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-500">
                         no preview
@@ -5776,11 +6007,12 @@ function ComponentsTable({
                   // page: what this component actually renders with there.
                   const effEnv = effectiveComponentEnvVars(comp, comp.envEnvVars, envPanelEnv);
                   const envOverrideCount = effEnv.envVars.length;
-                  const pick = (s: "values" | "env") =>
-                    setCardSection((cur) => ({
-                      ...cur,
-                      [comp.name]: cur[comp.name] === s ? null : s,
-                    }));
+                  const pick = (s: "values" | "env") => {
+                    setManaging(false);
+                    setActiveComponent(comp.name);
+                    if (drawerEnv) visitEnvironment(comp.name, drawerEnv);
+                    setCardSection((cur) => ({...cur, [comp.name]: s}));
+                  };
                   const segClass = (active: boolean) =>
                     `inline-flex items-center gap-1 px-2.5 py-1 ${
                       active
@@ -5788,7 +6020,7 @@ function ComponentsTable({
                         : "bg-white text-gray-500 hover:bg-gray-50"
                     }`;
                   return (
-                    <div className="mt-3 inline-flex overflow-hidden rounded-md border border-gray-200 text-[11px] font-medium">
+                    <div className="component-row-actions inline-flex w-fit overflow-hidden rounded-md border border-gray-200 text-xs font-medium">
                       <button
                         type="button"
                         onClick={() => pick("values")}
@@ -5798,7 +6030,7 @@ function ComponentsTable({
                         Values
                         {hasValueOverrides && section !== "values" && (
                           <span className="rounded-full bg-indigo-50 px-1.5 py-px text-[10px] text-indigo-600">
-                            edited
+                            overrides
                           </span>
                         )}
                       </button>
@@ -5823,36 +6055,71 @@ function ComponentsTable({
                           </span>
                         )}
                       </button>
+                      <button type="button" className="border-l border-gray-200 px-2.5 py-1 text-gray-500 hover:bg-gray-50" aria-label={`Settings for ${comp.name}`} onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>Settings</button>
                     </div>
                   );
                 })()}
+                </>}
                 {/* Every component — single-source or composed — edits its
                     values through the same rich panel (scope tabs + effective
                     preview + layers). A single-component app edits the app-level
                     overlay (the sole component IS the app); composed components
                     edit their own values. Always mounted so unsaved buffers
                     survive switching sections; `open` controls rendering. */}
+                <ComponentDrawer service={!!serviceScope} context={serviceScope ? "Service configuration" : undefined}
+                  description={serviceScope ? "" : undefined}
+                  open={activeComponent === comp.name} title={serviceScope?.title ?? `${comp.name} · ${drawerEnv ?? "Values"}`} onClose={() => setActiveComponent(null)}>
+                {serviceScope ? (
+                  <>
+                  <div className="sw-banner mb-4 flex items-center gap-3"><WorkloadIcon type={comp.type??""}/><strong className="flex-1 text-sm">{comp.template || data.template.name} · v{data.envTemplateVersions?.[drawerEnv??""]?.[comp.name] || comp.templateVersion || data.template.version}</strong>
+                    <Link className="text-sm font-medium text-blue-700" target="_blank" rel="noreferrer" to={`/templates/${encodeURIComponent(comp.template || data.template.name)}`}>Template details</Link></div>
+                  <ServiceScope options={serviceScope} environment={drawerEnv ?? ""}
+                    environments={envPanelStableNames} change={env => visitEnvironment(comp.name,env)} /></>
+                ) : <label className="mb-4 flex items-center gap-3 text-sm">Environment
+                  <select aria-label="Environment" value={drawerEnv ?? ""} onChange={e => visitEnvironment(comp.name,e.target.value)} className="rounded-md border border-gray-300 bg-white px-3 py-2">
+                    {envPanelStableNames.map(env => <option key={env}>{env}</option>)}
+                  </select>
+                </label>}
+                {!serviceScope && (
+                <div className="component-editor-tabs">
+                <button aria-pressed={cardSection[comp.name] === "values"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "values"}))}>Values</button>
+                <button aria-pressed={cardSection[comp.name] === "env"} className="component-editor-tab" onClick={() => setCardSection(c => ({...c, [comp.name]: "env"}))}>Variables</button>
+                <button aria-pressed={false} className="component-editor-tab" onClick={() => {setActiveComponent(null); setFocusedManageIndex(components.indexOf(comp)); beginManage();}}>{"Component settings"}</button>
+                {onCompare && <button type="button" className="component-editor-tab" onClick={() => { setActiveComponent(null); onCompare(); }}>Compare environments</button>}
+                </div>
+                )}
                 <ComponentValuesPanel
+                  service={serviceScope && {
+                    projectName: projectName ?? project,
+                    serviceName: serviceScope.title,
+                    envOpen: cardSection[comp.name] === "env",
+                    settingsOpen: cardSection[comp.name] === "settings",
+                    showSettings: () => setCardSection(c => ({...c, [comp.name]: "settings"})),
+                    details: <>{inlineDefinition}{serviceScope.settings(drawerEnv ?? "")}</>,
+                    clusters: serviceScope.clusters(drawerEnv ?? ""),
+                    values: () => setCardSection(c => ({...c, [comp.name]: "values"})),
+                    compare: () => { setActiveComponent(null); onCompare?.(); },
+                    variables: () => setCardSection(c => ({...c, [comp.name]: "env"})),
+                  }}
                   data={data}
                   project={project}
                   comp={comp}
-                  currentEnvName={currentEnv?.envName ?? null}
+                  currentEnvName={drawerEnv}
                   onSaved={onSaved}
                   appLevel={components.length === 1}
-                  open={cardSection[comp.name] === "values"}
+                  open={activeComponent === comp.name && (!!serviceScope || cardSection[comp.name] === "values")}
                 />
                 {/* Per-component env vars: add/override is the default view;
                     inheritance curation sits collapsed inside the panel. */}
                 <div>
-                  {cardSection[comp.name] === "env" &&
-                    (() => {
+                  {(visitedEnvs[comp.name] ?? []).map(panelEnv => {
                       // The write is scoped to the environment selected at the
                       // top of the page (a preview edits its base env). The
                       // panel shows and edits the EFFECTIVE settings for it.
-                      const panelEnv = envPanelEnv;
                       const eff = effectiveComponentEnvVars(comp, comp.envEnvVars, panelEnv);
                       return (
-                        <ComponentEnvPanel
+                        <div key={panelEnv} hidden={cardSection[comp.name] !== "env" || drawerEnv !== panelEnv}><ComponentEnvPanel
+                          service={!!serviceScope}
                           componentName={comp.name}
                           env={panelEnv}
                           value={eff}
@@ -5892,15 +6159,17 @@ function ComponentsTable({
                               setEnvSavingFor(null);
                             }
                           }}
-                        />
+                        /></div>
                       );
-                    })()}
+                    })}
                 </div>
+                {serviceScope && <ServiceDraftFooter/>}
+                </ComponentDrawer>
               </div>
             );
           })}
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -5947,6 +6216,7 @@ function countExtraOverrides(
 }
 
 function ComponentValuesPanel({
+  service,
   data,
   project,
   comp,
@@ -5958,6 +6228,7 @@ function ComponentValuesPanel({
   data: AppDetailType;
   project: string;
   comp: ComponentSummary;
+  service?: { serviceName:string; projectName:string; envOpen:boolean; settingsOpen:boolean; showSettings:()=>void; details:React.ReactNode; clusters:string[]; values:()=>void; compare: () => void; variables: () => void };
   currentEnvName: string | null;
   onSaved: () => Promise<void>;
   // appLevel = the app has exactly one component, so this panel edits the
@@ -5968,6 +6239,7 @@ function ComponentValuesPanel({
   // reopen because the component stays mounted; we just render nothing.
   open: boolean;
 }) {
+  const workspace = useContext(ComponentDraftContext);
   const stableEnvs = (data.environments ?? [])
     .filter((e) => e.envType !== "preview")
     .map((e) => e.envName);
@@ -5995,7 +6267,7 @@ function ComponentValuesPanel({
   // diff we save and diff the editor against.
   const storedOverride = (s: string): Record<string, unknown> => {
     if (s === COMP_BASE_SCOPE) return devAllEnvs;
-    return (appLevel ? data.envRawValues?.[s] : comp.envValues?.[s]) ?? {};
+    return serviceEnvValues(data, comp.name, appLevel)[s] ?? {};
   };
   const savedText = (s: string): string => stringifyOverlay(storedOverride(s));
 
@@ -6021,6 +6293,7 @@ function ComponentValuesPanel({
       ? PREVIEW_SCOPE
       : (followedEnv ?? COMP_BASE_SCOPE);
   const [showEffective, setShowEffective] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
   // baseByScope caches the CONCISE platform base per scope (template ⊕ platform ⊕
   // shared dev overlay for the env, WITHOUT chart defaults) — fetched lazily to seed
   // the editor. See the fetch effect below.
@@ -6030,6 +6303,7 @@ function ComponentValuesPanel({
   // The template's developer-facing values projection, and the chart-INCLUSIVE base
   // used only to prefill it (the projected keys' defaults live in the chart layer
   // that baseByScope drops). fullByScope is fetched only when a projection exists.
+  const [sections, setSections] = useState<ValueSection[]>([]);
   const [projection, setProjection] = useState<ValueField[]>([]);
   const [fullByScope, setFullByScope] = useState<
     Record<string, Record<string, unknown>>
@@ -6053,7 +6327,7 @@ function ComponentValuesPanel({
     return m;
   });
   const [yamlError, setYamlError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saving = workspace?.locked ?? false;
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null);
   const [chartAvailable, setChartAvailable] = useState(true);
   const [configVars, setConfigVars] = useState<ConfigVariables | null>(null);
@@ -6062,15 +6336,16 @@ function ComponentValuesPanel({
 
   const templateName = appLevel ? data.template.name : comp.template ?? "";
 
-  // Re-seed the editors whenever the persisted overlays change (e.g. after a save
+  const draftBaselines = useRef<Record<string, Record<string, unknown>>>({});
+  const persistedValuesKey = JSON.stringify(scopes.map(s => [s, storedOverride(s)]));
+  // Re-seed pristine editors whenever the persisted overlays change (e.g. after a save
   // reloads the app) — back to base ⊕ the new stored override.
   useEffect(() => {
     const m: Record<string, string> = {};
-    for (const s of scopes) m[s] = seedText(s);
-    setTexts(m);
-    touchedScopesRef.current = new Set();
+    for (const s of scopes) if (!touchedScopesRef.current.has(s)) {m[s] = seedText(s); draftBaselines.current[s] = structuredClone(storedOverride(s));}
+    setTexts(current => ({...current, ...m}));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, comp]);
+  }, [persistedValuesKey]);
 
   useEffect(() => {
     listConfigVariables(project)
@@ -6082,10 +6357,11 @@ function ComponentValuesPanel({
   // values). Programmatic writes — persisted-state seeding, the projection
   // seed — don't count, so a merely-VISITED tab (whose projection seed diffs
   // structurally via its live required fields) is never saved as a side effect
-  // of saving another tab. Cleared when the app data reloads (post-save).
+  // of saving another tab. Cleared only after a successful explicit save.
   const touchedScopesRef = useRef<Set<string>>(new Set());
   const activeText = texts[scope] ?? "";
   const setActiveText = (t: string) => {
+    if (saving) return;
     touchedScopesRef.current.add(scope);
     setTexts((cur) => ({ ...cur, [scope]: t }));
   };
@@ -6114,7 +6390,40 @@ function ComponentValuesPanel({
     baseByScope[scope] ?? {},
     parsedActive.value ?? {},
   );
-  const dirty = dirtyScopes.length > 0;
+  // Which surface to show: the tri-state form is the default whenever the
+  // template declares a projection and the developer hasn't revealed the whole
+  // base (the form can't represent "everything", so reveal forces YAML).
+  const fields = useMemo(() => service && !hasProjection(projection)
+    ? scalarFields(mergeOverlay(fullByScope[scope] ?? baseByScope[scope] ?? {}, storedOverride(scope)))
+    : projection, [!!service, projection, fullByScope, baseByScope, scope, persistedValuesKey]);
+  const projectionActive = hasProjection(projection) && !showAllValues;
+  const formAvailable = service ? hasProjection(fields) : projectionActive;
+  const view = formAvailable ? viewMode : "yaml";
+  const sharedScopes = Object.fromEntries(dirtyScopes.map(s => [s, {
+    before: draftBaselines.current[s] ?? {},
+    after: overlayFor(s).overlay,
+    error: s === scope && view === "form" && formInvalid ? "Invalid form" : overlayFor(s).error,
+  }]));
+  const sharedKey = JSON.stringify(sharedScopes);
+  useEffect(() => {
+    workspace?.report(comp.name, dirtyScopes.length ? {
+      component: comp.name, appLevel, scopes: sharedScopes,
+      discard: env => {
+        const targets = env ? [env] : dirtyScopes;
+        for (const target of targets) touchedScopesRef.current.delete(target);
+        setTexts(old => ({...old, ...Object.fromEntries(targets.map(s => [s, seedText(s)]))}));
+        if (targets.includes(scope)) setYamlError(null);
+      },
+      committed: () => {
+        for (const [s, change] of Object.entries(sharedScopes)) {
+          touchedScopesRef.current.delete(s);
+          draftBaselines.current[s] = structuredClone(change.after);
+        }
+      },
+    } : null);
+  }, [sharedKey, workspace?.report]);
+  useEffect(() => () => workspace?.report(comp.name, null), [workspace?.report, comp.name]);
+
 
   // The env whose effective values we preview: the selected env scope, else the
   // currently-viewed env, else the first stable env.
@@ -6167,8 +6476,9 @@ function ComponentValuesPanel({
         // pull the chart-INCLUSIVE base for prefilling it — the projected keys'
         // real defaults live in the chart layer that skipChart drops above.
         const fields = res.developerValues ?? [];
+        setSections(res.developerValueSections ?? []);
         setProjection(fields);
-        if (!hasProjection(fields) || fullByScope[scope] !== undefined) return;
+        if ((!service && !hasProjection(fields)) || fullByScope[scope] !== undefined) return;
         const fullReq = appLevel
           ? previewAppValues(
               project,
@@ -6255,6 +6565,8 @@ function ComponentValuesPanel({
     // hidden-by-default effective expanded) — a page of components would otherwise
     // fire a preview per component on mount.
     if (!open || !showEffective || !previewEnv) return;
+    let live = true;
+    if (service) { setPreview(null); setPreviewError(false); }
     const baseParsed = parseYamlOverlay(texts[COMP_BASE_SCOPE] ?? "");
     const previewParsed = parseYamlOverlay(texts[PREVIEW_SCOPE] ?? "");
     const envParsed = parseYamlOverlay(texts[previewEnv] ?? "");
@@ -6316,65 +6628,36 @@ function ComponentValuesPanel({
               );
       req
         .then((res) => {
+          if (!live) return;
           setPreview((res.values as Record<string, unknown>) ?? {});
           setChartAvailable(res.chartDefaultsAvailable);
         })
         .catch(() => {
-          /* leave last good preview */
+          if (live && service) setPreviewError(true);
         });
     }, 400);
-    return () => clearTimeout(handle);
+    return () => { live = false; clearTimeout(handle); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, showEffective, project, data.name, previewEnv, texts, appLevel, templateName, isPreviewScope]);
 
-  async function save() {
-    // Save EVERY edited scope in one request: the editors hold base ⊕ the
-    // developer's changes per env tab; persist each dirty tab's DIFF vs its
-    // platform base. One updateApp = one publish = one gitops commit covering
-    // all edited envs — saving only the active tab used to silently drop the
-    // other tabs' edits when the post-save reload re-seeded their buffers.
-    const overlays: Record<string, Record<string, unknown>> = {};
-    for (const s of dirtyScopes) {
-      const { overlay, error } = overlayFor(s);
-      if (error) {
-        setYamlError(error);
-        toast.error(`Invalid YAML in the ${scopeLabel(s)} tab — fix it before saving.`);
-        return;
-      }
-      overlays[s] = overlay;
-    }
-    if (Object.keys(overlays).length === 0) return;
-    setYamlError(null);
-    setSaving(true);
-    const progress = toast.loading("Saving values — publishing to GitOps…");
+  async function reloadScope() {
+    if (!window.confirm(`Discard your ${scope} draft and load its latest saved values?`)) return;
     try {
-      const req: UpdateAppRequest = appLevel
-        ? { envRawValues: overlays }
-        : {
-            envComponentValues: Object.fromEntries(
-              Object.entries(overlays).map(([s, ov]) => [s, { [comp.name]: ov }]),
-            ),
-          };
-      await updateApp(project, data.name, req);
-      toast.success(
-        `Values saved for ${Object.keys(overlays).map(scopeLabel).join(", ")} and published to GitOps.`,
-        { id: progress },
-      );
+      const {app: latest} = await getApp(project, data.name);
+      const stored = serviceEnvValues(latest, comp.name, appLevel)[scope] ?? {};
+      draftBaselines.current[scope] = structuredClone(stored);
+      touchedScopesRef.current.delete(scope);
+      setTexts(old => ({...old, [scope]: stringifyOverlay(mergeOverlay(baseByScope[scope] ?? {}, stored))}));
+      setYamlError(null);
       await onSaved();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Failed to save values", {
-        id: progress,
-      });
-    } finally {
-      setSaving(false);
-    }
+    } catch {toast.error("Could not load the latest values. Your draft is preserved.");}
   }
 
   const scopeLabel = (s: string) =>
     s === COMP_BASE_SCOPE ? "all envs" : s === PREVIEW_SCOPE ? "preview" : s;
   const overridden = (s: string): boolean => {
     if (s === COMP_BASE_SCOPE) return false;
-    const src = appLevel ? data.envRawValues?.[s] : comp.envValues?.[s];
+    const src = storedOverride(s);
     return !!src && Object.keys(src).length > 0;
   };
 
@@ -6384,11 +6667,6 @@ function ComponentValuesPanel({
   const scopePaths = leafPaths(activeOverlay);
   const basePaths = leafPaths(devAllEnvs);
 
-  // Which surface to show: the tri-state form is the default whenever the
-  // template declares a projection and the developer hasn't revealed the whole
-  // base (the form can't represent "everything", so reveal forces YAML).
-  const projectionActive = hasProjection(projection) && !showAllValues;
-  const view = projectionActive ? viewMode : "yaml";
   const extraCount = projectionActive
     ? countExtraOverrides(
         activeOverlay,
@@ -6400,6 +6678,7 @@ function ComponentValuesPanel({
   // dirty; the debounced preview + tints refresh automatically). Uses Helm-safe
   // set/delete (arrays whole; empty ancestors pruned).
   const editScope = (fn: (o: Record<string, unknown>) => Record<string, unknown>) => {
+    if (saving) return;
     const cur = parseYamlOverlay(texts[scope] ?? "").value ?? {};
     touchedScopesRef.current.add(scope);
     setTexts((c) => ({ ...c, [scope]: stringifyOverlay(fn(cur)) }));
@@ -6418,7 +6697,22 @@ function ComponentValuesPanel({
 
   if (!open) return null;
   return (
-    <div className="mt-2">
+    <div className={service ? "service-values" : "mt-2"}>
+      {service ? <>
+        <div className="component-editor-tabs">
+          {formAvailable && <button aria-pressed={!service.envOpen && !service.settingsOpen && view === "form"} disabled={!!parsedActive.error} onClick={()=>{service.values();setViewMode("form")}}><SlidersHorizontal size={15}/>Form</button>}
+          <button aria-pressed={!service.envOpen && !service.settingsOpen && view === "yaml"} onClick={()=>{service.values();setViewMode("yaml")}}><CodeXml size={15}/>Values</button>
+          <button aria-pressed={service.envOpen} onClick={service.variables}><Braces size={15}/>Variables &amp; secrets</button>
+          <button aria-pressed={service.settingsOpen} onClick={service.showSettings}>Settings</button>
+        </div>
+        {service.settingsOpen ? service.details : <>
+        <p className="mb-3 text-xs text-slate-500">{comp.name} · {service.envOpen ? currentEnvName : scopeLabel(scope)} · {service.envOpen ? "Service overrides take precedence over project variables." : "Cluster overrides take precedence."}</p>
+        {service.envOpen ? null : <div className="mb-3 flex flex-wrap gap-4 text-xs text-blue-700">
+          {showPreview && !selectedIsPreview && <button onClick={() => setPreviewBand(v => !v)}>{isPreviewScope ? "Back to environment" : "Preview overrides"}</button>}
+          <button onClick={service.compare}>Compare environments</button>
+        </div>}
+        </>}
+      </> : (
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         {/* The env comes from the page's env widget (one selector); only the
             preview band — which the widget can't express — toggles here.
@@ -6489,29 +6783,17 @@ function ComponentValuesPanel({
               </button>
             </div>
           )}
-          <button
-            type="button"
-            onClick={save}
-            disabled={
-              saving ||
-              !dirty ||
-              yamlError !== null ||
-              (view === "form" && formInvalid)
-            }
-            className="rounded-md bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-50"
-          >
-            {saving
-              ? "Saving…"
-              : dirtyScopes.length > 1
-                ? `Save (${dirtyScopes.length} envs)`
-                : "Save"}
-          </button>
+
         </div>
       </div>
 
+      )}
+      <div hidden={service?.envOpen || service?.settingsOpen}>
+      <div className={service ? "service-editor-grid" : "contents"}>
+      <div className={service ? "min-w-0" : "contents"}>
       {/* Curate-nudge for platform admins: this template gives developers no
           focused surface, so they're looking at the whole platform base. */}
-      {isOrgAdmin &&
+      {isOrgAdmin && !hasProjection(fields) &&
         !bannerDismissed &&
         !hasProjection(projection) &&
         baseByScope[scope] !== undefined &&
@@ -6540,19 +6822,21 @@ function ComponentValuesPanel({
 
       {view === "form" ? (
         <>
-          <p className="mb-2 text-xs text-gray-400">
+          {!service && <p className="mb-2 text-xs text-gray-400">
             The settings this template exposes for{" "}
             {isPreviewScope ? "previews" : scope}. Untouched fields inherit the
             platform value and save nothing — only fields you set are stored.
-          </p>
+          </p>}
           {fullByScope[scope] === undefined ? (
             <div className="rounded-lg border border-gray-200 p-4 text-xs text-gray-400">
               Loading fields…
             </div>
           ) : (
             <ProjectionForm
+              sections={sections}
+              service={!!service}
               key={scope}
-              fields={projection}
+              fields={fields}
               overlay={activeOverlay}
               effectiveFull={fullByScope[scope] ?? null}
               onSet={onSetMany}
@@ -6569,7 +6853,7 @@ function ComponentValuesPanel({
                 onClick={() => setViewMode("yaml")}
                 className="underline hover:text-gray-600"
               >
-                view in Advanced
+                view in {service ? "Values" : "Advanced"}
               </button>
               .
             </p>
@@ -6577,7 +6861,7 @@ function ComponentValuesPanel({
         </>
       ) : (
         <>
-          {projectionActive ? (
+          {service ? projectionActive && <button type="button" className="mb-2 text-xs text-blue-700" onClick={revealAllValues}>Show all platform values</button> : projectionActive ? (
             <p className="mb-2 text-xs text-gray-400">
               The settings this template exposes for{" "}
               {isPreviewScope ? "previews" : scope}, pre-filled with their current
@@ -6616,7 +6900,13 @@ function ComponentValuesPanel({
             }
           >
             <ValuesEditor
-              label={`Your override — ${scopeLabel(scope)}`}
+              key={scope}
+              readOnly={saving}
+              variableContext={service ? {
+                ...serviceVariableContext(service.projectName, service.serviceName, data.name, isPreviewScope ? "" : scope, comp.name),
+                "((platform.cluster))": service.clusters.join(", "),
+              } : undefined}
+              label={service ? `values.yaml · ${scopeLabel(scope)}` : `Your override — ${scopeLabel(scope)}`}
               value={activeText}
               configVars={configVars}
               highlightBase={baseByScope[scope]}
@@ -6631,7 +6921,15 @@ function ComponentValuesPanel({
         </>
       )}
 
-      {/* Effective (as deployed) — reference/advanced, hidden by default. */}
+      {service && <>
+        <button className="my-3 text-sm text-blue-700" disabled={saving} onClick={reloadScope}>Reload saved values</button>
+        <details><summary className="cursor-pointer text-sm font-semibold">Overrides · {scopeLabel(scope)}</summary>
+          <pre>{parsedActive.error || stringifyOverlay(activeOverlay) || "No overrides"}</pre>
+        </details>
+      </>}
+      </div>
+      <div className={service ? "min-w-0" : "contents"}>
+      {service ? <button className="text-sm font-semibold" onClick={()=>setShowEffective(v=>!v)}>{showEffective?"▾":"▸"} Effective values</button> : (
       <button
         type="button"
         onClick={() => setShowEffective((v) => !v)}
@@ -6643,8 +6941,8 @@ function ComponentValuesPanel({
         </span>
         {showEffective ? "Hide" : "Show"} effective —{" "}
         {isPreviewScope ? "preview" : previewEnv || "env"} (as deployed)
-      </button>
-      {showEffective && (
+      </button>)}
+      {service ? showEffective && <><pre>{parsedActive.error ? "Fix the YAML to preview changes." : previewError ? "Preview unavailable" : preview ? stringifyOverlay(preview) : "Loading effective values…"}</pre><p className="text-xs text-slate-500">Before cluster overrides and token resolution.{!chartAvailable && " Chart defaults unavailable."}</p></> : showEffective && (
         <div className="mt-2">
           <EffectiveValuesView
             effective={preview}
@@ -6667,6 +6965,15 @@ function ComponentValuesPanel({
           </p>
         </div>
       )}
+      </div></div>
+      {service && <div className="mt-4 rounded-xl border border-slate-200 p-4 text-sm">
+        <strong>Deployment plan · {scopeLabel(scope)}</strong>
+        <p className="mt-2 break-words text-slate-600">{isPreviewScope ? "Shared preview overrides" : service.clusters.join(", ") || "Environment defaults"}</p>
+      </div>}
+      </div>
+      {!service && <div className="inspector-savebar sticky bottom-0 mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-white py-3">
+        <button type="button" disabled={saving} onClick={reloadScope} className="text-xs text-gray-600 hover:text-gray-900">Reload saved values</button>
+      </div>}
     </div>
   );
 }
@@ -6687,8 +6994,8 @@ function QuickStat({
   tone?: "warning";
 }) {
   return (
-    <div className="rounded-xl border border-gray-200 bg-white px-4 py-3">
-      <p className="text-xs text-gray-400">{label}</p>
+    <div className="min-w-0 px-4 py-3">
+      <p className="text-xs text-gray-500">{label}</p>
       <p
         className={`mt-0.5 text-lg font-semibold ${tone === "warning" ? "text-amber-700" : "text-gray-900"} ${mono ? "font-mono" : ""}`}
       >
@@ -6881,6 +7188,8 @@ function AppClusterSecrets({
           key={`cluster-secrets-${env}-${cluster}`}
           title={`"${cluster}" cluster secrets in "${env}"`}
           description={`Secrets for this app only when ${env} runs on the ${cluster} cluster (cluster scope, stored in the "${env}" env vault). Override global and env secrets.`}
+          resourceKey={`${project}/${appName}/env/${env}/cluster/${cluster}`}
+            revealFn={(key) => revealAppSecret(project, appName, `env/${encodeURIComponent(env)}/cluster/${encodeURIComponent(cluster)}`, key)}
           fetchFn={() => listAppClusterSecretKeys(project, appName, env, cluster)}
           upsertFn={(entries) =>
             upsertAppClusterSecrets(project, appName, env, cluster, entries)
@@ -6984,16 +7293,43 @@ function ResolvedSecretsPanel({
   );
 }
 
-function EnvVarsTab({
+export function EnvVarsTab({project, appName, environments, selectedEnvName, readOnly = false}: {
+  readOnly?: boolean;
+  project: string; appName: string; environments: AppEnvironmentSummary[]; selectedEnvName: string | null;
+}) {
+  const visible = useContext(EditorVisibility);
+  const envs = environments.filter(e => e.envType !== "preview").sort((a,b) => a.order-b.order);
+  const initial = selectedEnvName && envs.some(e => e.envName === selectedEnvName) ? selectedEnvName : envs[0]?.envName ?? "all";
+  const [scope, setScope] = useState(initial);
+  const [visited, setVisited] = useState<string[]>([initial]);
+  function select(next: string) {setScope(next); setVisited(old => [...new Set([...old,next])]);}
+  return <div className="space-y-5">
+    <div><h2 className="text-xl font-semibold tracking-tight text-gray-900">Variables & secrets</h2><p className="mt-2 text-sm text-gray-500">Find, inspect, and update application configuration in one place.</p></div>
+    <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium text-gray-700">Scope</span>
+      {[...envs.map(e => e.envName), "all"].map(name => <button key={name} type="button" onClick={() => select(name)} aria-pressed={scope === name}
+        className={`rounded-full border px-3 py-1 text-xs font-medium ${scope === name ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"}`}>
+        {name === "all" ? "All environments" : `${name} only`}
+      </button>)}
+    </div>
+    {visited.map(name => <div key={name} hidden={scope !== name}><EditorVisibility value={visible && scope === name}>
+      <fieldset disabled={readOnly} className="min-w-0">
+        {readOnly && <legend className="mb-3 text-sm text-slate-600">Read only · Developer access is required to edit variables and secrets.</legend>}
+        <EnvVarsScope project={project} appName={appName} environments={environments} scope={name}/>
+      </fieldset>
+    </EditorVisibility></div>)}
+  </div>;
+}
+
+function EnvVarsScope({
   project,
   appName,
   environments,
-  selectedEnvName,
+  scope,
 }: {
   project: string;
   appName: string;
   environments: import("../types").AppEnvironmentSummary[];
-  selectedEnvName: string | null;
+  scope: string;
 }) {
   // Only non-preview environments are meaningful for per-env env-var overrides.
   // Sort by promotion order so stableEnvs[0] is the first stable env (the
@@ -7001,17 +7337,6 @@ function EnvVarsTab({
   const stableEnvs = environments
     .filter((e) => e.envType !== "preview")
     .sort((a, b) => a.order - b.order || a.envName.localeCompare(b.envName));
-  // Scope-first layout: exactly ONE scope's sections render at a time. This
-  // page lives under Settings — configuration, outside the runtime env context
-  // (the pipeline widget renders env-unscoped above) — so its explicit scope
-  // bar is the single selector in this context. selectedEnvName only seeds the
-  // INITIAL scope; the app-wide scope (which reaches production) is never the
-  // silent default — entering it takes an explicit click.
-  const [scope, setScope] = useState<string>(() =>
-    selectedEnvName && stableEnvs.some((e) => e.envName === selectedEnvName)
-      ? selectedEnvName
-      : (stableEnvs[0]?.envName ?? "all"),
-  );
   const activeEnv = scope !== "all" ? scope : null;
 
   // The blast-radius gate for app-wide writes (the "invalid env value took
@@ -7061,37 +7386,6 @@ function EnvVarsTab({
 
   return (
     <div className="space-y-6">
-      {/* Scope bar — the FIRST element, because scope is the one dimension
-          where a mistake reaches production. Env scopes are labeled "only";
-          "All environments" is last, amber, and never the default. */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-sm font-medium text-gray-700">Scope</span>
-        {stableEnvs.map((env) => (
-          <button
-            key={env.envName}
-            onClick={() => setScope(env.envName)}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-              scope === env.envName
-                ? "bg-gray-900 text-white"
-                : "border border-gray-200 text-gray-600 hover:bg-gray-50"
-            }`}
-          >
-            {env.envName} only
-          </button>
-        ))}
-        <button
-          onClick={() => setScope("all")}
-          title="Config applied to EVERY environment — including production"
-          className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-            scope === "all"
-              ? "bg-amber-600 text-white"
-              : "border border-amber-300 text-amber-700 hover:bg-amber-50"
-          }`}
-        >
-          All environments
-        </button>
-      </div>
-
       {scope === "all" && (
         <>
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
@@ -7101,21 +7395,11 @@ function EnvVarsTab({
             {hasProd ? " — including production" : ""}. For a single
             environment, use its scope above.
           </div>
-          <EnvConfigEditor
-            title="App-level variables"
-            description={`Applied to this app in ALL environments${stableEnvNames ? ` (${stableEnvNames})` : ""}. Overrides org, environment-type, and project defaults.`}
-            fetchFn={fetchAppCfg}
-            saveFn={saveAppCfg}
-            confirmSave={confirmAllEnvs}
-          />
-          <SecretEditor
-            title="Global secrets"
-            description={`App secrets that are the same in EVERY environment${stableEnvNames ? ` (${stableEnvNames})` : ""}. Overridden by env- and cluster-scoped secrets.`}
-            fetchFn={() => listAppGlobalSecretKeys(project, appName)}
-            upsertFn={(entries) => upsertAppGlobalSecrets(project, appName, entries)}
-            deleteFn={(key) => deleteAppGlobalSecretKey(project, appName, key)}
-            confirmSave={confirmAllEnvs}
-          />
+          <AppConfigurationTable scope="All environments" fetchConfig={fetchAppCfg} saveConfig={saveAppCfg}
+            fetchSecrets={() => listAppGlobalSecretKeys(project, appName)}
+            saveSecrets={entries => upsertAppGlobalSecrets(project, appName, entries)}
+            deleteSecret={key => deleteAppGlobalSecretKey(project, appName, key)}
+            reveal={key => revealAppSecret(project, appName, "global", key)} confirmSave={confirmAllEnvs}/>
           {hasLegacyPreviewVars && (
             <EnvConfigEditor
               title="Legacy all-previews variables (deprecated)"
@@ -7134,7 +7418,7 @@ function EnvVarsTab({
           inner picker. */}
       {stableEnvs.length === 0 && (
         <p className="text-sm text-gray-400 italic">
-          No stable environments found. Deploy the app first.
+          No stable environments found. {'Deploy the project first.'}
         </p>
       )}
       {activeEnv && (
@@ -7147,28 +7431,18 @@ function EnvVarsTab({
             </p>
             {/* The scope pill already names the env — generic titles, with the
                 single contextual mention living in each description. */}
-            <EnvConfigEditor
-              key={`appenv-${activeEnv}`}
-              title="Variables"
-              description={`Apply only when the app runs in ${activeEnv}. Override all upper levels.`}
-              fetchFn={fetchEnvCfg}
-              saveFn={saveEnvCfg}
-            />
-            <SecretEditor
-              key={`secrets-${activeEnv}`}
-              title="Secrets"
-              description={`Secrets for the ${activeEnv} environment (env scope). Override global secrets; overridden by cluster-scoped secrets.`}
-              fetchFn={() => listAppEnvSecretKeys(project, appName, activeEnv)}
-              upsertFn={(entries) => upsertAppEnvSecrets(project, appName, activeEnv, entries)}
-              deleteFn={(key) => deleteAppEnvSecretKey(project, appName, activeEnv, key)}
-            />
+            <AppConfigurationTable scope={activeEnv} fetchConfig={fetchEnvCfg} saveConfig={saveEnvCfg}
+              fetchSecrets={() => listAppEnvSecretKeys(project, appName, activeEnv)}
+              saveSecrets={entries => upsertAppEnvSecrets(project, appName, activeEnv, entries)}
+              deleteSecret={key => deleteAppEnvSecretKey(project, appName, activeEnv, key)}
+              reveal={key => revealAppSecret(project, appName, `env/${encodeURIComponent(activeEnv)}`, key)}/>
             {/* Cluster-scoped overrides for this env's bound cluster(s) */}
-            <AppClusterSecrets
+            <Disclosure title="Cluster overrides"><AppClusterSecrets
               key={`cluster-secrets-${activeEnv}`}
               project={project}
               appName={appName}
               env={activeEnv}
-            />
+            /></Disclosure>
             {/* Previews of THIS env: previews clone a base env, so their band
                 lives under it — vars via EnvironmentOverride.PreviewEnvConfig,
                 secrets as preview-scoped items in this env's vault. Previews of
@@ -7188,6 +7462,8 @@ function EnvVarsTab({
                   key={`preview-secrets-${activeEnv}`}
                   title="Preview secrets"
                   description={`Applied to every preview whose base env is ${activeEnv}. Stored as the "${appName}-env-preview" item in the "${activeEnv}" env vault.`}
+                  resourceKey={`${project}/${appName}/env/${activeEnv}/preview`}
+            revealFn={(key) => revealAppSecret(project, appName, `env/${encodeURIComponent(activeEnv)}/preview`, key)}
                   fetchFn={() => listAppPreviewSecretKeys(project, appName, activeEnv)}
                   upsertFn={(entries) =>
                     upsertAppPreviewSecrets(project, appName, activeEnv, entries)
@@ -7198,7 +7474,7 @@ function EnvVarsTab({
                 />
               </div>
             </Disclosure>
-            <ResolvedEnvPanel
+            <Disclosure title="Resolved configuration"><ResolvedEnvPanel
               key={`resolved-${activeEnv}`}
               project={project}
               appName={appName}
@@ -7209,7 +7485,7 @@ function EnvVarsTab({
               project={project}
               appName={appName}
               envName={activeEnv}
-            />
+            /></Disclosure>
           </>
         </div>
       )}

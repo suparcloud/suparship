@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"github.com/suparcloud/suparship/internal/kube"
 	"net/http"
 	"strings"
 	"sync"
@@ -205,7 +206,16 @@ func wantAsync(r *http.Request) bool {
 // even in async mode.
 func dispatchOp(w http.ResponseWriter, r *http.Request, async *asyncRunner, kind, project string, op asyncOp) {
 	if async != nil && wantAsync(r) {
-		async.accept(w, kind, project, op)
+		// Preserve the authorized adapter selection without inheriting the HTTP lifetime.
+		workspace := kube.IsWorkspaceWrite(r.Context())
+		actor := notificationActor(r.Context())
+		async.accept(w, kind, project, func(ctx context.Context) (int, any, error) {
+			if workspace {
+				ctx = kube.WorkspaceWrite(ctx)
+			}
+			// Preserve attribution for preview leases without retaining credentials.
+			return op(context.WithValue(ctx, asyncActorKey{}, actor))
+		})
 		return
 	}
 	status, result, err := op(r.Context())

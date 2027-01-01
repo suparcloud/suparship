@@ -1,6 +1,10 @@
 package tpl
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/suparcloud/suparship/internal/domain"
+)
 
 func f64(v float64) *float64 { return &v }
 
@@ -11,6 +15,10 @@ func TestValidateDeveloperValues(t *testing.T) {
 		wantErr string // substring; "" = expect success
 	}{
 		{
+			name:    "reject string for boolean default",
+			fields:  []ValueField{{Path: "enable", Type: InputTypeBoolean, Default: "false"}},
+			wantErr: "default must be a boolean",
+		}, {
 			name:    "no projection declared",
 			fields:  nil,
 			wantErr: "",
@@ -116,7 +124,8 @@ func TestValidateDeveloperValues(t *testing.T) {
 // body is re-marshalled into its ConfigMap on every sync.
 func TestDeveloperValuesRoundTrip(t *testing.T) {
 	tmpl := validTemplate()
-	tmpl.Spec.DeveloperValues = []ValueField{{
+	tmpl.Spec.DeveloperValueSections = []domain.ValueSection{{ID: "resources", Title: "Resources", Description: "Resource limits", Expanded: true}}
+	tmpl.Spec.DeveloperValues = []ValueField{{Section: "resources",
 		Path: "components.web.resources.size", Title: "Size", Type: InputTypeEnum,
 		Options: []string{"small", "large"}, Description: "Resource profile", Default: "small",
 	}}
@@ -128,11 +137,14 @@ func TestDeveloperValuesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+	if len(back.Spec.DeveloperValueSections) != 1 || back.Spec.DeveloperValueSections[0] != tmpl.Spec.DeveloperValueSections[0] {
+		t.Fatalf("sections lost: %+v", back.Spec.DeveloperValueSections)
+	}
 	got := back.Spec.DeveloperValues
 	if len(got) != 1 {
 		t.Fatalf("developerValues lost in round-trip: %+v", got)
 	}
-	if got[0].Path != "components.web.resources.size" || got[0].Type != InputTypeEnum ||
+	if got[0].Section != "resources" || got[0].Path != "components.web.resources.size" || got[0].Type != InputTypeEnum ||
 		got[0].Default != "small" || len(got[0].Options) != 2 {
 		t.Errorf("round-trip altered the field: %+v", got[0])
 	}

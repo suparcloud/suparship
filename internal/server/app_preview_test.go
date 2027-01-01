@@ -52,7 +52,7 @@ func previewsDisabledAppForProject(projectName string) *domain.App {
 // newTestAppPreviewMux wires a mux with appHandler and returns the mux,
 // authHandler, and store. projectName is used to pre-initialise the project
 // bucket so addApp does not panic.
-func newTestAppPreviewMux(projectName string) (*http.ServeMux, *authHandler, *memAppStore) {
+func newTestAppPreviewMux(projectName string, runners ...*asyncRunner) (*http.ServeMux, *authHandler, *memAppStore) {
 	mux := http.NewServeMux()
 
 	ah := &authHandler{
@@ -70,6 +70,9 @@ func newTestAppPreviewMux(projectName string) (*http.ServeMux, *authHandler, *me
 		auth:       ah,
 		orgStore:   &staticOrgProvider{org: testRBACOrg()},
 		appHandler: newAppHandler(store, nil, nil, nil),
+	}
+	if len(runners) > 0 {
+		rh.appHandler.async = runners[0]
 	}
 	rh.registerRoutes(mux)
 
@@ -105,7 +108,10 @@ const testProject = "api"
 
 func TestCreateAppPreviewValid(t *testing.T) {
 	mux, ah, store := newTestAppPreviewMux(testProject)
-	store.addApp(previewTestAppForProject(testProject))
+	app := previewTestAppForProject(testProject)
+	app.Spec.BackfillComponentTemplates()
+	app.Spec.Components[0].ExposeMode = domain.ExposeExternal
+	store.addApp(app)
 
 	rec := postAppPreviewJSON(mux, sessionCookieFor(ah, "bob", "developer"), testProject, "my-app",
 		CreateAppPreviewRequest{Name: "PR-42"})
@@ -139,8 +145,8 @@ func TestCreateAppPreviewValid(t *testing.T) {
 	if dto.Status.Phase != domain.StatusNotDeployed {
 		t.Errorf("Status.Phase = %q, want %q", dto.Status.Phase, domain.StatusNotDeployed)
 	}
-	if dto.URLs == nil {
-		t.Error("URLs should be non-nil")
+	if len(dto.URLs) != 1 || dto.URLs[0] != "https://pr-42.my-app-web.preview.localhost" {
+		t.Errorf("expected web preview route, got %v", dto.URLs)
 	}
 }
 
@@ -615,3 +621,12 @@ func TestDeleteAppPreviewGitopsFailureKeepsRecord(t *testing.T) {
 }
 
 var errTestGitops = errors.New("gitops boom")
+
+func TestPreviewCannotReplaceStableEnvironment(t *testing.T) {
+	mux, ah, store := newTestAppPreviewMux(testProject)
+	store.addApp(previewTestAppForProject(testProject))
+	rec := postAppPreviewJSON(mux, sessionCookieFor(ah, "bob", "developer"), testProject, "my-app", CreateAppPreviewRequest{Name: "STAGING"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stable name: %d %s", rec.Code, rec.Body.String())
+	}
+}

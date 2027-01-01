@@ -92,8 +92,10 @@ func (d *dynamicVaultStore) resolve(ctx context.Context) (secrets.VaultStore, er
 			return d.k8s, d.degraded(secrets.BackendVault, "vault backend is not wired in this runtime mode")
 		}
 		return d.activeHCVault(ctx, *bc.Vault)
-	default:
+	case secrets.BackendK8s:
 		return d.k8s, nil
+	default:
+		return d.k8s, d.degraded(bc.Effective(), "the configured backend type is unsupported")
 	}
 }
 
@@ -214,6 +216,13 @@ func (d *dynamicVaultStore) DeleteKey(ctx context.Context, scope secrets.Scope, 
 // operator mid-migration still needs to see what the old backend holds. Key
 // names only, never values.
 func (d *dynamicVaultStore) ListKeys(ctx context.Context, scope secrets.Scope, tier secrets.Tier, app string) ([]secrets.SecretEntry, error) {
+	if scope.Service != "" {
+		store, err := d.resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return store.ListKeys(ctx, scope, tier, app)
+	}
 	return d.active(ctx).ListKeys(ctx, scope, tier, app)
 }
 
@@ -273,4 +282,33 @@ func (d *dynamicVaultStore) ExportItem(ctx context.Context, scope secrets.Scope,
 		return nil, fmt.Errorf("active secret backend does not support item export")
 	}
 	return e.ExportItem(ctx, scope, tier, app)
+}
+
+// Platform authentication must not silently read stale Kubernetes credentials
+// when the selected external backend is unavailable.
+func (d *dynamicVaultStore) SavePlatformCredentials(ctx context.Context, name string, data map[string][]byte) error {
+	store, err := d.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return secrets.NewPlatformCredentialStore(store).SavePlatformCredentials(ctx, name, data)
+}
+
+func (d *dynamicVaultStore) LoadPlatformCredentials(ctx context.Context, name string) (map[string][]byte, error) {
+	store, err := d.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return secrets.NewPlatformCredentialStore(store).LoadPlatformCredentials(ctx, name)
+}
+
+var _ secrets.PlatformCredentialStore = (*dynamicVaultStore)(nil)
+
+// Reveal must fail closed when the configured backend cannot be resolved.
+func (d *dynamicVaultStore) ReadValue(ctx context.Context, scope secrets.Scope, tier secrets.Tier, app, key string) ([]byte, bool, error) {
+	store, err := d.resolve(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return secrets.ReadValue(ctx, store, scope, tier, app, key)
 }

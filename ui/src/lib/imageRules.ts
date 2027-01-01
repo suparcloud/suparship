@@ -214,6 +214,7 @@ export function imageRulesToComponentImages(
     if (!repo || !img.component) continue;
     const r = resolve(repo);
     if (!r) continue;
+    if (out[img.component]?.some((binding) => binding.tagKey === img.tagKey)) continue;
     (out[img.component] ??= []).push({
       name: img.name,
       tagKey: img.tagKey,
@@ -247,4 +248,18 @@ export function imageRulesToAppImages(
     });
   }
   return out;
+}
+
+// Grouped rows can be checked because a sibling has a binding while another
+// component is missing one. Surface this so saving can repair the partial group.
+export function missingComponentImageBindings(
+  discovered: TemplateImage[],
+  rules: ImageRules,
+  components: { name: string; images?: ComponentImage[] }[],
+): string[] {
+  const saved = savedByTagKeyFromComponents(components);
+  return [...new Set(discovered.filter((img) =>
+    img.component && rules[img.repository?.trim() ?? ""]?.watched &&
+    !saved[bindingKey(img.component, img.tagKey)],
+  ).map((img) => img.component!))];
 }

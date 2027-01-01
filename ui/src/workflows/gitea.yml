@@ -1,0 +1,86 @@
+# Copy to .gitea/workflows/suparship-preview.yml. Run from the trusted default branch.
+name: SuparShip preview
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      operation:
+        description: deploy or destroy
+        required: true
+        default: deploy
+        type: string
+      sha:
+        description: Full commit SHA of the published image (deploy only)
+        required: false
+        type: string
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request deployment or remove preview
+        shell: bash
+        env:
+          PR: ${{ inputs.pr }}
+          OPERATION: ${{ inputs.operation }}
+          SHA: ${{ inputs.sha }}
+          URL: ${{ vars.SUPARSHIP_PREVIEW_URL }}
+          TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number"; exit 1; }
+          url="${URL:?}"
+          auth="Authorization: Bearer ${TOKEN:?}"
+          # Submit once. Retry only status reads, never a mutation.
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          request() {
+            local method=$1 endpoint=$2 code path state deadline remaining
+            shift 2
+            code=$(curl -sS --connect-timeout 10 --max-time 45 -o "$response" -w '%{http_code}' \
+              -H "$auth" -H 'Prefer: respond-async' -H 'Content-Type: application/json' \
+              -X "$method" "$endpoint" "$@")
+            case "$method:$code" in
+              POST:200|POST:201|DELETE:200|DELETE:204|DELETE:404) return 0 ;;
+              *:202) ;;
+              *) echo "Preview request failed (HTTP $code)"; jq -r '"Reason: " + .error' "$response" 2>/dev/null || true; exit 1 ;;
+            esac
+            path=$(jq -er '.statusUrl | select(type == "string")' "$response")
+            # Only send the token back to the configured SuparShip origin.
+            [[ "$path" =~ ^/api/v1/projects/[a-zA-Z0-9_.-]+/tasks/[a-zA-Z0-9_-]+$ ]] || { echo "Invalid task URL"; exit 1; }
+            echo "Waiting for SuparShip task ${path##*/}"
+            deadline=$((SECONDS + 600))
+            while (( SECONDS < deadline )); do
+              sleep 3
+              remaining=$((deadline - SECONDS))
+              if (( remaining <= 0 )); then break; fi
+              if (( remaining > 15 )); then remaining=15; fi
+              code=$(curl -sS --connect-timeout 5 --max-time "$remaining" -o "$response" -w '%{http_code}' \
+                -H "$auth" "${url%%/api/v2/*}$path") || continue
+              case "$code" in
+                200) ;;
+                429|5??) continue ;;
+                *) echo "Task lookup failed (HTTP $code)"; exit 1 ;;
+              esac
+              state=$(jq -er '.state' "$response")
+              case "$state" in
+                pending|running) ;;
+                succeeded) echo "Preview operation succeeded"; return 0 ;;
+                failed) jq -r '"Preview task failed (HTTP \(.status)): \(.error)"' "$response"; exit 1 ;;
+                *) echo "Unknown task state"; exit 1 ;;
+              esac
+            done
+            echo "Task still unconfirmed after 10 minutes. Check $path before retrying."
+            exit 1
+          }
+          case "$OPERATION" in
+            deploy)
+              [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected full commit SHA"; exit 1; }
+              payload=$(jq -nc --arg name "pr-$PR" --arg tag "$SHA" '{name:$name,imageTag:$tag}')
+              request POST "$url" -d "$payload" ;;
+            destroy)
+              request DELETE "$url/pr-$PR" ;;
+            *) echo "Expected deploy or destroy"; exit 1 ;;
+          esac

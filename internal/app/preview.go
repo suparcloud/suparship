@@ -9,14 +9,21 @@ package app
 
 import (
 	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/suparcloud/suparship/internal/domain"
 	"github.com/suparcloud/suparship/internal/gitops"
+	"github.com/suparcloud/suparship/internal/helmvalues"
+	"github.com/suparcloud/suparship/internal/platform"
 )
 
 // PreviewRequest carries the inputs required to create a new preview
 // EnvironmentInstance through the full creation pipeline.
 type PreviewRequest struct {
+	BaseEnv         string
+	ClusterProfiles domain.RoutingProfiles
 	// App is the parent app. Must not be nil.
 	App *domain.App
 
@@ -56,6 +63,10 @@ type PreviewResult struct {
 	// and preview name.
 	Instance *domain.EnvironmentInstance
 
+	// URLs contains all exposed preview routes. Instance.URL retains the first
+	// route for callers that only support one link.
+	URLs []string
+
 	// ArgoApp is the generated ArgoCD Application manifest for this preview.
 	// Callers that commit to a GitOps repository should serialise this to
 	// YAML and write it to the gitops-output tree.
@@ -65,11 +76,8 @@ type PreviewResult struct {
 // CreatePreview is the end-to-end preview creation pipeline. It is a pure
 // function with no I/O; the caller is responsible for persistence.
 //
-// Previews are an app-level concept: a preview clones the app's base env and is
-// gated solely by the app's PreviewsEnabled opt-in — there is no per-component
-// preview gate. A preview renders exactly what the base env renders (the same
-// components, with the same enabled flags), so apps that deploy via a chart /
-// raw values without enumerated components preview correctly too.
+// The project opt-out and service settings determine preview eligibility.
+// A standalone chart without components represents one implicit service.
 //
 // Steps:
 //  1. Validate that app is non-nil and previewName is non-empty.
@@ -90,23 +98,73 @@ func CreatePreview(req PreviewRequest) (*PreviewResult, error) {
 		return nil, fmt.Errorf("preview name must not be empty")
 	}
 
-	if !req.App.Spec.PreviewsEnabled {
+	if !req.App.Spec.CanPreview() {
 		return nil, fmt.Errorf("app %q has previews disabled", req.App.Name)
 	}
 
 	ns := domain.GeneratePreviewNamespaceFromPattern(req.App.Name, req.PreviewName, req.App.ProjectName, req.NamespacePattern)
 
-	// A preview gets a routing URL only when the app actually exposes an HTTP
-	// route — a worker/agent with no ingress (e.g. a LiveKit agent) gets none,
-	// so the UI shows no "Open" link. The host uses the base env's real domain
-	// (matching what the chart renders), not a fabricated localhost default.
-	url := ""
-	if AppHasIngressRoute(req.App) {
-		base := req.BaseDomain
-		if base == "" {
-			base = "localhost"
+	base := req.BaseDomain
+	if base == "" {
+		base = "localhost"
+	}
+	urls := []string{}
+	addRoute := func(name string, c domain.ComponentSpec) {
+		values, hosts := gitops.PreviewServiceValues(req.App, c, gitops.PreviewPublishSpec{PreviewName: req.PreviewName, BaseEnv: req.BaseEnv, ClusterProfiles: req.ClusterProfiles})
+		fallback := domain.GenerateURLWithDomain(name, req.PreviewName, domain.AppEnvPreview, base, req.Secure)
+		// The ALB chart accepts wildcard rules, but only concrete hosts are links.
+		alb, _ := values["albIngress"].(map[string]any)
+		if alb["enabled"] == true {
+			var pv helmvalues.PlatformValues
+			if req.App.Spec.IsComposed() {
+				pv = helmvalues.MapComponentPlatformValuesForEnv(req.App, c, req.PreviewName, domain.AppEnvPreview, base, ns, "", "", nil, nil, nil)
+			} else {
+				pv = helmvalues.MapPlatformValuesForEnv(req.App, req.PreviewName, domain.AppEnvPreview, base, ns, "", "", nil, nil, nil)
+			}
+			pv.PreviewName = req.PreviewName
+			ctx := platform.Context{Platform: pv}
+			rules, _ := alb["hosts"].([]any)
+			for _, rule := range rules {
+				raw, _ := rule.(string)
+				host := ctx.Interpolate(raw)
+				if len(validation.IsDNS1123Subdomain(host)) == 0 && !slices.Contains(hosts, host) {
+					hosts = append(hosts, host)
+				}
+			}
 		}
-		url = domain.GenerateURLWithDomain(req.App.Name, req.PreviewName, domain.AppEnvPreview, base, req.Secure)
+		if len(hosts) > 0 {
+			for _, host := range hosts {
+				urls = append(urls, "https://"+host)
+			}
+			return
+		}
+		// Imported worker charts can carry legacy web/external metadata.
+		// Only web charts have an implicit platform route.
+		chart := req.App.Spec.Template.Name
+		if c.Template != nil {
+			chart = c.Template.Name
+		}
+		ingress, _ := values["ingress"].(map[string]any)
+		httpRoute, _ := values["httpRoute"].(map[string]any)
+		routes, explicit := values["routes"].([]any)
+		if ingress["enabled"] == true || httpRoute["enabled"] == true || len(routes) > 0 ||
+			(!explicit && ingress["enabled"] != false && httpRoute["enabled"] != false &&
+				(c.Type == "" || c.Type == domain.ComponentWeb) && (chart == "web" || chart == "web-service" || chart == "")) {
+			urls = append(urls, fallback)
+		}
+	}
+	if req.App.Spec.IsComposed() {
+		for _, c := range req.App.Spec.PreviewComponents() {
+			if c.ExposeMode == domain.ExposeExternal || c.ExposeMode == domain.ExposeInternal {
+				addRoute(req.App.ComponentRouteName(c), c)
+			}
+		}
+	} else if AppHasIngressRoute(req.App) {
+		var c domain.ComponentSpec
+		if len(req.App.Spec.Components) == 1 {
+			c = req.App.Spec.Components[0]
+		}
+		addRoute(req.App.Name, c)
 	}
 
 	inst := &domain.EnvironmentInstance{
@@ -115,14 +173,18 @@ func CreatePreview(req PreviewRequest) (*PreviewResult, error) {
 		EnvType:     domain.AppEnvPreview,
 		EnvName:     req.PreviewName,
 		Namespace:   ns,
-		URL:         url,
 		Status:      domain.AppRuntimeStatus{Phase: domain.StatusNotDeployed},
+	}
+
+	if len(urls) > 0 {
+		inst.URL = urls[0]
 	}
 
 	argoApp := gitops.BuildArgoApplicationFromInstance(req.App, inst, req.BuildOpts)
 
 	return &PreviewResult{
 		Instance: inst,
+		URLs:     urls,
 		ArgoApp:  argoApp,
 	}, nil
 }

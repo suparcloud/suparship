@@ -1,20 +1,17 @@
 # Example GitHub Actions workflow — launch a suparship preview per pull request.
 #
 # Creates an ephemeral preview environment when a PR is opened/updated and tears
-# it down when the PR closes. The preview clones the app's default base env
+# it down when the PR closes. The preview clones the project's default base env
 # (staging) — pass "baseEnv" in the create body to base it on another env.
 #
 # See docs/previews.md for the full model. Set these repo secrets/vars:
 #   secrets.SUPARSHIP_TOKEN  — a project API token with developer (or higher)
 #                              role; mint one per docs/api-tokens.md
-#   vars.SUPARSHIP_API       — e.g. https://suparship.acme.com/api/v1
-#   vars.SUPARSHIP_PROJECT   — the project name (e.g. "voiceai")
-#   vars.SUPARSHIP_APP       — the app name (e.g. "livekit-express-caller-v2")
+#   vars.SUPARSHIP_URL        — server origin, e.g. https://suparship.acme.com
+#   vars.SUPARSHIP_PROJECT_ID — stable project ID (project-...) from the Previews tab
 #
-# Single-app shown here; for a monorepo, loop the create/delete over each app
-# (e.g. read an app list from a matrix) — the API call is per app. If those apps
-# form a suparship stack, prefer stack-preview-from-pr.yml: one call previews the
-# whole collection and membership changes need no workflow edit.
+# Find both in Projects → your project → Previews → Trigger a project preview from CI.
+# One request includes every preview-enabled service. Use only for trusted PRs.
 
 name: suparship-preview
 
@@ -29,12 +26,12 @@ concurrency:
 
 jobs:
   preview:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
-      API: ${{ vars.SUPARSHIP_API }}
-      PROJECT: ${{ vars.SUPARSHIP_PROJECT }}
-      APP: ${{ vars.SUPARSHIP_APP }}
+      PREVIEWS: ${{ vars.SUPARSHIP_URL }}/api/v2/projects/${{ vars.SUPARSHIP_PROJECT_ID }}/previews
       TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
       NAME: pr-${{ github.event.pull_request.number }}
       # Tag the image with the PR head commit so each push is a distinct,
       # immutable tag the preview redeploys to. Build & push this tag in a step
@@ -42,28 +39,61 @@ jobs:
       IMAGE_TAG: ${{ github.event.pull_request.head.sha }}
     steps:
       # - name: Build & push image    # your registry/Dockerfile
-      #   run: docker build -t $REGISTRY/$APP:$IMAGE_TAG . && docker push $REGISTRY/$APP:$IMAGE_TAG
+      #   run: docker build -t $REGISTRY/$IMAGE_REPOSITORY:$IMAGE_TAG . && docker push $REGISTRY/$IMAGE_REPOSITORY:$IMAGE_TAG
 
-      - name: Create or update preview
-        if: github.event.action != 'closed'
+      - name: Manage preview
+        env:
+          EVENT_ACTION: ${{ github.event.action }}
         run: |
-          # Upsert: 201 = created, 200 = re-published with the new image tag.
-          # Passing imageTag re-points the preview at this PR's freshly-built image
-          # (omit it to inherit the base env's image).
-          code=$(curl -sS -o /tmp/resp -w '%{http_code}' \
-            -X POST "$API/projects/$PROJECT/apps/$APP/previews" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H 'Content-Type: application/json' \
-            -d "{\"name\":\"$NAME\",\"imageTag\":\"$IMAGE_TAG\"}")
-          echo "HTTP $code"; cat /tmp/resp
-          if [ "$code" != "201" ] && [ "$code" != "200" ]; then exit 1; fi
-
-      - name: Delete preview
-        if: github.event.action == 'closed'
-        run: |
-          # 200/204 = deleted, 404 = already gone — both OK.
-          code=$(curl -sS -o /tmp/resp -w '%{http_code}' \
-            -X DELETE "$API/projects/$PROJECT/apps/$APP/previews/$NAME" \
-            -H "Authorization: Bearer $TOKEN")
-          echo "HTTP $code"; cat /tmp/resp
-          case "$code" in 200|204|404) ;; *) exit 1 ;; esac
+          set -euo pipefail
+          url="${PREVIEWS:?}"
+          auth="Authorization: Bearer ${TOKEN:?}"
+          # Submit once. Retry only status reads, never a mutation.
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          request() {
+            local method=$1 endpoint=$2 code path state deadline remaining
+            shift 2
+            code=$(curl -sS --connect-timeout 10 --max-time 45 -o "$response" -w '%{http_code}' \
+              -H "$auth" -H 'Prefer: respond-async' -H 'Content-Type: application/json' \
+              -X "$method" "$endpoint" "$@")
+            case "$method:$code" in
+              POST:200|POST:201|DELETE:200|DELETE:204|DELETE:404) return 0 ;;
+              *:202) ;;
+              *) echo "Preview request failed (HTTP $code)"; jq -r '"Reason: " + .error' "$response" 2>/dev/null || true; exit 1 ;;
+            esac
+            path=$(jq -er '.statusUrl | select(type == "string")' "$response")
+            # Only send the token back to the configured SuparShip origin.
+            [[ "$path" =~ ^/api/v1/projects/[a-zA-Z0-9_.-]+/tasks/[a-zA-Z0-9_-]+$ ]] || { echo "Invalid task URL"; exit 1; }
+            echo "Waiting for SuparShip task ${path##*/}"
+            deadline=$((SECONDS + 600))
+            while (( SECONDS < deadline )); do
+              sleep 3
+              remaining=$((deadline - SECONDS))
+              if (( remaining <= 0 )); then break; fi
+              if (( remaining > 15 )); then remaining=15; fi
+              code=$(curl -sS --connect-timeout 5 --max-time "$remaining" -o "$response" -w '%{http_code}' \
+                -H "$auth" "${url%%/api/v2/*}$path") || continue
+              case "$code" in
+                200) ;;
+                429|5??) continue ;;
+                *) echo "Task lookup failed (HTTP $code)"; exit 1 ;;
+              esac
+              state=$(jq -er '.state' "$response")
+              case "$state" in
+                pending|running) ;;
+                succeeded) echo "Preview operation succeeded"; return 0 ;;
+                failed) jq -r '"Preview task failed (HTTP \(.status)): \(.error)"' "$response"; exit 1 ;;
+                *) echo "Unknown task state"; exit 1 ;;
+              esac
+            done
+            echo "Task still unconfirmed after 10 minutes. Check $path before retrying."
+            exit 1
+          }
+          if [[ "$EVENT_ACTION" == closed ]]; then
+            request DELETE "$url/$NAME"
+          else
+            payload=$(jq -nc --argjson pr "$PR_NUMBER" --arg name "$NAME" --arg tag "$IMAGE_TAG" \
+              '{pullRequest:$pr,name:$name,imageTag:$tag}')
+            request POST "$url" -d "$payload"
+          fi

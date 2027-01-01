@@ -1,3 +1,4 @@
+import { useSettingsFilter } from "../components/SettingsFilter";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -99,6 +100,7 @@ function InviteLinkModal({
 }
 
 function LocalUsersSection() {
+  const filter=useSettingsFilter("Search local users and status");
   const [users, setUsers] = useState<LocalUser[]>([]);
   const [teams, setTeams] = useState<TeamInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -178,6 +180,7 @@ function LocalUsersSection() {
         </button>
       </div>
 
+      {filter.input}
       <div className="px-6 py-4">
         {loading ? (
           <div className="h-16 animate-pulse rounded bg-gray-100" />
@@ -188,7 +191,7 @@ function LocalUsersSection() {
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {users.map((u) => {
+            {users.filter(u=>filter.matches(u.username,u.status)).map((u) => {
               const chip = statusChip[u.status] ?? { label: u.status, cls: "bg-gray-100 text-gray-600" };
               return (
                 <li key={u.username} className="flex items-center justify-between py-2.5">

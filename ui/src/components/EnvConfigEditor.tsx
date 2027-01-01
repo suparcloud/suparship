@@ -53,6 +53,7 @@ export function EnvConfigEditor({
   readOnly = false,
   confirmSave,
 }: EnvConfigEditorProps) {
+  const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [config, setConfig] = useState<EnvConfig>({});
@@ -113,7 +114,7 @@ export function EnvConfigEditor({
         if (row.key.trim()) vars[row.key.trim()] = row.value;
       }
 
-      await saveFn({ vars });
+      await saveFn({ secretRefs: config.secretRefs, vars });
       // Reload to get the authoritative saved state (handles 202-async as well).
       load();
       setEditing(false);
@@ -124,7 +125,7 @@ export function EnvConfigEditor({
     }
   }
 
-  const varEntries = Object.entries(config.vars ?? {});
+  const varEntries = Object.entries(config.vars ?? {}).filter(([key]) => key.toLowerCase().includes(query.toLowerCase()));
   const totalCount = varEntries.length;
 
   return (
@@ -200,7 +201,7 @@ export function EnvConfigEditor({
             saveError={saveError}
           />
         ) : (
-          <ReadView varEntries={varEntries} />
+          <><input aria-label={`Search ${title}`} value={query} onChange={e => setQuery(e.target.value)} placeholder="Search variable keys…" className="mb-4 w-full rounded-md border border-gray-300 px-3 py-2 text-sm" /><ReadView varEntries={varEntries} /></>
         )}
       </div>
     </div>

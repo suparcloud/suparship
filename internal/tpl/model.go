@@ -41,6 +41,8 @@ package tpl
 import (
 	"fmt"
 
+	"github.com/suparcloud/suparship/internal/domain"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -136,7 +138,8 @@ type TemplateSpec struct {
 	//
 	// This is a VIEW, not an enforcement boundary: the editor's "Advanced" toggle
 	// still reveals the full base, and the API still accepts arbitrary rawValues.
-	DeveloperValues []ValueField `yaml:"developerValues,omitempty"`
+	DeveloperValueSections []domain.ValueSection `yaml:"developerValueSections,omitempty"`
+	DeveloperValues        []ValueField          `yaml:"developerValues,omitempty"`
 	// DeliveryMode is the default delivery mode for apps created from this
 	// template: "pipeline" (default; "" == this) for CI-image apps promoted via
 	// Kargo, or "direct" for off-the-shelf software (valkey, redis, postgres)
@@ -331,6 +334,7 @@ type Input struct {
 // platform seeds a commented YAML overlay from these, later it can render a form
 // from the same declaration with no data-model migration.
 type ValueField struct {
+	Section string `yaml:"section,omitempty"`
 	// Path is the dotted Helm values path this field owns (e.g.
 	// "components.web.image.repository"). A path resolving to a map projects that
 	// whole subtree. Dotted form cannot express a key containing a dot — the same

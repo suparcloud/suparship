@@ -604,7 +604,11 @@ The UI Save button does this for you via
 | app-tier writes (any scope) | `developer` (or higher) for the project |
 | Backend setup, SA token, vault registration | `org_admin` |
 
-All scopes are readable by any authenticated user (`viewer` and above).
+App-tier key lists are available to project viewers and above. Shared organization key lists require `org_admin`. Listing never returns values.
+
+App-tier values can be revealed one key at a time by project maintainers (`project_admin` in the current role model) and `org_admin`. Developers and viewers cannot reveal values, including through direct API requests. `POST .../secrets/{scope}/reveal` accepts `{"key":"NAME"}` for global, environment, cluster, and preview scopes. Authorization uses the requested project, including token grants and SSO group membership. The response has `Cache-Control: no-store`; successful reads are audited with actor, key and scope, never value. Configured backend failures return an error instead of falling back to stale Kubernetes secrets.
+
+In **Variables & secrets**, use search to find a key, then **Reveal**. Values hide after 30 seconds, when switching scopes or tabs, or when the window loses focus. Plaintext is not written to browser storage or API debug logs.
 
 ## Security guarantees
 
@@ -724,3 +728,71 @@ generated CRs in Git); the runtime is plain ESO + sealed-secrets + ArgoCD.
 - Vault-side cleanup on registration removal — items remain in 1Password for the
   admin to clean up.
 - Automated Connect token issuance (blocked by 1Password SA token limitations).
+
+### Add multiple app variables or secrets
+
+Choose **+ Add variables or secrets** in the app Variables & secrets tab. Enter editable key/value
+rows, paste a .env block, or paste two spreadsheet columns into a key field.
+Each row has a Secret toggle; **Mark all as secrets** marks the entire batch.
+Secret values are masked in the row editor after marking them.
+
+New keys save directly. Replacements and production scopes require confirmation.
+The save button names the target scope. Unlisted keys remain unchanged, and
+invalid names, duplicates, and conflicts between variable and secret types block
+saving. Existing secret values are never fetched for comparison.
+
+Variables and secrets use separate requests. If variables save but secrets fail,
+only the unsaved secret rows remain for retry. Successful saves leave the editor
+open for more entries. Closing or switching away discards drafts.
+
+The .env parser supports comments, export prefixes, quoted multiline values,
+empty values and literal equals signs. It does not execute commands or expand
+variable references. Paste imports accept up to 500 keys and 1 million characters.
+
+### Slack notifications for app configuration changes
+
+App-level variable/secret writes (including environment and preview overrides,
+and secret deletion) track configuration reconciliation independently of image
+releases. Slack uses the app channel override or the organization's default
+channel. Consecutive variable and secret requests within 30 seconds share one
+rollout notification. Unchanged variable writes do not start tracking.
+
+The initial message says reconciliation is requested, not that pods have already
+restarted. A healthy result requires observed rollout progress followed by health,
+or a healthy workload with a deployment timestamp newer than the configuration
+write. Existing healthy pods alone do not count. Completion respects the Slack
+success-notification setting; a delivered failure always gets a recovery notice.
+
+If reconciliation cannot be confirmed within the app's alert-delay override (or
+org default), the alert includes the app link, workload diagnostics, and checks
+for ArgoCD sync, ExternalSecret refresh, and workload reload/restart configuration.
+Suspended or disabled environments are excluded; suspending a tracked environment
+cancels its queued follow-up alerts. Rollout observations continue during the
+30-second notification coalescing window. GitHub preview status and independent
+code-deployment monitoring remain active. Tracking and delivery retries survive
+server restarts. No configuration keys or
+values are included in the saved tracking records or request notices.
+
+This tracks app-scoped API writes; shared org/project configuration changes and
+out-of-band vault edits are not attributed by this tracker. It does not itself
+restart workloads. A fast rollout missed between observations on a workload
+without an updated deployment timestamp may remain unconfirmed and generate a
+verification alert rather than a false success.
+
+## Organization AI credentials
+
+An organization admin can save or rotate a key under **Org settings → AI credentials**.
+Enter an OpenAI or Claude model ID. These settings override environment credentials.
+The active provider, model and its `credentialRef` are stored in the org configuration.
+The API key lives in the global platform item `platform.<credentialRef>`.
+It is excluded from application secret inheritance. The UI checks whether
+the key can be read from storage without contacting the AI provider.
+Switching providers leaves the previous key in storage. Revoke unused keys
+with the provider.
+
+Both Helm downloads include the active provider and reference under `ai`.
+For Kubernetes storage, the sealed download also includes a SealedSecret.
+Before restoring, ensure the `suparship-secrets-global` namespace exists and
+the controller has the original sealing key. For Vault or 1Password, reconnect
+the destination to the same global store or migrate the active credential.
+The download does not copy external AI keys into Kubernetes.

@@ -12,12 +12,18 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/suparcloud/suparship/internal/audit"
+	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/gitops"
+	"github.com/suparcloud/suparship/internal/kube"
 	"github.com/suparcloud/suparship/internal/project"
 	"github.com/suparcloud/suparship/internal/rbac"
 )
@@ -25,14 +31,16 @@ import (
 // projectNameRE allows lowercase letters, digits, and hyphens; must start with
 // a letter; max 48 characters (fits safely in Kubernetes label values and
 // namespace names after adding environment suffixes).
-var projectNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+var projectNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,46}[a-z0-9]$`)
 
 // ── POST /api/v1/projects ─────────────────────────────────────────────────────
 
 type createProjectRequest struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"displayName,omitempty"`
-	Description string `json:"description,omitempty"`
+	ProvisionDelivery bool   `json:"provisionDelivery,omitempty"`
+	Name              string `json:"name"`
+	DisplayName       string `json:"displayName,omitempty"`
+	Description       string `json:"description,omitempty"`
+	Connect           bool   `json:"connect,omitempty"`
 }
 
 func (rh *rbacHandler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
@@ -53,21 +61,43 @@ func (rh *rbacHandler) handleCreateProject(w http.ResponseWriter, r *http.Reques
 	}
 	if !projectNameRE.MatchString(req.Name) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "name must start with a lowercase letter and contain only lowercase letters, digits, or hyphens (max 48 chars)",
+			Error: "use 2–48 lowercase letters, digits, or hyphens. Start with a letter and end with a letter or digit",
 		})
 		return
 	}
 
-	// Reject duplicates.
+	var missing *domain.NotFoundError
 	if _, err := rh.projectStore.Get(r.Context(), req.Name); err == nil {
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "project already exists"})
+		return
+	} else if !errors.As(err, &missing) {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "could not check existing projects"})
+		return
+	}
+	exists := false
+	for _, checker := range []ProjectNameChecker{rh.argoProjects, rh.gitProjects} {
+		if checker != nil {
+			taken, err := checker.ProjectExists(r.Context(), req.Name)
+			if err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "could not verify project name in GitOps or Argo CD"})
+				return
+			}
+			exists = exists || taken
+		}
+	}
+	if exists && !req.Connect {
+		writeJSON(w, http.StatusConflict, errorResponse{Error: "project name already exists in GitOps or Argo CD"})
+		return
+	}
+	if req.Connect && !exists {
+		writeJSON(w, http.StatusConflict, errorResponse{Error: "external project no longer exists. Check the name and try again."})
 		return
 	}
 
 	p := &project.Project{
 		APIVersion: project.CurrentAPIVersion,
 		Kind:       project.ProjectKind,
-		Metadata:   project.ProjectMeta{Name: req.Name},
+		Metadata:   project.ProjectMeta{Name: req.Name, Connected: req.Connect},
 		Spec: project.ProjectSpec{
 			DisplayName: req.DisplayName,
 			Description: req.Description,
@@ -77,11 +107,30 @@ func (rh *rbacHandler) handleCreateProject(w http.ResponseWriter, r *http.Reques
 		},
 	}
 
-	if err := rh.projectStore.Save(r.Context(), p); err != nil {
+	if err := rh.projectStore.Create(r.Context(), p); err != nil {
+		if apierrors.IsAlreadyExists(err) || errors.Is(err, project.ErrAlreadyExists) {
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "project already exists"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to create project: " + err.Error()})
 		return
 	}
 
+	if req.ProvisionDelivery && !req.Connect && rh.appHandler != nil {
+		publisher := rh.appHandler.gitOpsPublisher
+		if h, ok := publisher.(*PublisherHolder); ok {
+			h.mu.RLock()
+			defer h.mu.RUnlock()
+			publisher = h.p
+		}
+		if provisioner, ok := publisher.(interface {
+			EnsureDeliveryProject(context.Context, string) error
+		}); ok {
+			if err := provisioner.EnsureDeliveryProject(r.Context(), req.Name); err != nil {
+				slog.Warn("Kargo provisioning deferred until pipeline publish", "project", req.Name, "error", err)
+			}
+		}
+	}
 	recordAudit(r.Context(), rh.auditor, "project.create", req.Name, req.Name, audit.ResultSuccess, nil)
 
 	writeJSON(w, http.StatusCreated, ProjectDTO{
@@ -101,8 +150,53 @@ func (rh *rbacHandler) handleDeleteProject(w http.ResponseWriter, r *http.Reques
 
 	projectName := r.PathValue("project")
 
-	if err := rh.projectStore.Delete(r.Context(), projectName); err != nil {
+	proj, err := rh.projectStore.Get(r.Context(), projectName)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "project not found"})
+		return
+	}
+	var apps []*domain.App
+	var missing *domain.NotFoundError
+	ah := rh.appHandler
+	if ah != nil && ah.appStore != nil {
+		apps, err = ah.appStore.ListApps(r.Context(), projectName)
+		if err != nil && !errors.As(err, &missing) {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list project apps"})
+			return
+		}
+		if rh.kubeClient != nil {
+			guard := kube.NewK8sAppStore(rh.kubeClient)
+			for _, app := range apps {
+				if err := guard.CheckDelete(r.Context(), projectName, app.Name); err != nil {
+					writeJSON(w, http.StatusConflict, errorResponse{Error: "Resolve project migrations or publications before deleting this project."})
+					return
+				}
+			}
+		}
+	}
+	var plan gitops.DeletionPlan
+	cleaner, _ := rh.gitProjects.(projectCleaner)
+	if cleaner != nil && r.URL.Query().Get("detach") != "true" {
+		plan, err = cleaner.ProjectCleanup(r.Context(), projectName, "apps", r.URL.Query().Get("revision"))
+		if err != nil {
+			slog.Warn("project cleanup failed", "project", projectName, "error", err)
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "GitOps cleanup failed or the repository changed. Review the deletion again."})
+			return
+		}
+	}
+	if ah != nil && ah.appStore != nil {
+		for _, app := range apps {
+			if app.LegacyService {
+				continue
+			}
+			if err := ah.appStore.DeleteApp(r.Context(), projectName, app.Name); err != nil && !errors.As(err, &missing) {
+				writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to remove app from Suparship"})
+				return
+			}
+		}
+	}
+	if err := rh.projectStore.Delete(r.Context(), projectName); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to remove project from Suparship"})
 		return
 	}
 
@@ -120,91 +214,14 @@ func (rh *rbacHandler) handleDeleteProject(w http.ResponseWriter, r *http.Reques
 		_ = rh.orgStore.SaveOrg(r.Context(), org) // best-effort; project is already deleted
 	}
 
-	// Best-effort: remove the project's GitOps files so they don't dangle in
-	// the repo — ArgoCD then prunes the corresponding live resources. Runs in
-	// two phases to avoid an ordering race: pruning a generated Application
-	// cascade-deletes its resources via a finalizer that must resolve the
-	// AppProject — removing both in one commit leaves Applications stuck in
-	// Terminating ("appproject not found"). So: (1) remove the app sources,
-	// (2) wait for the project's Applications to disappear, (3) remove the
-	// AppProject. On timeout the AppProject is kept — a dangling AppProject
-	// is benign, stuck Applications are not.
-	if rh.appHandler != nil && rh.appHandler.gitOpsPublisher != nil {
-		pub := rh.appHandler.gitOpsPublisher
-		counter := rh.projectAppCounter
-		ah := rh.appHandler
-		// afterPrune runs only once the project's workloads are gone (phase 2
-		// complete), so reclaiming namespaces can't orphan running pods. Only
-		// namespaces suparship created (ownership-labelled) are removed; adopted
-		// ones are left in place.
-		afterPrune := func() { ah.deleteOwnedProjectNamespaces(context.Background(), projectName) }
-		go unpublishProjectTwoPhase(context.Background(), pub, counter, projectName, afterPrune)
+	if !proj.Metadata.Connected && plan.AppProject != "" && len(plan.Keep) == 0 {
+		if argo, ok := rh.argoProjects.(projectPruneGate); ok {
+			go rh.finishProjectCleanup(cleaner, argo, projectName, plan.Revision)
+		}
 	}
-
 	recordAudit(r.Context(), rh.auditor, "project.delete", projectName, projectName, audit.ResultSuccess, nil)
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// Two-phase unpublish tuning. Vars (not consts) so tests can shorten them.
-var (
-	// unpublishPollInterval is how often phase 2 checks whether the project's
-	// generated Applications are gone.
-	unpublishPollInterval = 10 * time.Second
-	// unpublishPruneTimeout bounds the phase-2 wait. ApplicationSet prune +
-	// cascade delete is usually done within a couple of sync cycles.
-	unpublishPruneTimeout = 10 * time.Minute
-	// unpublishGraceDelay is the fallback wait when no ProjectAppCounter is
-	// wired (no ArgoCD reader) — long enough for a typical prune cycle.
-	unpublishGraceDelay = 90 * time.Second
-)
-
-// unpublishProjectTwoPhase removes a deleted project's gitops files in two
-// commits: app sources first, then — once ArgoCD has pruned the project's
-// generated Applications (or after a grace delay when no counter is wired) —
-// the AppProject. All best-effort; failures are logged, never retried here.
-// afterPrune, when non-nil, runs after phase 2 completes (the project's
-// AppProject and all its Applications/workloads are pruned) — the safe point to
-// reclaim owned namespaces.
-func unpublishProjectTwoPhase(ctx context.Context, pub GitOpsPublisher, counter ProjectAppCounter, projectName string, afterPrune func()) {
-	if err := pub.UnpublishProjectApps(ctx, projectName); err != nil {
-		slog.Warn("project delete: gitops app cleanup failed; AppProject kept",
-			"project", projectName, "error", err)
-		return
-	}
-
-	if counter != nil {
-		deadline := time.Now().Add(unpublishPruneTimeout)
-		for {
-			n, err := counter.CountProjectApplications(ctx, projectName)
-			if err == nil && n == 0 {
-				break
-			}
-			if err != nil {
-				slog.Debug("project delete: app count failed; will retry", "project", projectName, "error", err)
-			}
-			if time.Now().After(deadline) {
-				slog.Warn("project delete: applications still present after wait — keeping AppProject so they can finish deleting; remove _infra/{project}-appproject.yaml manually once they are gone",
-					"project", projectName, "remaining", n)
-				return
-			}
-			time.Sleep(unpublishPollInterval)
-		}
-	} else {
-		// No ArgoCD reader available — give the ApplicationSets a prune cycle.
-		time.Sleep(unpublishGraceDelay)
-	}
-
-	if err := pub.UnpublishProjectInfra(ctx, projectName); err != nil {
-		slog.Warn("project delete: gitops appproject cleanup failed", "project", projectName, "error", err)
-		return
-	}
-	slog.Info("project delete: gitops cleanup complete", "project", projectName)
-
-	// Workloads are gone — safe to reclaim the namespaces suparship created.
-	if afterPrune != nil {
-		afterPrune()
-	}
 }
 
 // ── requireOrgAdminForProject ─────────────────────────────────────────────────
@@ -231,4 +248,85 @@ func (rh *rbacHandler) orgAdminOnly(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (rh *rbacHandler) handleDeleteService(w http.ResponseWriter, r *http.Request) {
+	name, svc := r.PathValue("project"), r.PathValue("service")
+	deleteService(w, r, rh.serviceHandler.projectStore, name, svc, rh.auditor)
+}
+
+func deleteService(w http.ResponseWriter, r *http.Request, store project.Store, name, svc string, auditor audit.Auditor) {
+	err := project.DeleteService(r.Context(), store, name, svc)
+	var missing *domain.NotFoundError
+	switch {
+	case errors.As(err, &missing):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: err.Error()})
+	case apierrors.IsConflict(err):
+		writeJSON(w, http.StatusConflict, errorResponse{Error: "project changed, retry service deletion"})
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete service"})
+	default:
+		recordAudit(r.Context(), auditor, "service.delete", name, svc, audit.ResultSuccess, nil)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type projectPruneGate interface {
+	CanRemoveProject(context.Context, string) (bool, error)
+}
+
+// Keep the AppProject until Argo has pruned Applications. A new project,
+// changed repository or missing live evidence cancels this second phase.
+func (rh *rbacHandler) finishProjectCleanup(cleaner projectCleaner, argo projectPruneGate, name, revision string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		ready, err := argo.CanRemoveProject(ctx, name)
+		if err != nil {
+			return
+		}
+		if ready {
+			var missing *domain.NotFoundError
+			if _, err = rh.projectStore.Get(ctx, name); !errors.As(err, &missing) {
+				return
+			}
+			if _, err = cleaner.ProjectCleanup(ctx, name, "infra", revision); err != nil {
+				slog.Warn("keeping AppProject after cleanup", "project", name, "error", err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (rh *rbacHandler) handleProjectDeletionPlan(w http.ResponseWriter, r *http.Request) {
+	if rh.projectStore == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "project store not configured"})
+		return
+	}
+	name := r.PathValue("project")
+	proj, err := rh.projectStore.Get(r.Context(), name)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "project not found"})
+		return
+	}
+	var plan gitops.DeletionPlan
+	if cleaner, ok := rh.gitProjects.(projectCleaner); ok {
+		plan, err = cleaner.ProjectCleanup(r.Context(), name, "preview", "")
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "Unable to inspect GitOps files."})
+			return
+		}
+	}
+	if _, ok := rh.argoProjects.(projectPruneGate); plan.AppProject != "" && (!ok || proj.Metadata.Connected || len(plan.Keep) > 0) {
+		plan.Keep = append(plan.Keep, plan.AppProject)
+		plan.AppProject = ""
+	}
+	writeJSON(w, http.StatusOK, plan)
 }

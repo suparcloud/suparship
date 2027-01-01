@@ -622,8 +622,7 @@ func (r *recordingPublisher) RemoveAppEnv(_ context.Context, _, _, env string) e
 	r.removedEnvs = append(r.removedEnvs, env)
 	return nil
 }
-func (r *recordingPublisher) UnpublishProjectApps(_ context.Context, _ string) error  { return nil }
-func (r *recordingPublisher) UnpublishProjectInfra(_ context.Context, _ string) error { return nil }
+func (r *recordingPublisher) ProjectExists(context.Context, string) (bool, error) { return false, nil }
 
 // newTestAppPromoteMuxWithPublisher wires an appHandler for promotion tests
 // with a GitOpsPublisher injected.
@@ -691,10 +690,9 @@ func (f *failingPublisher) PublishAppEnv(_ context.Context, _ *domain.App, _ *do
 func (f *failingPublisher) PublishAppPreview(_ context.Context, _ *domain.App, _ *domain.EnvironmentInstance, _, _ string) error {
 	return fmt.Errorf("simulated publish failure")
 }
-func (f *failingPublisher) UnpublishApp(_ context.Context, _, _ string) error       { return nil }
-func (f *failingPublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error    { return nil }
-func (f *failingPublisher) UnpublishProjectApps(_ context.Context, _ string) error  { return nil }
-func (f *failingPublisher) UnpublishProjectInfra(_ context.Context, _ string) error { return nil }
+func (f *failingPublisher) UnpublishApp(_ context.Context, _, _ string) error    { return nil }
+func (f *failingPublisher) RemoveAppEnv(_ context.Context, _, _, _ string) error { return nil }
+func (f *failingPublisher) ProjectExists(context.Context, string) (bool, error)  { return false, nil }
 
 // A PublishAppEnv failure must ABORT the promotion. The old behavior —
 // proceed and return 200 — promoted into an env with no manifests in git:

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/suparcloud/suparship/internal/kube"
 	"log/slog"
 	"time"
 
@@ -14,7 +16,7 @@ type validationRunController interface {
 	NextValidationFreight(context.Context, string, string, time.Time) (string, time.Time, error)
 	ObserveValidation(context.Context, string, string, string, string) (domain.ValidationObservation, error)
 	PromoteValidationFreight(context.Context, string, string, string, string) error
-	ValidationApplicationsReady(context.Context, []string, bool) (bool, error)
+	ValidationApplicationsReady(context.Context, string, string, string, bool) (bool, error)
 	DownstreamSchedulerReady(context.Context, string, string, string) (bool, error)
 }
 type validationWorkloadPublisher interface {
@@ -50,6 +52,15 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 			return nil
 		}
 		app = latest
+		// Kargo commits activation after preparation. Wake the owning parent while
+		// waiting/running so that commit does not wait for Argo's multi-minute poll.
+		if validationNeedsRefresh(run.Phase) {
+			if refresher, ok := publisher.(interface {
+				RefreshValidation(context.Context, *domain.App, *domain.AppEnvironment)
+			}); ok {
+				refresher.RefreshValidation(ctx, app, env)
+			}
+		}
 		ready, err := controller.DownstreamSchedulerReady(ctx, app.ProjectName, app.Name, envName)
 		if err != nil {
 			return err
@@ -61,24 +72,29 @@ func (ah *appHandler) reconcileEphemeralValidation(ctx context.Context, app *dom
 		if err != nil {
 			return err
 		}
-		names := []string{}
-		for _, a := range ah.argoAppNamesForEnv(ctx, app.ProjectName, app.Name, envName) {
-			names = append(names, a.name)
-		}
 		return advanceValidationRun(ctx, run, observation, time.Now(), validationRunActions{
 			paused: app.Spec.EnvironmentDefaults[envName].PinnedFrom != "" || (app.Spec.EnvironmentDefaults[envName].Suspend != nil && *app.Spec.EnvironmentDefaults[envName].Suspend),
 			next: func() (string, time.Time, error) {
 				return controller.NextValidationFreight(ctx, app.ProjectName, app.Name, run.Cursor)
 			},
 			workloads: func(active bool) error { return publisher.SetValidationWorkloads(ctx, app, env, active) },
-			ready:     func(present bool) (bool, error) { return controller.ValidationApplicationsReady(ctx, names, present) },
+			ready: func(present bool) (bool, error) {
+				return controller.ValidationApplicationsReady(ctx, app.ProjectName, app.Name, envName, present)
+			},
 			promote: func() error {
 				return controller.PromoteValidationFreight(ctx, app.ProjectName, app.Name, envName, run.Freight)
 			},
 		})
 	})
-	if err != nil {
-		slog.Debug("ephemeral validation: retrying lifecycle", "project", app.ProjectName, "app", app.Name, "err", err)
+	if errors.Is(err, kube.ErrValidationStageMissing) {
+		// Recover persisted settings after an interrupted initial publication.
+		// PublishApp preserves dormancy; it cannot activate an unverified image.
+		if envs, listErr := ah.appStore.ListAppEnvironments(ctx, app.ProjectName, app.Name); listErr == nil {
+			err = ah.gitOpsPublisher.PublishApp(ctx, app, envs)
+		}
+	}
+	if err != nil && !errors.Is(err, kube.ErrValidationLeaseBusy) && !errors.Is(err, context.Canceled) {
+		slog.Warn("ephemeral validation: retrying lifecycle", "project", app.ProjectName, "app", app.Name, "err", err)
 	}
 }
 
@@ -115,6 +131,12 @@ func advanceValidationRun(ctx context.Context, run *domain.ValidationRun, obs do
 			run.Phase = "cleaning"
 		}
 	case "idle":
+		// Migrate previously deleted validation Applications once, preserving the
+		// release cursor. Never re-run a verified release merely to repair health.
+		if run.CleanupVersion < 1 {
+			run.Phase = "cleaning"
+			return nil
+		}
 		if a.paused {
 			return nil
 		}
@@ -166,6 +188,10 @@ func advanceValidationRun(ctx context.Context, run *domain.ValidationRun, obs do
 		}
 		run.Phase = "deleting"
 	case "deleting":
+		// Reassert dormant Git state so interrupted or older cleanup can recover.
+		if err := a.workloads(false); err != nil {
+			return err
+		}
 		gone, err := a.ready(false)
 		if err != nil {
 			return err
@@ -173,6 +199,7 @@ func advanceValidationRun(ctx context.Context, run *domain.ValidationRun, obs do
 		if !gone {
 			return nil
 		}
+		run.CleanupVersion = 1
 		run.Phase = "idle"
 		run.Freight = ""
 		run.StartedAt = time.Time{}
@@ -203,4 +230,8 @@ func (ah *appHandler) runEphemeralValidationOnce(ctx context.Context) {
 			ah.reconcileEphemeralValidation(ctx, app)
 		}
 	}
+}
+
+func validationNeedsRefresh(phase string) bool {
+	return phase == "waiting" || phase == "running"
 }

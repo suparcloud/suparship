@@ -1,0 +1,123 @@
+# Install on the default branch. Never run PR code in this privileged job.
+name: SuparShip preview
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [closed]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: preview-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == '/preview' || startsWith(github.event.comment.body, '/preview ')))
+    runs-on: ubuntu-latest
+    env:
+      PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+      COMMAND: ${{ github.event.comment.body }}
+      DEFAULT_SERVICE: ${{ vars.SUPARSHIP_SERVICE }}
+    steps:
+      - name: Authorize command and resolve current head
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          permission=$(gh api "$repo/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|write|maintain) ;;
+            *) echo "Write access required"; exit 1 ;;
+          esac
+          if [[ "$COMMAND" == '/preview destroy' ]]; then exit 0; fi
+          sha=$(gh api "$repo/pulls/$PR" | jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.state == "open" and .head.repo.full_name == $repo)
+            | .head.sha | select(test("^[0-9a-f]{40}$"))')
+          echo "IMAGE_TAG=$sha" >> "$GITHUB_ENV"
+      - name: Manage preview
+        env:
+          URL: ${{ vars.SUPARSHIP_PREVIEW_URL }}
+          TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
+        run: |
+          set -euo pipefail
+          url="${URL:?}"
+          auth="Authorization: Bearer ${TOKEN:?}"
+          # Submit once. Retry only status reads, never a mutation.
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          request() {
+            local method=$1 endpoint=$2 code path state deadline remaining
+            shift 2
+            code=$(curl -sS --connect-timeout 10 --max-time 45 -o "$response" -w '%{http_code}' \
+              -H "$auth" -H 'Prefer: respond-async' -H 'Content-Type: application/json' \
+              -X "$method" "$endpoint" "$@")
+            case "$method:$code" in
+              POST:200|POST:201|DELETE:200|DELETE:204|DELETE:404) return 0 ;;
+              *:202) ;;
+              *) echo "Preview request failed (HTTP $code)"; jq -r '"Reason: " + .error' "$response" 2>/dev/null || true; exit 1 ;;
+            esac
+            path=$(jq -er '.statusUrl | select(type == "string")' "$response")
+            # Only send the token back to the configured SuparShip origin.
+            [[ "$path" =~ ^/api/v1/projects/[a-zA-Z0-9_.-]+/tasks/[a-zA-Z0-9_-]+$ ]] || { echo "Invalid task URL"; exit 1; }
+            echo "Waiting for SuparShip task ${path##*/}"
+            deadline=$((SECONDS + 600))
+            while (( SECONDS < deadline )); do
+              sleep 3
+              remaining=$((deadline - SECONDS))
+              if (( remaining <= 0 )); then break; fi
+              if (( remaining > 15 )); then remaining=15; fi
+              code=$(curl -sS --connect-timeout 5 --max-time "$remaining" -o "$response" -w '%{http_code}' \
+                -H "$auth" "${url%%/api/v2/*}$path") || continue
+              case "$code" in
+                200) ;;
+                429|5??) continue ;;
+                *) echo "Task lookup failed (HTTP $code)"; exit 1 ;;
+              esac
+              state=$(jq -er '.state' "$response")
+              case "$state" in
+                pending|running) ;;
+                succeeded) echo "Preview operation succeeded"; return 0 ;;
+                failed) jq -r '"Preview task failed (HTTP \(.status)): \(.error)"' "$response"; exit 1 ;;
+                *) echo "Unknown task state"; exit 1 ;;
+              esac
+            done
+            echo "Task still unconfirmed after 10 minutes. Check $path before retrying."
+            exit 1
+          }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target || "$COMMAND" == '/preview destroy' ]]; then
+            request DELETE "$url/pr-$PR"
+            exit 0
+          fi
+          [[ "$COMMAND" != *$'\n'* ]] || { echo "Invalid preview command"; exit 1; }
+          read -ra args <<< "$COMMAND"
+          [[ "${args[0]}" == /preview ]] || { echo "Invalid preview command"; exit 1; }
+          duration=""
+          if [[ "${args[1]:-}" == extend ]]; then
+            [[ ${#args[@]} -le 3 ]] || { echo "Invalid preview command"; exit 1; }
+            duration=${args[2]:-}
+            [[ -z "$duration" || "$duration" =~ ^[1-9][0-9]*h$ ]] || { echo "Invalid preview command"; exit 1; }
+            request POST "$url/pr-$PR/extend" -d "$(jq -nc --arg duration "$duration" '{duration:$duration}')"
+            exit 0
+          fi
+          services=()
+          for arg in "${args[@]:1}"; do
+            if [[ "$arg" =~ ^(--duration=)?([1-9][0-9]*h)$ ]]; then
+              [[ -z "$duration" ]] || { echo "Invalid preview command"; exit 1; }
+              duration=${BASH_REMATCH[2]}
+            elif [[ "$arg" =~ ^[a-z][a-z0-9-]*$ ]]; then
+              services+=("$arg")
+            else
+              echo 'Expected /preview [service ...] [--duration=96h]'; exit 1
+            fi
+          done
+          if (( ${#services[@]} == 0 )); then services=("${DEFAULT_SERVICE:-all}"); fi
+          payload=$(jq -nc --argjson pr "$PR" --arg tag "${IMAGE_TAG:?}" --arg d "$duration" \
+            --args '{name:("pr-"+($pr|tostring)),pullRequest:$pr,imageTag:$tag,duration:$d}
+              + (if $ARGS.positional==["all"] then {} else {services:$ARGS.positional} end)' "${services[@]}")
+          request POST "$url" -d "$payload"

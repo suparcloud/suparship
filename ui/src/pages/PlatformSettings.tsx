@@ -1,3 +1,4 @@
+import {useOutletContext} from "react-router-dom";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -38,6 +39,7 @@ function PrerequisiteRow({ item }: { item: PrerequisiteItem }) {
 }
 
 export function PlatformSettings() {
+  const preview=useOutletContext<boolean>();
   const [data, setData] = useState<PrerequisitesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,12 +83,17 @@ export function PlatformSettings() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-900">Platform</h1>
+        <h1 className="text-2xl font-semibold text-gray-900">{preview?"Platform health":"Platform"}</h1>
         <p className="mt-1 text-sm text-gray-500">
           Cluster prerequisites and platform component status.
         </p>
       </div>
 
+      {preview && data && <dl className="settings-facts">
+        <div><dt>Platform status</dt><dd>{data.ready?"Ready":"Needs attention"}</dd></div>
+        <div><dt>Installed prerequisites</dt><dd>{data.prerequisites.filter(item=>item.installed).length} of {data.prerequisites.length}</dd></div>
+        <div><dt>Missing</dt><dd>{data.prerequisites.filter(item=>!item.installed).map(item=>item.name).join(", ")||"None"}</dd></div>
+      </dl>}
       {data && (
         <section className="space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-gray-500">
@@ -276,14 +283,11 @@ function ExportConfig() {
           <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">
             values.yaml
           </code>{" "}
-          file. The plain export references Secrets by name only; the sealed
-          export additionally embeds the platform&apos;s credential Secrets as{" "}
-          <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">
-            SealedSecrets
-          </code>{" "}
-          under <code className="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">extraObjects</code> —
-          encrypted for this cluster&apos;s controller, so the file is safe to
-          commit to git.
+          file. The GitOps download includes encrypted <code>SealedSecret</code> objects
+          and configured <code>ExternalSecret</code> objects under <code>extraObjects</code>.
+          Restore the sealing key and referenced secret stores on the target cluster.
+          Vault and 1Password credentials stay in their backend. Review ordinary
+          variables before committing the file.
         </p>
         <div className="mt-4 flex flex-wrap gap-3">
           <button
@@ -291,14 +295,14 @@ function ExportConfig() {
             disabled={exporting}
             className="inline-flex items-center rounded-md bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
           >
-            {exporting ? "Exporting..." : "Download values.yaml (sealed credentials)"}
+            {exporting ? "Exporting..." : "Download GitOps values.yaml"}
           </button>
           <button
             onClick={() => handleExport("yaml")}
             disabled={exporting}
             className="inline-flex items-center rounded-md bg-white px-3.5 py-2 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 disabled:opacity-50"
           >
-            values.yaml only
+            values.yaml (references only)
           </button>
           <button
             onClick={() => handleExport("json")}

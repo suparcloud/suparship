@@ -20,7 +20,7 @@ func previewApp() *domain.App {
 				"image_tag":        "latest",
 			},
 			Components: []domain.ComponentSpec{
-				{Name: "web", Type: domain.ComponentWeb, Enabled: true, ExposeMode: domain.ExposeExternal},
+				{Name: "web", Template: &domain.AppTemplateRef{Name: "web-service"}, Type: domain.ComponentWeb, Enabled: true, ExposeMode: domain.ExposeExternal},
 				{Name: "worker", Type: domain.ComponentWorker, Enabled: true},
 			},
 			PreviewsEnabled: true,
@@ -124,7 +124,7 @@ func TestCreatePreview_URLUsesBaseDomain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := "http://pr-42.hello.preview.staging.acme.com"
+	want := "http://pr-42.hello-web.preview.staging.acme.com"
 	if result.Instance.URL != want {
 		t.Errorf("URL = %q, want %q", result.Instance.URL, want)
 	}
@@ -139,7 +139,7 @@ func TestCreatePreview_SecureSchemeOnURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "https://pr-42.hello.preview.localhost"; secure.Instance.URL != want {
+	if want := "https://pr-42.hello-web.preview.localhost"; secure.Instance.URL != want {
 		t.Errorf("secure URL = %q, want %q", secure.Instance.URL, want)
 	}
 	insecure, err := CreatePreview(PreviewRequest{
@@ -148,7 +148,7 @@ func TestCreatePreview_SecureSchemeOnURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "http://pr-42.hello.preview.localhost"; insecure.Instance.URL != want {
+	if want := "http://pr-42.hello-web.preview.localhost"; insecure.Instance.URL != want {
 		t.Errorf("insecure URL = %q, want %q", insecure.Instance.URL, want)
 	}
 }
@@ -226,13 +226,13 @@ func TestCreatePreview_URL(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	wantURL := domain.GenerateURL("hello", "pr-42", domain.AppEnvPreview, false)
+	wantURL := domain.GenerateURL("hello-web", "pr-42", domain.AppEnvPreview, false)
 	if result.Instance.URL != wantURL {
 		t.Errorf("URL = %q, want %q", result.Instance.URL, wantURL)
 	}
-	// Concrete expected value: "http://pr-42.hello.preview.localhost"
-	if result.Instance.URL != "http://pr-42.hello.preview.localhost" {
-		t.Errorf("URL = %q, want http://pr-42.hello.preview.localhost", result.Instance.URL)
+	// Concrete expected value: "http://pr-42.hello-web.preview.localhost"
+	if result.Instance.URL != "http://pr-42.hello-web.preview.localhost" {
+		t.Errorf("URL = %q, want http://pr-42.hello-web.preview.localhost", result.Instance.URL)
 	}
 }
 
@@ -337,9 +337,9 @@ func TestCreatePreview_PreviewNameVariants(t *testing.T) {
 		wantNS        string
 		wantURLPrefix string
 	}{
-		{"pr-1", "demo-hello-preview-pr-1", "http://pr-1.hello.preview.localhost"},
-		{"feature-login", "demo-hello-preview-feature-login", "http://feature-login.hello.preview.localhost"},
-		{"hotfix-123", "demo-hello-preview-hotfix-123", "http://hotfix-123.hello.preview.localhost"},
+		{"pr-1", "demo-hello-preview-pr-1", "http://pr-1.hello-web.preview.localhost"},
+		{"feature-login", "demo-hello-preview-feature-login", "http://feature-login.hello-web.preview.localhost"},
+		{"hotfix-123", "demo-hello-preview-hotfix-123", "http://hotfix-123.hello-web.preview.localhost"},
 	}
 
 	for _, tc := range tests {
@@ -359,5 +359,128 @@ func TestCreatePreview_PreviewNameVariants(t *testing.T) {
 				t.Errorf("URL = %q, want %q", result.Instance.URL, tc.wantURLPrefix)
 			}
 		})
+	}
+}
+
+func TestPreviewServiceRoutes(t *testing.T) {
+	a := previewApp()
+	a.Name = "shipnotes"
+	web := a.Spec.Components[0]
+	web.Name = "frontend"
+	api := web
+	api.Name = "api"
+	api.ExposeMode = domain.ExposeInternal
+	db := web
+	db.Name = "db"
+	db.Stateful = true
+	a.Spec.Components = []domain.ComponentSpec{web, db, api}
+	check := func(want ...string) {
+		t.Helper()
+		r, err := CreatePreview(PreviewRequest{App: a, PreviewName: "pr-42", BaseDomain: "demo.test", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.URLs) != len(want) {
+			t.Fatalf("routes %v, want %v", r.URLs, want)
+		}
+		for i, u := range want {
+			if r.URLs[i] != u {
+				t.Fatalf("routes %v, want %v", r.URLs, want)
+			}
+		}
+		first := ""
+		if len(want) > 0 {
+			first = want[0]
+		}
+		if r.Instance.URL != first {
+			t.Fatalf("primary route %q, want %q", r.Instance.URL, first)
+		}
+	}
+	check("https://pr-42.shipnotes-api.preview.demo.test", "https://pr-42.shipnotes-frontend.preview.demo.test")
+	off := false
+	a.Spec.Components[2].PreviewEnabled = &off
+	check("https://pr-42.shipnotes-frontend.preview.demo.test")
+	a.Spec.Components[0].PreviewEnabled = &off
+	if _, err := CreatePreview(PreviewRequest{App: a, PreviewName: "pr-42"}); err == nil {
+		t.Fatal("preview with no eligible services was accepted")
+	}
+	a.Spec.Components = []domain.ComponentSpec{web}
+	check("https://pr-42.shipnotes.preview.demo.test")
+}
+
+func TestSharedPreviewGatewayHosts(t *testing.T) {
+	a := previewApp()
+	a.Name = "crm-v2"
+	routes := []any{
+		map[string]any{"name": "internal", "host": "((platform.routingHost))"},
+		map[string]any{"name": "external", "host": "((platform.routingHost))", "gateway": map[string]any{"create": false, "name": "envoy-external", "namespace": "envoy-gateway-system"}},
+	}
+	a.Spec.Components[0].PreviewOverrides = map[string]domain.PreviewOverride{"staging": {Values: map[string]any{"routes": routes}}}
+	profiles := domain.RoutingProfiles{
+		"internal": {BaseDomain: "internal.aws.example.com", Gateway: &domain.GatewayRef{Name: "envoy-internal", Namespace: "envoy-gateway-system", SectionName: "https"}},
+		"external": {BaseDomain: "aws.example.com"},
+	}
+	res, err := CreatePreview(PreviewRequest{App: a, PreviewName: "pr-6269", BaseEnv: "staging", ClusterProfiles: profiles, Secure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals, hosts := gitops.PreviewServiceValues(a, a.Spec.Components[0], gitops.PreviewPublishSpec{BaseEnv: "staging", PreviewName: "pr-6269", ClusterProfiles: profiles})
+	if len(res.URLs) != 2 || len(hosts) != 2 {
+		t.Fatal(res.URLs, hosts)
+	}
+	for i, tier := range []string{"internal", "external"} {
+		want := "pr-6269-crm-v2-web." + profiles[tier].BaseDomain
+		route := vals["routes"].([]any)[i].(map[string]any)
+		gw := route["gateway"].(map[string]any)
+		if gw["name"] != "envoy-"+tier || gw["create"] != false || route["host"] != want || hosts[i] != want || res.URLs[i] != "https://"+want {
+			t.Fatal(route, res.URLs)
+		}
+	}
+	if routes[0].(map[string]any)["gateway"] != nil {
+		t.Fatal("mutated source")
+	}
+}
+
+func TestPreviewALBLinks(t *testing.T) {
+	a := previewApp()
+	a.Name = "crm-v2"
+	a.Spec.Components = a.Spec.Components[:1]
+	for _, name := range []string{"scheduler", "worker"} {
+		a.Spec.Components = append(a.Spec.Components, domain.ComponentSpec{Name: name, Template: &domain.AppTemplateRef{Name: "worker"}, Type: domain.ComponentWeb, Enabled: true, ExposeMode: domain.ExposeExternal})
+	}
+	const pattern = "((platform.previewName))-crm-v2-web.preview.aws.biglysalesstaging.com"
+	alb := map[string]any{"enabled": true, "hosts": []any{"*." + pattern, pattern, pattern}}
+	a.Spec.Components[0].PreviewOverrides = map[string]domain.PreviewOverride{"staging": {Values: map[string]any{"albIngress": alb}}}
+	check := func(want string) {
+		t.Helper()
+		res, err := CreatePreview(PreviewRequest{App: a, PreviewName: "pr-6269", BaseEnv: "staging", BaseDomain: "aws.biglysalesstaging.com", Secure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.URLs) != 1 || res.URLs[0] != want || res.Instance.URL != want {
+			t.Fatalf("got %v primary %q, want %q", res.URLs, res.Instance.URL, want)
+		}
+	}
+	check("https://pr-6269-crm-v2-web.preview.aws.biglysalesstaging.com")
+	a.RenderingPreview = &domain.PreviewLease{Overrides: map[string]domain.PreviewOverride{"web": {Values: map[string]any{"albIngress": map[string]any{"hosts": []any{"custom.example.com"}}}}}}
+	check("https://custom.example.com")
+	a.RenderingPreview = nil
+	alb["enabled"] = false
+	check("https://pr-6269.crm-v2-web.preview.aws.biglysalesstaging.com")
+}
+
+func TestPreviewWithoutHTTPExposure(t *testing.T) {
+	a := previewApp()
+	for _, template := range []string{"web", "worker", "cronjob", "custom"} {
+		c := &a.Spec.Components[0]
+		c.Template.Name = template
+		c.PreviewOverrides = map[string]domain.PreviewOverride{"staging": {Values: map[string]any{"routes": []any{}, "albIngress": map[string]any{"enabled": false}}}}
+		result, err := CreatePreview(PreviewRequest{App: a, PreviewName: "pr-1", BaseEnv: "staging"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.URLs) != 0 || result.Instance.URL != "" {
+			t.Fatalf("%s has unexpected links %v", template, result.URLs)
+		}
 	}
 }
