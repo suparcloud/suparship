@@ -121,7 +121,7 @@ func TestNotificationRedirectDoesNotLeakCredentials(t *testing.T) {
 
 func TestGitHubPreviewCommentOwnershipAndUpsert(t *testing.T) {
 	marker := "<!-- suparship-preview:p/a/pr-1 -->"
-	wantBody := marker + "\n```text\ncurrent\n```"
+	wantBody := marker + "\n### 🔄 Deployment update\n\n**Suparship** · `p/a` · `pr-1`\n\n`current`"
 	for _, tc := range []struct{ name, comments, wantMethod, wantPath string }{
 		{"create", "[]", "POST", "/repos/org/repo/issues/7/comments"},
 		{"update owned", `[{"id":10,"body":"` + marker + `\nold","user":{"id":42}}]`, "PATCH", "/repos/org/repo/issues/comments/10"},
@@ -153,7 +153,7 @@ func TestGitHubPreviewCommentOwnershipAndUpsert(t *testing.T) {
 				}
 				return notificationResponse(200, `{}`), nil
 			})}
-			err := upsertPreviewComment(context.Background(), client, "org/repo", "private-token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7}, "current")
+			err := upsertPreviewComment(context.Background(), client, "org/repo", "private-token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7, Message: "current"})
 			if err != nil || writes != 1 {
 				t.Fatalf("err=%v writes=%d", err, writes)
 			}
@@ -170,7 +170,7 @@ func TestGitHubPreviewCommentOwnershipAndUpsert(t *testing.T) {
 			}
 			return notificationResponse(200, string(comments)), nil
 		})}
-		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7}, "current"); err != nil {
+		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7, Message: "current"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -257,11 +257,36 @@ func TestRecreatedPreviewComment(t *testing.T) {
 				t.Fatal("reused lease key")
 			}
 		}
-		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", app, event, kind); err != nil {
+		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", app, event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if strings.Join(writes, ",") != "POST,PATCH,PATCH,POST,PATCH" {
 		t.Fatal(writes)
+	}
+}
+
+func TestRichPreviewNotifications(t *testing.T) {
+	const endpoint = "https://pr-6269-crm-v2-web.preview.example.org"
+	app := notificationApp(&domain.App{TargetProject: "crm-v2"}, "org/crm")
+	e := cdNotification{Kind: "preview-status", PullRequest: 6269, Environment: "pr-6269", Message: "Deployment is healthy.\nServices: web, worker\nExpires: tomorrow\n@everyone ` [spoof](javascript:bad)", URLs: []string{endpoint, endpoint, "javascript:bad", "https://user:secret@example.org", "https://example.org/>[spoof]"}}
+	body := githubNotification(app, e)
+	for _, want := range []string{"### ✅ Preview ready", "**Services** `web, worker`", "**Expires**", "[Open preview · pr-6269-crm-v2-web.preview.example.org](<" + endpoint + ">)", "`@everyone ' [spoof](javascript:bad)`"} {
+		if !strings.Contains(body, want) {
+			t.Fatal(body)
+		}
+	}
+	if strings.Count(body, "🔗") != 1 || strings.Contains(body, "secret") {
+		t.Fatal(body)
+	}
+	payload := slackPayload(app, e, "C1")
+	blocks, _ := json.Marshal(payload["blocks"])
+	for _, want := range []string{"✅ Preview ready", "https://github.com/org/crm/pull/6269", "Open preview", endpoint} {
+		if !strings.Contains(string(blocks), want) {
+			t.Fatal(string(blocks))
+		}
+	}
+	if strings.Contains(string(blocks), "secret") || len(notificationLinks(e)) != 1 {
+		t.Fatal(string(blocks))
 	}
 }

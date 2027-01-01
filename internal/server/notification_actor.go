@@ -7,9 +7,14 @@ import (
 	"time"
 )
 
+type asyncActorKey struct{}
+
 func notificationActor(ctx context.Context) string {
 	if s := sessionFromContext(ctx); s != nil && strings.TrimSpace(s.Username) != "" {
 		return s.Username
+	}
+	if actor, ok := ctx.Value(asyncActorKey{}).(string); ok {
+		return actor
 	}
 	return "System"
 }

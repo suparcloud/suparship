@@ -68,6 +68,7 @@ import {
   draftsToEnvComponentEnvVars,
   toComponentCreate,
 } from "../components/ComposeComponents";
+import { PreviewProgress } from "../components/PreviewProgress";
 import { PreviewExceptions, readOverrides } from "../components/PreviewOverrides";
 import { createAppPreview, createProjectPreview, deleteAppPreview } from "../lib/previews";
 import {
@@ -1281,9 +1282,9 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
     };
   }, [project, appName, selectedEnvName]);
 
-  function handleDeletePreview(previewName: string) {
+  async function handleDeletePreview(previewName: string) {
     if (!project || !appName) return;
-    deleteAppPreview(project, appName, previewName)
+    return deleteAppPreview(project, appName, previewName)
       .then(() => {
         setData((prev) => {
           if (!prev) return prev;
@@ -1490,7 +1491,7 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
               setPreviewServices(release?.previewService ? [release.previewService] : undefined);
               setPreviewError(null);
             }}
-            disabled={data?.previewsEnabled === false}
+            disabled={previewSubmitting || data?.previewsEnabled === false}
             className={release?.previewsOnly ? "pw-btn pw-main disabled:opacity-50" : "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"}
             title={
               data?.previewsEnabled === false
@@ -1655,11 +1656,12 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                 config and secrets, then applies this app's preview overrides
                 (Values dropdown + Variables → "Preview band").</>}
               </p>
+              <fieldset disabled={previewSubmitting}>
               <form
                 className="mt-3 flex flex-wrap items-end gap-2"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!previewName.trim() || !project || !appName || storageBlocked) return;
+                  if (previewSubmitting || !previewName.trim() || !project || !appName || storageBlocked) return;
                   if (!existingLease && previewServices?.length===0) {setPreviewError("Select at least one service.");return;}
                   setPreviewSubmitting(true);
                   setPreviewError(null);
@@ -1787,6 +1789,10 @@ export function AppDetail({ release }: { release?: import("../components/Workspa
                   Cancel
                 </button>
               </form>
+              </fieldset>
+              {previewSubmitting && <div className="mt-3">
+                <PreviewProgress action={existingLease ? "Redeploying" : "Creating"} name={previewName.trim()} />
+              </div>}
               {previewError && (
                 <p className="mt-2 text-xs text-red-600">{previewError}</p>
               )}
@@ -4633,8 +4639,9 @@ export function PreviewsTab({
   previewEnvs: AppEnvironmentSummary[];
   baseEnv?: string;
   allowDelete?: boolean;
-  onDeletePreview: (previewName: string) => void;
+  onDeletePreview: (previewName: string) => Promise<void>;
 }) {
+  const [deletingName, setDeletingName] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
 
   if (previewEnvs.length === 0) {
@@ -4693,13 +4700,14 @@ export function PreviewsTab({
                   Open ↗
                 </a>
               )}
-              {!allowDelete ? null : isConfirming ? (
+              {!allowDelete ? null : deletingName === previewName ? <PreviewProgress action="Deleting" name={previewName} /> : isConfirming ? (
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs text-gray-500">Delete?</span>
                   <button
                     onClick={() => {
                       setConfirmingDelete(null);
-                      onDeletePreview(previewName);
+                      setDeletingName(previewName);
+                      void onDeletePreview(previewName).finally(() => setDeletingName(""));
                     }}
                     className="rounded-md bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-700"
                   >
@@ -4714,6 +4722,7 @@ export function PreviewsTab({
                 </div>
               ) : (
                 <button
+                  disabled={!!deletingName}
                   onClick={() => setConfirmingDelete(previewName)}
                   className="rounded p-1 text-gray-300 transition-colors hover:bg-red-50 hover:text-red-500"
                   title="Delete preview"

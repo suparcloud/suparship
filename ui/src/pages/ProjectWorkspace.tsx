@@ -418,7 +418,6 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   useEffect(() => {
     if (tab !== "previews" || !app) return;
     let live = true;
-    setPreviews(undefined);
     listProjectPreviews(p.id).then(({ previews, policy }) => {
       if (!live) return;
       if(policy)setPolicy(policy);
@@ -436,10 +435,30 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
     });
     return () => { live = false; };
   }, [app, p.id, tab]);
+  const deploying = previews?.some(item => {
+    const timeline = item.preview?.lease?.timeline;
+    return timeline && !timeline.readyAt;
+  });
+  useEffect(() => {
+    if (tab !== "previews" || !deploying || pending) return;
+    const timer = setInterval(() => refresh(n => n + 1), 15000);
+    return () => clearInterval(timer);
+  }, [tab, deploying, pending]);
   const selection = params.get("env") ?? params.get("environment");
   const selected: Record<string,string> = selection ? { environment: selection } : {};
   const current = selection ? envs.find(e => e.envName === selection) : stable[0];
-  if (app && selection && !current) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
+  // Preview membership can change ahead of the runtime snapshot. Keep the
+  // list accessible while it loads, then retire stale selections in place.
+  useEffect(() => {
+    if (tab !== "previews" || !selection || !previews) return;
+    if (current && current.envType !== "preview") return;
+    if (previews.some(item => item.envName === selection)) return;
+    const next = new URLSearchParams(params);
+    next.delete("env");
+    next.delete("environment");
+    change(next, { replace: true });
+  }, [tab, selection, current, previews, params, change]);
+  if (tab !== "previews" && app && selection && !current) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
   if (!p.canManage && (tab === "add" || params.has("configure"))) return <p role="alert">Project administrator access is required to configure services. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
   const configuring = p.services.find(s=>s.id===params.get("configure"));
   const inventory = p.services.map((s) => {

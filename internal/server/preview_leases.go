@@ -261,7 +261,7 @@ func (ah *appHandler) handleExtendPreview(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if app, err := ah.appStore.GetApp(ctx, p, a); err == nil {
-		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-extended", PreviewCreatedAt: previewCreatedAt(env), Environment: n, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview lease extended" + leaseMessage(&next)})
+		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-extended", Timeline: previewTimeline(env), PreviewCreatedAt: previewCreatedAt(env), Environment: n, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview lease extended" + leaseMessage(&next)})
 	}
 	writeJSON(w, 200, appPreviewToDTO(&next))
 }
@@ -270,6 +270,7 @@ func (ah *appHandler) removePreview(ctx context.Context, p, a, n string, env *do
 	if env.EnvType != domain.AppEnvPreview || env.AppName != a || env.ProjectName != p || env.EnvName != n {
 		return fmt.Errorf("preview identity mismatch")
 	}
+	started := time.Now().UTC()
 	if d, ok := ah.gitOpsPublisher.(AppPreviewDeleter); ok {
 		if err := d.DeleteAppPreview(ctx, p, n, a, env.BaseEnv); err != nil {
 			return fmt.Errorf("failed to remove preview from gitops")
@@ -279,7 +280,15 @@ func (ah *appHandler) removePreview(ctx context.Context, p, a, n string, env *do
 		return fmt.Errorf("failed to delete preview")
 	}
 	if app, err := ah.appStore.GetApp(ctx, p, a); err == nil {
-		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-deleted", PreviewCreatedAt: previewCreatedAt(env), Environment: n, PullRequest: env.PullRequest, Message: "Preview removed"})
+		removal := &previewRemoval{Started: started, Finished: time.Now().UTC()}
+		if env.PreviewLease != nil {
+			removal.Services = env.PreviewLease.Services
+		}
+		actor := notificationActor(ctx)
+		if actor == "System" && env.PreviewLease != nil && !env.PreviewLease.ExpiresAt.After(started) {
+			actor = "Automatic expiry"
+		}
+		ah.notifyCD(ctx, app, cdNotification{Kind: "preview-deleted", Actor: actor, Removal: removal, Timeline: previewTimeline(env), PreviewCreatedAt: previewCreatedAt(env), Environment: n, PullRequest: env.PullRequest, Message: "Preview removed"})
 	}
 	return nil
 }
@@ -315,7 +324,7 @@ func (ah *appHandler) reconcilePreview(ctx context.Context, app *domain.App, nam
 		message += " With the GitHub workflow installed, comment /preview extend."
 	}
 	err = ah.enqueueCD(ctx, app, cdNotification{
-		Kind: "preview-warning", PreviewCreatedAt: previewCreatedAt(env), Environment: name, ContextID: l.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		Kind: "preview-warning", Timeline: previewTimeline(env), PreviewCreatedAt: previewCreatedAt(env), Environment: name, ContextID: l.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		PullRequest: env.PullRequest, URLs: env.URLs, Message: message + leaseMessage(env),
 	})
 	if err != nil {

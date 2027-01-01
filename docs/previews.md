@@ -218,7 +218,11 @@ Send a Developer-authorized POST to `/api/v2/projects/{projectID}/previews` with
 
 Omitting services on creation selects all eligible services. Subsequent requests preserve membership. Change the selection by deleting and recreating the preview. To renew, POST `{"duration":"24h"}` to `/api/v2/projects/{projectID}/previews/pr-42/extend`. An empty object uses the organization default. The app-scoped v1 endpoints support the same fields and extension suffix.
 
-The server checks leases every minute. Within the final hour it queues a separate GitHub reminder for linked PRs and a Slack warning when enabled. A renewal schedules another warning for the new deadline. At expiry the server requests GitOps removal and retries failed cleanup. Argo CD pruning is asynchronous. The preview disappearing from SuparShip does not confirm that all cluster resources have terminated.
+The preview card shows elapsed time from the request through GitOps publication, Argo CD sync and workload readiness. Polling can delay observations. Redeploying starts a new deployment timer and preserves the original preview creation time. GitHub and Slack show timing snapshots.
+
+For a linked PR, SuparShip updates one status comment throughout the preview’s lifetime. Removal retires the links in that comment and posts a separate summary with the preview lifetime and cleanup request duration. Cleanup timing ends when SuparShip finishes GitOps and lease removal, before Argo CD necessarily finishes pruning.
+
+The server checks leases every minute. Within the final hour it queues a GitHub reminder for linked PRs and a Slack warning when enabled. A renewal schedules another warning for the new deadline. At expiry the server requests GitOps removal and retries failed cleanup. Argo CD pruning is asynchronous. The preview disappearing from SuparShip does not confirm that all cluster resources have terminated.
 
 Existing unleased previews keep their behavior until explicitly republished with a duration or service selection. Legacy stack batch previews remain separate from project leases.
 
@@ -243,7 +247,21 @@ covers all services enabled for preview in the project.
 
 Create a preview on PR open/update and delete it on close. See
 [`examples/preview-from-pr.yml`](../examples/preview-from-pr.yml) for a GitHub
-Actions workflow. Run the corresponding command for each event.
+Actions workflow. Both GitHub templates send `Prefer: respond-async` on writes.
+For custom CI, use that header or append `?async=1`. On HTTP 202, poll the
+returned `statusUrl` with the same token on the same server. The v2 preview API
+returns a v1 task path scoped to the source project. Do not construct it from
+the v2 project ID. Poll while `state` is `pending` or `running`. A successful
+GET can still report `failed`, in which case fail the job and inspect `error`.
+On `succeeded`, `status` and `result` describe the completed API operation.
+Argo CD reconciliation can still be in progress. Lease extension responds inline.
+
+The templates poll for up to ten minutes and retry transient reads only.
+Tasks live in the API process and completed results are retained for 30 minutes.
+If the API restarts or a poll reaches a different replica, check the preview
+before resubmitting. Existing workflow copies need to be updated separately.
+
+The following synchronous commands are for manual use.
 
 ```bash
 # on PR opened/synchronize — build & push the image first, then point the

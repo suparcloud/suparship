@@ -1969,13 +1969,35 @@ func (ah *appHandler) upsertAppPreview(ctx context.Context, a *domain.App, previ
 	if err != nil {
 		return existed, nil, err
 	}
+	timeline := previewTimeline(env)
+	if timeline != nil && timeline.PublishedAt == nil {
+		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-requested", Timeline: timeline, PreviewCreatedAt: previewCreatedAt(env), Environment: previewName, PullRequest: env.PullRequest, Tag: imageTag, Message: "Publishing GitOps manifests" + leaseMessage(env)})
+	}
 	if ah.gitOpsPublisher != nil {
 		if imageTag == "" && env.Release != nil {
 			imageTag = env.Release.Tag
 		}
 		if err := ah.gitOpsPublisher.PublishAppPreview(ctx, a, inst, baseEnv, imageTag); err != nil {
 			ah.rollbackPreviewPrep(ctx, a, previewName, prior, existed)
+			if timeline != nil {
+				failed := *timeline
+				now := time.Now().UTC()
+				failed.FailedAt = &now
+				failed.Failure = "GitOps publication failed"
+				ah.notifyCD(ctx, a, cdNotification{Kind: "failure", Timeline: &failed, PreviewCreatedAt: previewCreatedAt(env), Environment: previewName, PullRequest: env.PullRequest, Tag: imageTag, Message: "GitOps publication failed. Check the preview request error."})
+			}
 			return existed, nil, fmt.Errorf("failed to publish preview: %w", err)
+		}
+		if timeline != nil && timeline.PublishedAt == nil {
+			now := time.Now().UTC()
+			published := *timeline
+			published.PublishedAt = &now
+			lease := *env.PreviewLease
+			lease.Timeline = &published
+			env.PreviewLease = &lease
+			if err := ah.appStore.SaveAppEnvironment(ctx, a.ProjectName, env); err != nil {
+				return existed, nil, fmt.Errorf("preview published but failed to save timing: %w", err)
+			}
 		}
 	}
 	return existed, env, nil
@@ -2075,9 +2097,13 @@ func (ah *appHandler) createPreview(w http.ResponseWriter, r *http.Request, req 
 			return 409, nil, err
 		}
 		defer unlock()
+		requested := time.Now().UTC()
 		target, lease, err := ah.planPreview(ctx, a, sanitized, req)
 		if err != nil {
 			return 422, nil, err
+		}
+		if lease != nil {
+			lease.Timeline = &domain.PreviewTimeline{RequestedAt: requested}
 		}
 		ctx = context.WithValue(ctx, previewLeaseKey{}, lease)
 		ctx = context.WithValue(ctx, previewPullRequestKey{}, req.PullRequest)
@@ -2095,7 +2121,7 @@ func (ah *appHandler) createPreview(w http.ResponseWriter, r *http.Request, req 
 		if existed {
 			status = http.StatusOK
 		}
-		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-published", PreviewCreatedAt: previewCreatedAt(env), Environment: env.EnvName, Tag: req.ImageTag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview manifests published; deployment requested" + leaseMessage(env)})
+		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-published", Timeline: previewTimeline(env), PreviewCreatedAt: previewCreatedAt(env), Environment: env.EnvName, Tag: req.ImageTag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview manifests published; deployment requested" + leaseMessage(env)})
 		return status, appPreviewToDTO(env), nil
 	}
 	dispatchOp(w, r, ah.async, "preview-app", projectName, op)

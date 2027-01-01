@@ -1,4 +1,7 @@
+import { PreviewTimeline } from "./PreviewTimeline";
 import { useEffect, useState } from "react";
+import { PreviewProgress } from "./PreviewProgress";
+import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import { storageModes } from "./PreviewStorage";
 import { nativeServicePath, type NativeProject } from "../lib/nativeProjects";
@@ -13,9 +16,9 @@ const workflows = [
   { name: "GitHub Actions", path: ".github/workflows/suparship-preview.yml", yaml: github,
     hint: "On the default branch, enable /preview, /preview api worker --duration=96h, /preview extend 24h and /preview destroy. Set SUPARSHIP_SERVICE for a single default service. Closing the PR requests cleanup." },
   { name: "GitLab CI", path: ".gitlab/suparship-preview.yml", yaml: gitlab,
-    hint: "Include this file from .gitlab-ci.yml. Use a trusted detached merge request pipeline with a build stage. Run suparship_deploy or suparship_stop." },
+    hint: "Include this file from .gitlab-ci.yml. Use a trusted detached merge request pipeline with a build stage. The job installs Bash, curl and jq with apk. Run suparship_deploy or suparship_stop." },
   { name: "Gitea Actions", path: ".gitea/workflows/suparship-preview.yml", yaml: gitea,
-    hint: "Run the default branch workflow manually with the PR number, deploy and the full SHA. Use destroy to clean up early." },
+    hint: "Use a runner with Bash, curl and jq. Run the default branch workflow manually with the PR number, deploy and the full SHA. Use destroy to clean up early." },
 ];
 
 export function PreviewCI({ id }: { id: string }) {
@@ -30,6 +33,7 @@ export function PreviewCI({ id }: { id: string }) {
       <p>Set this CI variable and store a project Developer token as the SUPARSHIP_TOKEN secret. Only expose it to trusted workflows.</p>
       <pre className="overflow-auto bg-slate-50 p-2">SUPARSHIP_PREVIEW_URL={window.location.origin}/api/v2{projectPreviewPath(id)}</pre>
       <p>Publish images tagged with the full head SHA for each selected service first. By default the workflow targets every eligible service.</p>
+      <p>These workflows check task status every 3 seconds for up to 10 minutes. A successful task means SuparShip finished the request. Check deployment health here.</p>
       <p>{current.hint}</p>
       <div className="flex flex-wrap items-center gap-3"><code className="break-all">{current.path}</code>
         <button className="pw-btn" onClick={async()=>{try{await navigator.clipboard.writeText(current.yaml);report("Copied")}catch{report("Select the workflow below and copy it manually.")}}}>Copy workflow</button>
@@ -47,10 +51,21 @@ type Props = {
   manage: (operation:()=>Promise<unknown>)=>Promise<void>;
 };
 
+type PreviewAction = "Deleting" | "Redeploying" | "Extending";
+
 export function ProjectPreviews({project, items, hours, manage}: Props) {
   const [now, tick] = useState(Date.now);
-  useEffect(()=>{const timer=setInterval(()=>tick(Date.now()),30000);return ()=>clearInterval(timer)},[]);
+  useEffect(()=>{tick(Date.now());const timer=setInterval(()=>tick(Date.now()),30000);return ()=>clearInterval(timer)},[items]);
   const [deleting,confirm] = useState("");
+  const [busy, setBusy] = useState<{name:string; action:PreviewAction}>();
+  async function run(name:string, action:PreviewAction, operation:()=>Promise<unknown>) {
+    setBusy({name, action});
+    try {
+      await manage(operation);
+    } finally {
+      setBusy(undefined);
+    }
+  }
   if (!items.length) return <div className="rounded-xl border border-dashed p-8 text-center">No preview environments</div>;
   return <div className="space-y-3">{items.map(env=>{
     const name=env.envName;
@@ -64,13 +79,14 @@ export function ProjectPreviews({project, items, hours, manage}: Props) {
         {lease && <span className={remaining<=60?"font-medium text-amber-800":"text-slate-600"}>
           {remaining>0 ? Math.floor(remaining/60)+"h "+remaining%60+"m left":"Awaiting cleanup"} · {lease.owner}
         </span>}
-        {project.canDevelop && <div className="ml-auto flex flex-wrap gap-2">
+        {busy?.name === name && <div className="ml-auto"><PreviewProgress {...busy} /></div>}
+        {project.canDevelop && <div className={busy?.name === name ? "hidden" : "ml-auto flex flex-wrap gap-2"}>
           {lease && remaining>0 && env.preview?.baseEnv && <details>
             <summary className="pw-btn cursor-pointer">Redeploy</summary>
             <form className="mt-2 max-w-lg space-y-3 rounded border p-3" onSubmit={e=>{
               e.preventDefault();
               const form=e.currentTarget;
-              void manage(()=>createProjectPreview(project.id,{
+              void run(name,"Redeploying",()=>createProjectPreview(project.id,{
                 name, baseEnv:env.preview?.baseEnv,
                 overrides:project.canManage?readOverrides(form,members):undefined,
               }));
@@ -85,19 +101,23 @@ export function ProjectPreviews({project, items, hours, manage}: Props) {
             <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={e=>{
               e.preventDefault();
               const duration=new FormData(e.currentTarget).get("hours")+"h";
-              void manage(()=>extendProjectPreview(project.id,name,duration));
+              void run(name,"Extending",()=>extendProjectPreview(project.id,name,duration));
             }}>
               <label>Hours to add<input className="ml-2 w-20 rounded border p-1" name="hours" type="number" min="1" required defaultValue={hours}/></label>
               <button className="pw-btn pw-main">Extend all services</button>
             </form>
           </details>}
           {deleting===name ? <div className="flex items-center gap-2">Delete the entire preview?
-            <button className="pw-btn text-red-700" onClick={()=>{confirm("");void manage(()=>deleteProjectPreview(project.id,name))}}>Yes</button>
+            <button className="pw-btn text-red-700" onClick={()=>{confirm("");void run(name,"Deleting",async()=>{
+              await deleteProjectPreview(project.id,name);
+              toast.success("Preview deleted", {description:name});
+            })}}>Yes</button>
             <button className="pw-btn" onClick={()=>confirm("")}>No</button>
           </div> : <button title="Delete preview" className="pw-btn" onClick={()=>confirm(name)}>Delete</button>}
         </div>}
       </div>
       <p className="break-all text-xs text-slate-600">{env.namespace} · {lease?"Shared expiry "+new Date(lease.expiresAt).toLocaleString():"No automatic expiry"}</p>
+      {lease?.timeline && <PreviewTimeline key={lease.timeline.requestedAt} timeline={lease.timeline} />}
       {members.map(member=>{
         const state=env.status.components?.find(c=>c.component===member);
         const service=project.services.find(s=>(s.sourceComponent||s.name)===member) ?? (project.services.length===1?project.services[0]:undefined);

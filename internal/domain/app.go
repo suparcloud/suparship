@@ -1269,7 +1269,17 @@ func (s AppSpec) StandaloneServiceName() string {
 	return ""
 }
 
+type PreviewTimeline struct {
+	RequestedAt time.Time  `json:"requestedAt"`
+	PublishedAt *time.Time `json:"publishedAt,omitempty"`
+	SyncedAt    *time.Time `json:"syncedAt,omitempty"`
+	ReadyAt     *time.Time `json:"readyAt,omitempty"`
+	FailedAt    *time.Time `json:"failedAt,omitempty"`
+	Failure     string     `json:"failure,omitempty"`
+}
+
 type PreviewLease struct {
+	Timeline  *PreviewTimeline           `json:"timeline,omitempty"`
 	CreatedAt *time.Time                 `json:"createdAt,omitempty"`
 	Overrides map[string]PreviewOverride `json:"overrides,omitempty"`
 	Storage   map[string][]PreviewMount  `json:"storage,omitempty"`

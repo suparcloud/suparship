@@ -605,17 +605,22 @@ test("project preview can be created and deleted from the workspace", async ({pa
   await mock(page);
   const path = "/api/v2/projects/"+projectID;
   let preview;
+  let finishCreate, finishDelete;
+  const creating = new Promise(resolve => { finishCreate = resolve; });
+  const deleting = new Promise(resolve => { finishDelete = resolve; });
   const calls = [];
-  await page.route("**" + path + "/previews**", route => {
+  await page.route("**" + path + "/previews**", async route => {
     const req = route.request();
     const url = new URL(req.url());
     if (req.method() === "GET") return route.fulfill({json:{previews:preview ? [preview] : []}});
     if (!url.pathname.startsWith(path+"/previews")) return route.fallback();
     calls.push([req.method(),url.pathname,req.headers()["x-suparship-workspace"]]);
     if (req.method() === "POST") {
+      await creating;
       preview = {...environment,name:req.postDataJSON().name,envType:"preview",namespace:"demo-pr-42"};
       return route.fulfill({status:201,json:preview});
     }
+    await deleting;
     preview = undefined;
     return route.fulfill({status:204});
   });
@@ -626,11 +631,42 @@ test("project preview can be created and deleted from the workspace", async ({pa
   await main.getByRole("button",{name:"Create preview",exact:true}).click();
   await main.locator("#preview-name").fill("pr-42");
   await main.getByRole("button",{name:"Create",exact:true}).click();
+  await expect(main.getByText("Creating preview pr-42…")).toBeVisible();
+  await expect(main.locator("#preview-name")).toBeDisabled();
+  finishCreate();
   await expect(main.getByText("pr-42",{exact:true})).toBeVisible({timeout:4000});
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=previews&environment=pr-42");
+  await expect(page).toHaveURL(/environment=pr-42/);
   await main.getByTitle("Delete preview").click();
   await main.getByRole("button",{name:"Yes",exact:true}).click();
+  await expect(main.getByText("Deleting preview pr-42…")).toBeVisible();
+  await expect(main.getByTitle("Delete preview")).toBeHidden();
+  finishDelete();
+  await expect(main.getByText("No preview environments")).toBeVisible();
+  await expect(page).toHaveURL(/\?tab=previews$/);
+  await expect(main.getByText(/is unavailable/)).toHaveCount(0);
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=previews&service=api&env=pr-42");
+  await expect(page).toHaveURL(/\?tab=previews&service=api$/);
   await expect(main.getByText("No preview environments")).toBeVisible();
   expect(calls).toEqual([["POST",path+"/previews",undefined],["DELETE",path+"/previews/pr-42",undefined]]);
+});
+
+test("failed preview creation keeps the form available for retry", async ({page}) => {
+  await mock(page);
+  await page.route("**/api/v2/projects/"+projectID+"/previews**", route =>
+    route.request().method() === "POST"
+      ? route.fulfill({status:409,json:{error:"Preview is locked"}})
+      : route.fulfill({json:{previews:[]}}));
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=previews");
+  const main = page.locator("main");
+  await main.getByRole("button",{name:"Create preview",exact:true}).click();
+  await main.locator("#preview-name").fill("pr-42");
+  const create = main.getByRole("button",{name:"Create",exact:true});
+  await create.click();
+  await expect(main.getByText(/Preview is locked/)).toBeVisible();
+  await expect(main.locator("#preview-name")).toHaveValue("pr-42");
+  await expect(create).toBeEnabled();
+  await expect(main.getByText("Creating preview pr-42…")).toHaveCount(0);
 });
 
 test("empty project links to first service and settings using its stored name", async ({page}) => {
@@ -1321,7 +1357,9 @@ test("SSO callback restores the service once in the same tab", async ({page}) =>
 test("service view renews the shared preview and offers project CI workflows", async ({page})=>{
   await mock(page);
   const path="/api/v2/projects/"+projectID+"/previews";
-  const lease={owner:"bob",services:["api","worker"],expiresAt:new Date(Date.now()+1800000).toISOString()};
+  const lease={owner:"bob",services:["api","worker"],
+    timeline:{requestedAt:"2026-01-01T00:00:00Z",publishedAt:"2026-01-01T00:00:12Z",syncedAt:"2026-01-01T00:00:30Z",readyAt:"2026-01-01T00:01:12Z"},
+    expiresAt:new Date(Date.now()+1800000).toISOString()};
   let extension;
   await page.route("**"+path+"**",route=>{
     if(route.request().method()==="POST"){
@@ -1341,6 +1379,10 @@ test("service view renews the shared preview and offers project CI workflows", a
   const row=main.locator("article").filter({hasText:"pr-42"});
   await expect(row.getByText("worker",{exact:true})).toBeVisible();
   await expect(row.getByText(/0h 30m left/)).toBeVisible();
+  const timeline = row.getByRole("region",{name:"Deployment timeline"});
+  for(const label of ["Total · 1m 12s","Complete · 12s","Complete · 18s","Complete · 42s"]) {
+    await expect(timeline.getByText(label,{exact:true})).toBeVisible();
+  }
   await row.getByText("Extend lease").click();
   await expect(row.getByLabel("Hours to add")).toHaveValue("4");
   await row.getByLabel("Hours to add").fill("24");
@@ -1350,7 +1392,10 @@ test("service view renews the shared preview and offers project CI workflows", a
   await main.getByText("Trigger a project preview from CI").click();
   for(const [provider,trigger] of [["GitHub Actions","issue_comment"],["GitLab CI","merge_request_event"],["Gitea Actions","workflow_dispatch"]]){
     await main.getByRole("button",{name:provider}).click();
-    await expect(main.locator("pre").last()).toContainText(trigger);
+    const sample = main.locator("pre").last();
+    for (const text of [trigger, "Prefer: respond-async", ".statusUrl", ".state", "request POST", "request DELETE", "succeeded)", "failed)"]) {
+      await expect(sample).toContainText(text);
+    }
   }
 });
 

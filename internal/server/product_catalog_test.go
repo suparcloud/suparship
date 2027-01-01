@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/suparcloud/suparship/internal/domain"
@@ -81,12 +82,14 @@ func TestProductCatalog(t *testing.T) {
 }
 
 func TestProjectPreviewLifecycle(t *testing.T) {
-	mux, auth, store := newTestAppPreviewMux(testProject)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	mux, auth, store := newTestAppPreviewMux(testProject, newAsyncRunner(t.Context(), &wg))
 	store.addApp(previewTestAppForProject(testProject))
 	auth.tokenStore = token.NewMemStore()
 	issue := func(scope, role string) string {
 		t.Helper()
-		bearer, _, err := auth.tokenStore.Issue(t.Context(), token.Metadata{Project: scope, Role: role})
+		bearer, _, err := auth.tokenStore.Issue(t.Context(), token.Metadata{Project: scope, Role: role, CreatedBy: "ci-owner"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,6 +124,25 @@ func TestProjectPreviewLifecycle(t *testing.T) {
 	if !strings.Contains(call("GET", path, dev, 200), `"previews":[]`) {
 		t.Fatal("preview still present")
 	}
+	for _, tc := range []struct {
+		method, url string
+		status      int
+	}{{"POST", path, 201}, {"POST", path, 200}, {"DELETE", path + "/pr-42", 204}} {
+		var ack acceptedResponse
+		if err := json.Unmarshal([]byte(call(tc.method, tc.url+"?async=1", dev, 202)), &ack); err != nil || ack.StatusURL != taskStatusURL(testProject, ack.TaskID) {
+			t.Fatal(err, ack)
+		}
+		wg.Wait()
+		var task asyncTask
+		body := call("GET", ack.StatusURL, dev, 200)
+		if err := json.Unmarshal([]byte(body), &task); err != nil || task.State != asyncSucceeded || task.Status != tc.status {
+			t.Fatal(err, body)
+		}
+		if tc.status == 201 && !strings.Contains(call("GET", path, dev, 200), "ci-owner") {
+			t.Fatal("missing async preview owner")
+		}
+	}
+
 }
 
 func TestCatalogShowsStoredProjectUntilFirstApp(t *testing.T) {

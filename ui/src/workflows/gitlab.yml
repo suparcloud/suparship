@@ -1,8 +1,6 @@
 # Include in .gitlab-ci.yml for trusted same-project merge request pipelines.
 .suparship_preview:
-  image:
-    name: curlimages/curl:8.12.1
-    entrypoint: [""]
+  image: alpine:3.22
   stage: .post
   resource_group: preview-$CI_MERGE_REQUEST_IID
   variables:
@@ -12,28 +10,74 @@
       when: manual
       allow_failure: true
   before_script:
+    - apk add --no-cache bash curl jq
+  script:
     - |
-      set -eu
+      bash <<'SUPARSHIP_SCRIPT'
+      set -euo pipefail
       url="${SUPARSHIP_PREVIEW_URL:?}"
       auth="Authorization: Bearer ${SUPARSHIP_TOKEN:?}"
       preview="mr-${CI_MERGE_REQUEST_IID:?}"
+      # Submit once. Retry only status reads, never a mutation.
+      response=$(mktemp)
+      trap 'rm -f "$response"' EXIT
+      request() {
+        local method=$1 endpoint=$2 code path state deadline remaining
+        shift 2
+        code=$(curl -sS --connect-timeout 10 --max-time 45 -o "$response" -w '%{http_code}' \
+          -H "$auth" -H 'Prefer: respond-async' -H 'Content-Type: application/json' \
+          -X "$method" "$endpoint" "$@")
+        case "$method:$code" in
+          POST:200|POST:201|DELETE:200|DELETE:204|DELETE:404) return 0 ;;
+          *:202) ;;
+          *) echo "Preview request failed (HTTP $code)"; jq -r '"Reason: " + .error' "$response" 2>/dev/null || true; exit 1 ;;
+        esac
+        path=$(jq -er '.statusUrl | select(type == "string")' "$response")
+        # Only send the token back to the configured SuparShip origin.
+        [[ "$path" =~ ^/api/v1/projects/[a-zA-Z0-9_.-]+/tasks/[a-zA-Z0-9_-]+$ ]] || { echo "Invalid task URL"; exit 1; }
+        echo "Waiting for SuparShip task ${path##*/}"
+        deadline=$((SECONDS + 600))
+        while (( SECONDS < deadline )); do
+          sleep 3
+          remaining=$((deadline - SECONDS))
+          if (( remaining <= 0 )); then break; fi
+          if (( remaining > 15 )); then remaining=15; fi
+          code=$(curl -sS --connect-timeout 5 --max-time "$remaining" -o "$response" -w '%{http_code}' \
+            -H "$auth" "${url%%/api/v2/*}$path") || continue
+          case "$code" in
+            200) ;;
+            429|5??) continue ;;
+            *) echo "Task lookup failed (HTTP $code)"; exit 1 ;;
+          esac
+          state=$(jq -er '.state' "$response")
+          case "$state" in
+            pending|running) ;;
+            succeeded) echo "Preview operation succeeded"; return 0 ;;
+            failed) jq -r '"Preview task failed (HTTP \(.status)): \(.error)"' "$response"; exit 1 ;;
+            *) echo "Unknown task state"; exit 1 ;;
+          esac
+        done
+        echo "Task still unconfirmed after 10 minutes. Check $path before retrying."
+        exit 1
+      }
+      case "$CI_JOB_NAME" in
+        suparship_deploy)
+          payload=$(jq -nc --arg name "$preview" --arg tag "${CI_COMMIT_SHA:?}" '{name:$name,imageTag:$tag}')
+          request POST "$url" -d "$payload" ;;
+        suparship_stop)
+          request DELETE "$url/$preview" ;;
+        *) echo "Unknown preview job"; exit 1 ;;
+      esac
+      SUPARSHIP_SCRIPT
 
 suparship_deploy:
   extends: .suparship_preview
   environment:
     name: review/$CI_MERGE_REQUEST_IID
     on_stop: suparship_stop
-  script:
-    - |
-      curl -fsS -o /dev/null -H "$auth" -H 'Content-Type: application/json' \
-        -d "{\"name\":\"$preview\",\"imageTag\":\"${CI_COMMIT_SHA:?}\"}" "$url"
 
 suparship_stop:
   extends: .suparship_preview
   environment:
     name: review/$CI_MERGE_REQUEST_IID
     action: stop
-  script:
-    - |
-      code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$auth" "$url/$preview")
-      case "$code" in 200|204|404) ;; *) echo "Delete failed ($code)"; exit 1 ;; esac

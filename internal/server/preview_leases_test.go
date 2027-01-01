@@ -39,6 +39,9 @@ func TestProjectPreviewLeaseAPI(t *testing.T) {
 		t.Fatalf("lease %+v", first.Lease)
 	}
 	next := post(`{"name":"pr-1","imageTag":"new"}`, 200)
+	if next.Lease.Timeline == nil || first.Lease.Timeline == nil || !next.Lease.Timeline.RequestedAt.After(first.Lease.Timeline.RequestedAt) || !next.Lease.CreatedAt.Equal(*first.Lease.CreatedAt) {
+		t.Fatal("redeploy should restart the deployment clock only")
+	}
 	if !next.Lease.ExpiresAt.Equal(first.Lease.ExpiresAt) || !slices.Equal(next.Lease.Services, first.Lease.Services) {
 		t.Fatal("redeploy changed lease")
 	}

@@ -101,6 +101,15 @@ export interface PreviewOverride {
 }
 
 export interface PreviewLease {
+  createdAt?: string;
+  timeline?: {
+    requestedAt: string;
+    publishedAt?: string;
+    syncedAt?: string;
+    readyAt?: string;
+    failedAt?: string;
+    failure?: string;
+  };
   overrides?: Record<string, PreviewOverride>;
   storage?: Record<string,PreviewMount[]>;
   services?: string[];
