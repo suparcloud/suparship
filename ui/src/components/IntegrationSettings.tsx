@@ -6,6 +6,7 @@ import { updateApp } from "../lib/apps";
 import type { AppDetail } from "../types";
 
 interface OrgIntegrations {
+  previewPolicy?: {defaultHours:number;maxHours:number};
   slack: { enabled: boolean; defaultChannel?: string; notifyOnSuccess?: boolean; deploymentAlertDelayMinutes?: number; tokenConfigured: boolean };
   github: { enabled: boolean; defaultRepository?: string; tokenConfigured: boolean };
 }
@@ -37,6 +38,7 @@ export function OrgIntegrationSettings() {
     setError("");
     try {
       const updated = await api.put<OrgIntegrations>("/org/integrations", {
+        previewPolicy: current.previewPolicy,
         slack: { enabled: current.slack.enabled, defaultChannel: current.slack.defaultChannel?.trim() ?? "",
           notifyOnSuccess: current.slack.notifyOnSuccess ?? false,
           deploymentAlertDelayMinutes: current.slack.deploymentAlertDelayMinutes ?? 10,
@@ -56,6 +58,19 @@ export function OrgIntegrationSettings() {
       <p className="mt-1 text-sm text-gray-500">Configure organization defaults. {'Each project can override'} the alert delay, Slack channel, and GitHub repository.</p></div>
     <p className="text-xs text-gray-500">Slack and GitHub credentials use the <Link to="/settings/org?tab=secrets" className="text-blue-600 underline">organization secrets backend</Link>, separate from application secrets.</p>
     <IntegrationDeliveryStatus />
+    <fieldset disabled={busy} className="space-y-3">
+      <legend className="text-sm font-semibold">Preview leases</legend>
+      <p className="text-xs text-gray-600">New previews share one lease across services. A reminder is queued an hour before cleanup for connected destinations.</p>
+      <div className="flex flex-wrap gap-4">
+        {(["defaultHours","maxHours"] as const).map(key=>{
+          const policy=current.previewPolicy??{defaultHours:8,maxHours:168};
+          return <label className="text-sm" key={key}>{key==="defaultHours"?"Default hours":"Maximum remaining hours"}
+            <input required type="number" min="1" max="8760" className={inputClass} value={policy[key]||""}
+              onChange={e=>setSettings({...current,previewPolicy:{...policy,[key]:Number(e.target.value)}})}/>
+          </label>
+        })}
+      </div>
+    </fieldset>
     <fieldset disabled={busy} className="space-y-4">
       <legend className="mb-3 text-sm font-semibold">Slack</legend>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={current.slack.enabled} onChange={e => setSettings({ ...current, slack: { ...current.slack, enabled: e.target.checked } })} />Send deployment alerts to Slack</label>

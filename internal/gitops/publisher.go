@@ -2156,6 +2156,16 @@ func rawValuesOverlay(app *domain.App, envName string) map[string]any {
 	return base
 }
 
+// Never inherit the stable ALB host list into a PR.
+func previewALBHosts(overlay map[string]any, route string, preview PreviewPublishSpec) {
+	alb, ok := overlay["albIngress"].(map[string]any)
+	if !ok || preview.BaseDomain == "" {
+		return
+	}
+	host := strings.TrimPrefix(domain.GenerateURLWithDomain(route, preview.PreviewName, domain.AppEnvPreview, preview.BaseDomain, true), "https://")
+	overlay["albIngress"] = deepMerge(deepCopyMap(alb), map[string]any{"hosts": []any{host}})
+}
+
 // previewRawValuesOverlay returns the freeform Helm values overlay for a
 // preview: the base env's overlay (app + base-env RawValues) with the reserved
 // "preview" band's RawValues merged on top (preview wins). The per-preview name
@@ -2179,8 +2189,13 @@ func previewRawValuesOverlay(app *domain.App, preview PreviewPublishSpec) map[st
 	// own preview band sits above.
 	overlay = deepMerge(overlay, deepCopyMap(preview.TemplatePreviewValues))
 	overlay = deepMerge(overlay, rawValuesOverlay(app, preview.BaseEnv))
+	previewALBHosts(overlay, app.Name, preview)
 	if ov, ok := app.Spec.EnvironmentDefaults[domain.PreviewOverrideKey]; ok && len(ov.RawValues) > 0 {
 		overlay = deepMerge(overlay, deepCopyMap(ov.RawValues))
+	}
+	if len(app.Spec.Components) == 1 {
+		scoped, _ := PreviewServiceValues(app, app.Spec.Components[0], preview)
+		overlay = deepMerge(overlay, scoped)
 	}
 	return overlay
 }
@@ -3179,8 +3194,11 @@ func (p *Publisher) publishOnePreview(ctx context.Context, repoDir string, app *
 		return err
 	}
 	app = withLayoutProject(app, native)
+	if err := p.prunePreviewClaims(repoDir, app, preview); err != nil {
+		return err
+	}
 	if app.Spec.IsComposed() {
-		return p.publishComposedPreviewFiles(ctx, repoDir, app, preview)
+		return p.publishComposedPreviewFiles(ctx, repoDir, app, preview, native)
 	}
 	return p.publishPreviewFiles(repoDir, app, preview)
 }
@@ -3256,6 +3274,14 @@ func (p *Publisher) publishPreviewFiles(repoDir string, app *domain.App, preview
 	// CD-bound images deploy the PR build even when the app's values carry a
 	// literal tag — see the same step in publishComposedPreviewFiles.
 	overlay = applyPreviewImageTag(overlay, appImageTagKeys(app.Spec.Images), preview.ImageTag)
+	service := app.Name
+	if len(app.Spec.Components) == 1 {
+		service = app.Spec.Components[0].Name
+	}
+	overlay, err = p.previewStorageValues(repoDir, app, preview, service, overlay)
+	if err != nil {
+		return err
+	}
 	pv := helmvalues.MapPlatformValuesForEnv(app, preview.PreviewName, domain.AppEnvPreview, preview.BaseDomain, preview.Namespace, "", previewOrgName, p.cfg.RoutingProfiles, nil, nil)
 	// Expose the per-PR tag as ((platform.imageTag)) for overlay/raw-values token
 	// interpolation, independent of the chart's image-mapping shape.
@@ -3345,12 +3371,12 @@ func (p *Publisher) publishPreviewFiles(repoDir string, app *domain.App, preview
 // publishComposedPreviewFiles renders a preview for a COMPOSED app: it writes
 // per-component preview values for only the components with preview enabled
 // (ComponentSpec.EnabledInPreview — web/worker by default; stateful DBs and
-// one-shot job/cron off unless explicitly on), one multi-source Application
+// one-shot job/cron off unless explicitly on), one Application per service
 // scoped to the ephemeral preview namespace (pinned image tag, NO Kargo), each
 // enabled stateful component as its own prune-disabled Application, plus the
 // app-wide preview ConfigMap/ExternalSecret (reused from the single-source
 // preview platform tree). Discovery is the static previews-composed root app.
-func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir string, app *domain.App, preview PreviewPublishSpec) error {
+func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir string, app *domain.App, preview PreviewPublishSpec, native string) error {
 	// Previews clone their base env, including its env-scoped template pins.
 	app = domain.AppForEnvTemplateVersions(app, preview.BaseEnv)
 	previewOrgName := p.cfg.OrgName
@@ -3370,11 +3396,24 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 
 	// Prune this app's existing preview trees first so a component that was
 	// disabled-in-preview (or removed) leaves no orphan values/manifest.
-	compValuesRoot := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, "components")
-	if err := os.RemoveAll(compValuesRoot); err != nil {
-		return fmt.Errorf("prune composed preview values: %w", err)
+	valuesDir := "components"
+	if native != "" || app.Spec.ServiceLayout {
+		valuesDir = "services"
+	}
+	for _, tree := range []string{"components", "services"} {
+		root := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, tree)
+		if err := os.RemoveAll(root); err != nil {
+			return fmt.Errorf("prune preview values: %w", err)
+		}
 	}
 	manifestDir := p.outputDir(repoDir, composedAppsDir, composedPreviewsSubdir, preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name)
+	// Keep a running combined Application until deletion: its cascading
+	// finalizer would otherwise prune resources adopted by the new owners.
+	_, previousErr := os.Stat(filepath.Join(manifestDir, "application.yaml"))
+	if previousErr != nil && !os.IsNotExist(previousErr) {
+		return previousErr
+	}
+	split := os.IsNotExist(previousErr)
 	if err := os.RemoveAll(manifestDir); err != nil {
 		return fmt.Errorf("prune composed preview manifests: %w", err)
 	}
@@ -3442,9 +3481,12 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 		if base, ok := app.Spec.EnvironmentDefaults[preview.BaseEnv]; ok && len(base.ComponentValues[c.Name]) > 0 {
 			overlay = deepMerge(overlay, deepCopyMap(base.ComponentValues[c.Name]))
 		}
+		previewALBHosts(overlay, app.ComponentRouteName(c), preview)
 		if len(previewBand.ComponentValues[c.Name]) > 0 {
 			overlay = deepMerge(overlay, deepCopyMap(previewBand.ComponentValues[c.Name]))
 		}
+		scoped, _ := PreviewServiceValues(app, c, preview)
+		overlay = deepMerge(overlay, scoped)
 		// The per-PR image tag reaches the chart two ways. Unbound images (sidecars,
 		// init containers) get it through the ((platform.imageTag)) token in the
 		// overlay (set on pv above). Every CD-BOUND image gets it written straight
@@ -3455,15 +3497,19 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 		// would render the base env's build. Mirrors the pin step in
 		// publishComposedAppFiles; empty ImageTag inherits the base env's tag.
 		overlay = applyPreviewImageTag(overlay, componentImageTagKeys(c.Images), preview.ImageTag)
+		overlay, err = p.previewStorageValues(repoDir, app, preview, c.Name, overlay)
+		if err != nil {
+			return err
+		}
 		hvBytes, err := marshalPassthroughValues(pv, overlay, preview.EnvVars)
 		if err != nil {
 			return fmt.Errorf("marshal preview values for component %s: %w", c.Name, err)
 		}
-		valuesAbs := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, "components", c.Name, "values.yaml")
+		valuesAbs := p.outputDir(repoDir, "previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, valuesDir, c.Name, "values.yaml")
 		if err := p.writeFile(valuesAbs, hvBytes); err != nil {
 			return err
 		}
-		componentValues[c.Name] = p.relativeOutputPath("previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, "components", c.Name, "values.yaml")
+		componentValues[c.Name] = p.relativeOutputPath("previews", preview.BaseEnv, app.ProjectName, preview.PreviewName, app.Name, valuesDir, c.Name, "values.yaml")
 	}
 
 	// Rendered Application(s), scoped to the preview namespace — a clone carrying
@@ -3483,12 +3529,22 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 			ComponentValues: componentValues,
 		}
 		if manifest := BuildComposedApplication(&previewApp, composedOpts); len(manifest.Spec.Sources) > 1 {
-			manifestBytes, err := yaml.Marshal(manifest)
-			if err != nil {
-				return fmt.Errorf("marshal composed preview Application: %w", err)
+			apps := []Application{*manifest}
+			if split {
+				var err error
+				apps, err = splitApplication(manifest)
+				if err != nil {
+					return err
+				}
 			}
-			if err := p.writeFile(filepath.Join(manifestDir, "application.yaml"), manifestBytes); err != nil {
-				return err
+			for i := range apps {
+				file := "application.yaml"
+				if service := apps[i].Metadata.Labels[serviceLabel]; service != "" {
+					file = service + "-" + file
+				}
+				if err := p.writeManifest(filepath.Join(manifestDir, file), &apps[i]); err != nil {
+					return err
+				}
 			}
 		}
 		for _, c := range previewApp.Spec.StatefulComponents() {
@@ -3564,6 +3620,7 @@ func (p *Publisher) ensureComposedPreviewsRoot(repoDir string) error {
 
 // PreviewPublishSpec carries the parameters for publishing a preview environment.
 type PreviewPublishSpec struct {
+	ClusterProfiles domain.RoutingProfiles
 	// PreviewName is the sanitized preview identifier (e.g. "pr-42").
 	PreviewName string
 	// BaseEnv is the stable env the preview clones (default the first stable env

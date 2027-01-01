@@ -222,9 +222,10 @@ func PlanLegacyImport(input LegacyImportInput) (ImportPlan, error) {
 				slug = app.Name
 			}
 			service := Service{ID: serviceID, ProjectID: id, Slug: slug, DisplayName: slug, Spec: ServiceSpec{
-				Template: template, Type: component.Type, Enabled: component.Enabled, Stateful: component.Stateful, ExposeMode: component.ExposeMode,
+				PreviewStorage: spec.PreviewStorage[component.Name],
+				Template:       template, Type: component.Type, Enabled: component.Enabled, Stateful: component.Stateful, ExposeMode: component.ExposeMode,
 				Configuration: Configuration{RawValues: component.Values}, InheritProjectVars: component.InheritAppVars, EnvVars: component.EnvVars, Images: component.Images,
-				PreviewEnabled: component.PreviewEnabled, ReleaseValidationEnabled: component.ReleaseValidationEnabled, ReleaseValidationDataPolicy: component.ReleaseValidationDataPolicy,
+				PreviewOverrides: component.PreviewOverrides, PreviewEnabled: component.PreviewEnabled, ReleaseValidationEnabled: component.ReleaseValidationEnabled, ReleaseValidationDataPolicy: component.ReleaseValidationDataPolicy,
 				EnvironmentOverrides: map[string]ServiceEnvironmentOverride{},
 			}}
 			if !composed {

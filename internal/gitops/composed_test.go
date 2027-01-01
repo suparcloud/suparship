@@ -2748,28 +2748,28 @@ func TestComposedPreview_OnlyEnabledComponents(t *testing.T) {
 		}
 	}
 
-	// The composed preview Application manifest exists with sources only for the
-	// enabled components (appvalues ref + backend + worker = 3).
-	manifestPath := filepath.Join(dir, "_composed-apps", "_previews", "staging", "voiceai", "pr-42", "telephony", "application.yaml")
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read composed preview Application: %v", err)
-	}
-	var manifest gitops.Application
-	if err := yaml.Unmarshal(raw, &manifest); err != nil {
-		t.Fatalf("unmarshal Application: %v", err)
-	}
-	if len(manifest.Spec.Sources) != 3 {
-		t.Errorf("preview Application Sources = %d, want 3 (appvalues + backend + worker)", len(manifest.Spec.Sources))
-	}
-	if manifest.Spec.Destination.Namespace != "voiceai-telephony-preview-pr-42" {
-		t.Errorf("preview destination namespace = %q, want the preview ns", manifest.Spec.Destination.Namespace)
-	}
-	// No Kargo authorized-stage annotation (previews are pinned, not promoted).
-	if _, ok := manifest.Metadata.Annotations["kargo.akuity.io/authorized-stage"]; ok {
-		t.Error("preview Application must NOT carry a Kargo authorized-stage annotation")
-	}
+	for _, service := range []string{"backend", "worker"} {
+		manifestPath := filepath.Join(dir, "_composed-apps", "_previews", "staging", "voiceai", "pr-42", "telephony", service+"-application.yaml")
+		raw, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatalf("read composed preview Application: %v", err)
+		}
+		var manifest gitops.Application
+		if err := yaml.Unmarshal(raw, &manifest); err != nil {
+			t.Fatalf("unmarshal Application: %v", err)
+		}
+		if len(manifest.Spec.Sources) != 2 || manifest.Metadata.Name != "telephony-pr-42-"+service {
+			t.Errorf("unexpected preview %s with %d sources", manifest.Metadata.Name, len(manifest.Spec.Sources))
+		}
+		if manifest.Spec.Destination.Namespace != "voiceai-telephony-preview-pr-42" {
+			t.Errorf("preview destination namespace = %q, want the preview ns", manifest.Spec.Destination.Namespace)
+		}
+		// No Kargo authorized-stage annotation (previews are pinned, not promoted).
+		if _, ok := manifest.Metadata.Annotations["kargo.akuity.io/authorized-stage"]; ok {
+			t.Error("preview Application must NOT carry a Kargo authorized-stage annotation")
+		}
 
+	}
 	// The static previews-composed root app is written for discovery.
 	if _, err := os.Stat(filepath.Join(dir, "_infra", "previews-composed-appset.yaml")); err != nil {
 		t.Errorf("previews-composed root app missing: %v", err)
@@ -3005,5 +3005,89 @@ func TestWorkspaceApplicationsPerService(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "application.yaml")); !os.IsNotExist(err) {
 		t.Fatal("unexpected combined application")
+	}
+}
+
+func TestPreviewNativeServiceRouting(t *testing.T) {
+	dir := t.TempDir()
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{RepoURL: "https://git/repo.git", ArgoCDRepoURL: "https://git/repo.git", TemplateLoader: keyedTemplateLoader{"web-service": "web"}, SyncAutomated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	layouts := filepath.Join(dir, ".suparship", "layouts")
+	if err := os.MkdirAll(layouts, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layouts, "crm-v2.json"), []byte(`{"workspace":true,"isolated":true,"target":"crm-v2","sourceScope":"crm-v2","project":"crm-v2"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	app := &domain.App{Name: "crm-v2", ProjectName: "crm-v2", Spec: domain.AppSpec{Composed: true, PreviewsEnabled: true, Components: []domain.ComponentSpec{{Name: "web", Type: domain.ComponentWeb, Enabled: true, Template: &domain.AppTemplateRef{Name: "web-service"}, Values: map[string]any{"albIngress": map[string]any{"enabled": true, "hosts": []any{"staging.example.com", "*.staging.example.com"}}}}}}}
+	spec := gitops.PreviewPublishSpec{PreviewName: "pr-6269", BaseEnv: "staging", BaseDomain: "aws.example.com", Namespace: "crm-v2-previews", ClusterServer: "https://eks"}
+	if err := p.PublishPreviewForTest(dir, app, spec); err != nil {
+		t.Fatal(err)
+	}
+	const root = "staging/crm-v2/pr-6269/crm-v2/"
+	const values = "previews/" + root + "services/web/values.yaml"
+	data, err := os.ReadFile(filepath.Join(dir, values))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "pr-6269.crm-v2-web.preview.aws.example.com") || strings.Contains(string(data), "staging.example.com") {
+		t.Fatal(string(data))
+	}
+	manifest, err := os.ReadFile(filepath.Join(dir, "_composed-apps/_previews", root, "web-application.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "$appvalues/"+values) {
+		t.Fatal(string(manifest))
+	}
+}
+
+func TestPreviewServiceOverrides(t *testing.T) {
+	p, err := gitops.NewPublisher(gitops.PublisherConfig{RepoURL: "https://git/repo.git", ArgoCDRepoURL: "https://git/repo.git", TemplateLoader: keyedTemplateLoader{"web-service": "web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := domain.ComponentSpec{Name: "web", Type: domain.ComponentWeb, Enabled: true, Template: &domain.AppTemplateRef{Name: "web-service"}, Values: map[string]any{"albIngress": map[string]any{"enabled": true}}, PreviewOverrides: map[string]domain.PreviewOverride{"staging": {Values: map[string]any{"albIngress": map[string]any{"enabled": false}, "routes": []any{map[string]any{"name": "internal", "host": "((platform.routingHost))"}}, "replicaCount": 1}, Vars: map[string]string{"LOG_LEVEL": "debug", "KEEP": "retained"}}}}
+	app := &domain.App{Name: "crm", ProjectName: "crm", Spec: domain.AppSpec{Composed: true, PreviewsEnabled: true, Components: []domain.ComponentSpec{web}}}
+	for _, base := range []string{"staging", "prod"} {
+		dir := t.TempDir()
+		app.RenderingPreview = nil
+		if base == "staging" {
+			app.RenderingPreview = &domain.PreviewLease{Overrides: map[string]domain.PreviewOverride{"web": {Values: map[string]any{"replicaCount": 2}, Vars: map[string]string{"LOG_LEVEL": "trace"}}}}
+		}
+		spec := gitops.PreviewPublishSpec{PreviewName: "pr-1", BaseEnv: base, BaseDomain: "aws.example.com", Namespace: "crm-previews", ClusterServer: "https://eks"}
+		if err := p.PublishPreviewForTest(dir, app, spec); err != nil {
+			t.Fatal(err)
+		}
+		manifestDir := filepath.Join(dir, "_composed-apps", "_previews", base, "crm/pr-1/crm")
+		data, err := os.ReadFile(filepath.Join(manifestDir, "web-application.yaml"))
+		if err != nil || !strings.Contains(string(data), "name: crm-pr-1-web") {
+			t.Fatalf("single preview service manifest: %v %s", err, data)
+		}
+		if _, err := os.Stat(filepath.Join(manifestDir, "application.yaml")); !os.IsNotExist(err) {
+			t.Fatal("unexpected combined application", err)
+		}
+		root := filepath.Join("previews", base, "crm/pr-1/crm")
+		values, err := os.ReadFile(filepath.Join(dir, root, "components/web/values.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(filepath.Join(dir, "_app-resources", root, "component-web-configmap.yaml"))
+		if base == "prod" {
+			if !os.IsNotExist(err) || strings.Contains(string(values), "routes:") || !strings.Contains(string(values), "enabled: true") {
+				t.Fatalf("leaked %s %s", values, config)
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(string(config), "trace") || !strings.Contains(string(config), "retained") {
+			t.Fatalf("%v %s", err, config)
+		}
+		for _, want := range []string{"enabled: false", "pr-1.crm-web.preview.aws.example.com", "replicaCount: 2"} {
+			if !strings.Contains(string(values), want) {
+				t.Fatalf("missing %s in %s", want, values)
+			}
+		}
 	}
 }

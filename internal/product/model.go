@@ -52,6 +52,7 @@ type Service struct {
 // ServiceSpec describes one chart and its configuration. Legacy chart value
 // shapes and variable selection are retained until the chart is migrated.
 type ServiceSpec struct {
+	PreviewStorage              []domain.PreviewMount                 `json:"previewStorage,omitempty"`
 	Template                    domain.AppTemplateRef                 `json:"template"`
 	Type                        domain.ComponentType                  `json:"type,omitempty"`
 	Enabled                     bool                                  `json:"enabled"`
@@ -61,6 +62,7 @@ type ServiceSpec struct {
 	InheritProjectVars          *bool                                 `json:"inheritProjectVars,omitempty"`
 	EnvVars                     []domain.ComponentEnvVar              `json:"envVars,omitempty"`
 	Images                      []domain.ComponentImage               `json:"images,omitempty"`
+	PreviewOverrides            map[string]domain.PreviewOverride     `json:"previewOverrides,omitempty"`
 	PreviewEnabled              *bool                                 `json:"previewEnabled,omitempty"`
 	ReleaseValidationEnabled    *bool                                 `json:"releaseValidationEnabled,omitempty"`
 	ReleaseValidationDataPolicy string                                `json:"releaseValidationDataPolicy,omitempty"`

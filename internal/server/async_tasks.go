@@ -207,11 +207,15 @@ func wantAsync(r *http.Request) bool {
 func dispatchOp(w http.ResponseWriter, r *http.Request, async *asyncRunner, kind, project string, op asyncOp) {
 	if async != nil && wantAsync(r) {
 		// Preserve the authorized adapter selection without inheriting the HTTP lifetime.
-		original := op
-		if kube.IsWorkspaceWrite(r.Context()) {
-			op = func(ctx context.Context) (int, any, error) { return original(kube.WorkspaceWrite(ctx)) }
-		}
-		async.accept(w, kind, project, op)
+		workspace := kube.IsWorkspaceWrite(r.Context())
+		actor := notificationActor(r.Context())
+		async.accept(w, kind, project, func(ctx context.Context) (int, any, error) {
+			if workspace {
+				ctx = kube.WorkspaceWrite(ctx)
+			}
+			// Preserve attribution for preview leases without retaining credentials.
+			return op(context.WithValue(ctx, asyncActorKey{}, actor))
+		})
 		return
 	}
 	status, result, err := op(r.Context())

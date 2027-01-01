@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -349,7 +350,7 @@ type AppPreviewDeleter interface {
 }
 
 // DeleteAppPreview delegates to the held publisher when it implements
-// AppPreviewDeleter; otherwise it is a no-op. This lets PublisherHolder satisfy
+// AppPreviewDeleter. Keep the record retryable during publisher outages. This satisfies
 // AppPreviewDeleter without widening the GitOpsPublisher interface.
 func (h *PublisherHolder) DeleteAppPreview(ctx context.Context, projectName, previewName, appName, baseEnv string) error {
 	h.mu.RLock()
@@ -358,7 +359,7 @@ func (h *PublisherHolder) DeleteAppPreview(ctx context.Context, projectName, pre
 	if d, ok := p.(AppPreviewDeleter); ok {
 		return d.DeleteAppPreview(ctx, projectName, previewName, appName, baseEnv)
 	}
-	return nil
+	return fmt.Errorf("preview cleanup publisher unavailable")
 }
 
 // AppDriftDetector reports the gitops files of an app that differ from what
@@ -755,6 +756,18 @@ func (s *Server) StartCDNotificationLoop(ctx context.Context, interval time.Dura
 		return
 	}
 	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			s.appHandler.runPreviewLeases(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		s.appHandler.runCDNotificationsOnce(ctx)
@@ -906,6 +919,7 @@ func New(cfg Config) *Server {
 				rh.appHandler.logsProvider = cfg.LogsProvider
 				cfg.Logger.Info("app logs endpoint enabled")
 			}
+			rh.appHandler.clusterStore = cfg.ClusterStore
 			if cfg.ClusterPool != nil {
 				rh.appHandler.clusterPool = cfg.ClusterPool
 				cfg.Logger.Info("workload-cluster routing enabled — live status + logs read from each env's workload cluster")
@@ -1411,4 +1425,18 @@ func (h *PublisherHolder) ProjectCleanup(ctx context.Context, name, action, revi
 		return gitops.DeletionPlan{}, fmt.Errorf("publisher does not support safe cleanup")
 	}
 	return cleaner.ProjectCleanup(ctx, name, action, revision)
+}
+
+type sharedPublisher interface {
+	PublishSharedBinding(context.Context, string, *corev1.PersistentVolume, *corev1.PersistentVolumeClaim) error
+}
+
+func (h *PublisherHolder) PublishSharedBinding(ctx context.Context, ref string, pv *corev1.PersistentVolume, pvc *corev1.PersistentVolumeClaim) error {
+	h.mu.RLock()
+	p, ok := h.p.(sharedPublisher)
+	h.mu.RUnlock()
+	if !ok {
+		return errors.New("GitOps publisher unavailable")
+	}
+	return p.PublishSharedBinding(ctx, ref, pv, pvc)
 }

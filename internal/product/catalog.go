@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"errors"
 	"slices"
+
+	"github.com/suparcloud/suparship/internal/domain"
 )
 
 // CatalogProject and CatalogService omit charts, configuration, secret
@@ -19,6 +21,7 @@ type CatalogProject struct {
 	Services      []CatalogService `json:"services"`
 }
 type CatalogService struct {
+	PreviewEnabled  bool   `json:"previewEnabled"`
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Kind            string `json:"kind"`
@@ -42,7 +45,8 @@ func Catalog(plan ImportPlan) []CatalogProject {
 		view := CatalogProject{ID: p.ID, Name: p.Slug, DisplayName: p.DisplayName, SourceProject: source.Scope, SourceApp: source.App, Services: []CatalogService{}}
 		for _, s := range plan.Services {
 			if s.ProjectID == p.ID {
-				view.Services = append(view.Services, CatalogService{ID: s.ID, Name: s.Slug, Kind: cmp.Or(string(s.Spec.Type), "workload"), SourceComponent: aliases[s.ID].Component, Enabled: s.Spec.Enabled, Stateful: s.Spec.Stateful})
+				component := domain.ComponentSpec{Template: &s.Spec.Template, Type: s.Spec.Type, Stateful: s.Spec.Stateful, PreviewEnabled: s.Spec.PreviewEnabled}
+				view.Services = append(view.Services, CatalogService{ID: s.ID, PreviewEnabled: p.PreviewsEnabled && component.EnabledInPreview(), Name: s.Slug, Kind: cmp.Or(string(s.Spec.Type), "workload"), SourceComponent: aliases[s.ID].Component, Enabled: s.Spec.Enabled, Stateful: s.Spec.Stateful})
 			}
 		}
 		slices.SortFunc(view.Services, func(a, b CatalogService) int { return cmp.Compare(a.Name, b.Name) })

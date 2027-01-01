@@ -551,3 +551,26 @@ type AIConfig struct {
 	Provider      string `yaml:"provider" json:"provider"`
 	CredentialRef string `yaml:"credentialRef" json:"credentialRef"`
 }
+
+// PreviewTarget selects one workload cluster for both claim discovery and GitOps.
+// Keep the active cluster when the project inherits the environment defaults.
+func (o *Org) PreviewTarget(app *domain.App, base string) (string, error) {
+	for _, e := range o.Environments {
+		if e.Name != base {
+			continue
+		}
+		sel := app.Spec.EnvironmentDefaults[base].TargetClusters
+		if len(sel) == 0 {
+			return e.EffectiveClusterRef(), nil
+		}
+		targets := domain.ResolveAppClusterTargets(sel, nil, e.ClusterRefs)
+		if len(targets) == 1 && len(sel) == 1 {
+			return targets[0], nil
+		}
+		if slices.Contains(targets, e.EffectiveClusterRef()) {
+			return e.EffectiveClusterRef(), nil
+		}
+		return "", fmt.Errorf("cannot select a single preview cluster for %s from %v", base, sel)
+	}
+	return "", fmt.Errorf("unknown preview base environment %s", base)
+}

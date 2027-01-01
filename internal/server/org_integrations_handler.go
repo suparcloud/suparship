@@ -34,19 +34,22 @@ type GitHubIntegrationDTO struct {
 	TokenConfigured   bool    `json:"tokenConfigured"`
 }
 type OrgIntegrationsDTO struct {
-	Slack  SlackIntegrationDTO  `json:"slack"`
-	GitHub GitHubIntegrationDTO `json:"github"`
+	PreviewPolicy rbac.PreviewPolicy   `json:"previewPolicy"`
+	Slack         SlackIntegrationDTO  `json:"slack"`
+	GitHub        GitHubIntegrationDTO `json:"github"`
 }
 type putOrgIntegrationsRequest struct {
-	Slack  *SlackIntegrationDTO  `json:"slack"`
-	GitHub *GitHubIntegrationDTO `json:"github"`
+	PreviewPolicy *rbac.PreviewPolicy   `json:"previewPolicy"`
+	Slack         *SlackIntegrationDTO  `json:"slack"`
+	GitHub        *GitHubIntegrationDTO `json:"github"`
 }
 
 func integrationDTO(cfg rbac.OrgIntegrations, legacy map[string][]byte) OrgIntegrationsDTO {
 	delay := int(deploymentAlertDelay(nil, cfg.Slack).Minutes())
 	return OrgIntegrationsDTO{
-		Slack:  SlackIntegrationDTO{DeploymentAlertDelayMinutes: &delay, Enabled: cfg.Slack.Enabled, DefaultChannel: cfg.Slack.DefaultChannel, NotifyOnSuccess: cfg.Slack.NotifyOnSuccess, TokenConfigured: cfg.Slack.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["slackBotToken"]) > 0)},
-		GitHub: GitHubIntegrationDTO{Enabled: cfg.GitHub.Enabled, DefaultRepository: cfg.GitHub.DefaultRepository, TokenConfigured: cfg.GitHub.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["githubToken"]) > 0)},
+		PreviewPolicy: cfg.PreviewPolicy.Defaults(),
+		Slack:         SlackIntegrationDTO{DeploymentAlertDelayMinutes: &delay, Enabled: cfg.Slack.Enabled, DefaultChannel: cfg.Slack.DefaultChannel, NotifyOnSuccess: cfg.Slack.NotifyOnSuccess, TokenConfigured: cfg.Slack.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["slackBotToken"]) > 0)},
+		GitHub:        GitHubIntegrationDTO{Enabled: cfg.GitHub.Enabled, DefaultRepository: cfg.GitHub.DefaultRepository, TokenConfigured: cfg.GitHub.CredentialRef != "" || (!cfg.CredentialsMigrated && len(legacy["githubToken"]) > 0)},
 	}
 }
 
@@ -95,6 +98,10 @@ func (rh *rbacHandler) handlePutOrgIntegrations(w http.ResponseWriter, r *http.R
 		return
 	}
 	cfg := org.Integrations
+	if req.PreviewPolicy != nil && !req.PreviewPolicy.Valid() {
+		writeJSON(w, 422, errorResponse{Error: "Preview hours must satisfy 1 ≤ default ≤ maximum ≤ 8760"})
+		return
+	}
 	var slackToken, githubToken *string
 	if req.Slack != nil {
 		cfg.Slack.Enabled = req.Slack.Enabled
@@ -187,6 +194,9 @@ func (rh *rbacHandler) handlePutOrgIntegrations(w http.ResponseWriter, r *http.R
 			return fmt.Errorf("secret backend changed during credential update")
 		}
 		next := fresh.Integrations
+		if req.PreviewPolicy != nil {
+			next.PreviewPolicy = *req.PreviewPolicy
+		}
 		if req.Slack != nil {
 			next.Slack.Enabled = req.Slack.Enabled
 			next.Slack.DefaultChannel = req.Slack.DefaultChannel

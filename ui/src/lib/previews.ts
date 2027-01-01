@@ -69,7 +69,7 @@ export function projectPreviewPath(id: string) {
 }
 
 export function listProjectPreviews(id: string) {
-  return readV2<{previews: AppPreviewSummary[]}>(projectPreviewPath(id));
+  return readV2<{previews: AppPreviewSummary[]; policy?: {defaultHours:number; maxHours:number}}>(projectPreviewPath(id));
 }
 
 export function createProjectPreview(id: string, req: CreateAppPreviewRequest) {
@@ -78,4 +78,8 @@ export function createProjectPreview(id: string, req: CreateAppPreviewRequest) {
 
 export function deleteProjectPreview(id: string, name: string) {
   return writeV2<void>(projectPreviewPath(id) + "/" + encodeURIComponent(name), "DELETE");
+}
+
+export function extendProjectPreview(id: string, name: string, duration: string) {
+  return writeV2<AppPreviewSummary>(projectPreviewPath(id) + "/" + encodeURIComponent(name) + "/extend", "POST", { duration });
 }

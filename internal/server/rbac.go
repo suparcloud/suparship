@@ -449,8 +449,13 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 			mux.HandleFunc(route, rh.auth.requireAuth(rh.handleProductCatalog))
 		}
 		mux.HandleFunc("GET /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleViewer, rh.appHandler.handleListAppPreviews))
+		mux.HandleFunc("GET /api/v2/projects/{projectID}/preview-storage", rh.projectPreviews(rbac.RoleProjectAdmin, rh.discoverSharedStorage))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/preview-storage/approve", rh.projectPreviews(rbac.RoleProjectAdmin, rh.requireOrgAdmin(rh.appHandler.approveSharedStorage)))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/preview-storage", rh.projectPreviews(rbac.RoleProjectAdmin, rh.appHandler.handlePreviewStorage))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/services/{serviceID}/preview-settings", rh.projectPreviews(rbac.RoleProjectAdmin, rh.appHandler.handleServicePreviewSettings))
 		mux.HandleFunc("POST /api/v2/projects/{projectID}/previews", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleCreateAppPreview))
 		mux.HandleFunc("DELETE /api/v2/projects/{projectID}/previews/{name}", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleDeleteAppPreview))
+		mux.HandleFunc("POST /api/v2/projects/{projectID}/previews/{name}/extend", rh.projectPreviews(rbac.RoleDeveloper, rh.appHandler.handleExtendPreview))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps", viewProject(rh.reads.wrap(rh.appHandler.handleListApps)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}", viewProject(rh.reads.wrap(rh.appHandler.handleGetApp)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}/argocd-links", viewProject(rh.appHandler.handleArgoLinks))
@@ -465,8 +470,10 @@ func (rh *rbacHandler) registerRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments", viewProject(rh.reads.wrap(rh.appHandler.handleListAppEnvironments)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/environments/{env}", viewProject(rh.reads.wrap(rh.appHandler.handleGetAppEnvironment)))
 		mux.HandleFunc("GET /api/v1/projects/{project}/apps/{app}/previews", viewProject(rh.appHandler.handleListAppPreviews))
+		rh.appHandler.authorizeOverride = rh.authorizeProject
 		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews", devProject(rh.appHandler.handleCreateAppPreview))
 		mux.HandleFunc("DELETE /api/v1/projects/{project}/apps/{app}/previews/{name}", devProject(rh.appHandler.handleDeleteAppPreview))
+		mux.HandleFunc("POST /api/v1/projects/{project}/apps/{app}/previews/{name}/extend", devProject(rh.appHandler.handleExtendPreview))
 		if handle := rh.appHandler.releaseRunner; handle != nil {
 			const runner = "/api/v1/projects/{project}/apps/{app}/runner"
 			mux.HandleFunc("GET "+runner, viewProject(handle))

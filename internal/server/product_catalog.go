@@ -134,6 +134,14 @@ func (rh *rbacHandler) projectPreviews(role rbac.Role, next http.HandlerFunc) ht
 			}
 			r.SetPathValue("project", p.SourceProject)
 			r.SetPathValue("app", p.SourceApp)
+			if id := r.PathValue("serviceID"); id != "" {
+				service, err := product.FindService(p, id)
+				if err != nil || service.ID != id {
+					writeJSON(w, 404, errorResponse{Error: "service not found"})
+					return
+				}
+				r.SetPathValue("sourceComponent", service.SourceComponent)
+			}
 			rh.authorizeProject(role, p.SourceProject, next, w, r.WithContext(kube.WorkspaceWrite(r.Context())))
 			return
 		}

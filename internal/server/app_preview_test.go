@@ -52,7 +52,7 @@ func previewsDisabledAppForProject(projectName string) *domain.App {
 // newTestAppPreviewMux wires a mux with appHandler and returns the mux,
 // authHandler, and store. projectName is used to pre-initialise the project
 // bucket so addApp does not panic.
-func newTestAppPreviewMux(projectName string) (*http.ServeMux, *authHandler, *memAppStore) {
+func newTestAppPreviewMux(projectName string, runners ...*asyncRunner) (*http.ServeMux, *authHandler, *memAppStore) {
 	mux := http.NewServeMux()
 
 	ah := &authHandler{
@@ -70,6 +70,9 @@ func newTestAppPreviewMux(projectName string) (*http.ServeMux, *authHandler, *me
 		auth:       ah,
 		orgStore:   &staticOrgProvider{org: testRBACOrg()},
 		appHandler: newAppHandler(store, nil, nil, nil),
+	}
+	if len(runners) > 0 {
+		rh.appHandler.async = runners[0]
 	}
 	rh.registerRoutes(mux)
 

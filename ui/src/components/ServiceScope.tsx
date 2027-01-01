@@ -1,4 +1,5 @@
 export type ServiceScopeOptions = {
+  settings: (environment: string) => import("react").ReactNode;
   component: string;
   title: string;
   clusters: (environment: string) => string[];

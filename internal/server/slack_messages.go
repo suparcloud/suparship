@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
+
 	"strings"
 
 	"github.com/suparcloud/suparship/internal/domain"
@@ -31,25 +31,6 @@ func slackText(text string, limit int) map[string]any {
 		text = "—"
 	}
 	return map[string]any{"type": "plain_text", "text": text, "emoji": true}
-}
-
-func slackStatus(event cdNotification) string {
-	noun := "Deployment"
-	if strings.HasPrefix(event.ContextID, "configuration/") || event.Kind == "configuration-requested" {
-		noun = "Configuration rollout"
-	}
-	switch event.Kind {
-	case "configuration-requested":
-		return "🚀 Configuration update requested"
-	case "failure":
-		return "⚠️ " + noun + " needs attention"
-	case "success":
-		return "✅ " + noun + " healthy"
-	case "recovery":
-		return "✅ " + noun + " recovered"
-	default:
-		return "🔄 " + noun + " update"
-	}
 }
 
 func notificationAppLabel(app *domain.App) string {
@@ -80,7 +61,7 @@ func (line *slackLine) add(value, style string) {
 
 func slackPayload(app *domain.App, event cdNotification, channel string) map[string]any {
 	var line slackLine
-	line.add(slackStatus(event), "bold")
+	line.add(notificationStatus(event), "bold")
 	line.add(" · ", "")
 	line.add(notificationAppLabel(app), "bold")
 	if event.Environment != "" {
@@ -92,9 +73,17 @@ func slackPayload(app *domain.App, event cdNotification, channel string) map[str
 		line.add(event.Tag, "code")
 	}
 	if event.PullRequest > 0 {
-		line.add(fmt.Sprintf(" · PR #%d", event.PullRequest), "")
+		line.add(" · ", "")
+		label := fmt.Sprintf("PR #%d", event.PullRequest)
+		if repo := app.Spec.GitHubRepository; repo != "" && validateIntegrationDestinations("", repo) == nil {
+			href := fmt.Sprintf("https://github.com/%s/pull/%d", repo, event.PullRequest)
+			line.elements = append(line.elements, map[string]any{"type": "link", "url": href, "text": label})
+			line.preview.WriteString(label + " (" + href + ")")
+		} else {
+			line.add(label, "")
+		}
 	}
-	if event.Actor != "" && event.Actor != "System" {
+	if event.Actor != "" && event.Actor != "System" && event.Removal == nil {
 		line.add(" · Initiated by: ", "")
 		line.add(event.Actor, "italic")
 	}
@@ -119,18 +108,21 @@ func slackPayload(app *domain.App, event cdNotification, channel string) map[str
 			}
 		}
 	}
+	for _, step := range previewSteps(event) {
+		line.add("\n"+step.label+" · ", "")
+		line.add(step.duration, "bold")
+	}
+	if r := event.Removal; r != nil {
+		line.add("\nRemoved by "+event.Actor+" · "+r.Finished.UTC().Format("02 Jan 2006 15:04 UTC"), "")
+		if len(r.Services) > 0 {
+			line.add("\nServices · "+strings.Join(r.Services, ", "), "")
+		}
+	}
 	text := line.preview.String()
 	blocks := []any{map[string]any{"type": "rich_text", "elements": []any{map[string]any{"type": "rich_text_section", "elements": line.elements}}}}
 	var actions []any
-	for _, raw := range event.URLs {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || len(raw) > 3000 {
-			continue
-		}
-		label := "Open link"
-		if strings.HasPrefix(event.ContextID, "configuration/") {
-			label = "Open app"
-		}
+	for _, link := range notificationLinks(event) {
+		label, raw := link.label, link.href
 		actions = append(actions, map[string]any{"type": "button", "text": slackText(label, 75), "url": raw, "action_id": fmt.Sprintf("notification_link_%d", len(actions))})
 		text += "\n" + raw
 		if len(actions) == 3 {

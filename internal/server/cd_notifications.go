@@ -23,6 +23,11 @@ import (
 type previewPullRequestKey struct{}
 
 type cdNotification struct {
+	ObservedAt *time.Time              `json:",omitempty"`
+	Timeline   *domain.PreviewTimeline `json:",omitempty"`
+	Removal    *previewRemoval         `json:",omitempty"`
+
+	PreviewCreatedAt                *time.Time `json:",omitempty"`
 	Kind, Environment, Tag, Message string
 	SlackDetail                     string `json:",omitempty"`
 	ContextID                       string
@@ -85,17 +90,7 @@ func (ah *appHandler) notifyCD(ctx context.Context, app *domain.App, event cdNot
 }
 
 func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIntegrations, creds map[string][]byte, app *domain.App, event cdNotification) error {
-	text := "Suparship: " + notificationAppLabel(app)
-	if event.Environment != "" {
-		text += " · " + event.Environment
-	}
-	text += "\n" + event.Message
-	if event.Tag != "" {
-		text += "\nImage tag: " + event.Tag
-	}
-	for _, u := range event.URLs {
-		text += "\n" + u
-	}
+	app = notificationApp(app, cfg.GitHub.DefaultRepository)
 	var failed []error
 	if shouldNotifySlack(cfg.Slack, event) {
 		channel := app.Spec.SlackChannel
@@ -111,14 +106,11 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 	}
 	if cfg.GitHub.Enabled && event.PullRequest > 0 {
 		repository := app.Spec.GitHubRepository
-		if repository == "" {
-			repository = cfg.GitHub.DefaultRepository
-		}
 		if repository != "" && len(creds["githubToken"]) > 0 {
 			if validateIntegrationDestinations("", repository) != nil {
 				failed = append(failed, fmt.Errorf("invalid GitHub repository"))
 			} else {
-				if err := upsertPreviewComment(ctx, client, repository, string(creds["githubToken"]), app, event, text); err != nil {
+				if err := upsertPreviewComment(ctx, client, repository, string(creds["githubToken"]), app, event); err != nil {
 					failed = append(failed, err)
 				}
 			}
@@ -131,7 +123,7 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 }
 
 func shouldNotifySlack(cfg rbac.SlackIntegration, event cdNotification) bool {
-	return cfg.Enabled && ((event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
+	return cfg.Enabled && (event.Kind == "preview-deleted" && event.Removal != nil || event.Kind == "preview-warning" || (event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
 }
 
 func postNotification(ctx context.Context, client *http.Client, endpoint, token string, payload any) ([]byte, error) {
@@ -211,10 +203,26 @@ func waitNotification(ctx context.Context, delay time.Duration) error {
 
 // The marker survives server restarts, so updates edit one comment per preview.
 // Requests use only fixed GitHub API destinations and validated repository names.
-func upsertPreviewComment(ctx context.Context, client *http.Client, repository, token string, app *domain.App, event cdNotification, text string) error {
+func upsertPreviewComment(ctx context.Context, client *http.Client, repository, token string, app *domain.App, event cdNotification) error {
 	marker := fmt.Sprintf("<!-- suparship-preview:%s/%s/%s -->", app.ProjectName, app.Name, event.Environment)
-	// Render untrusted values as code, avoiding mentions and Markdown injection.
-	body := marker + "\n```text\n" + strings.ReplaceAll(text, "`", "'") + "\n```"
+	if created := event.PreviewCreatedAt; created != nil {
+		// Recreating a preview on the same PR starts a new timeline entry.
+		marker = fmt.Sprintf("<!-- suparship-preview:%s/%s/%s/%s -->", app.ProjectName, app.Name, event.Environment, created.UTC().Format(time.RFC3339Nano))
+	} else if event.Kind == "preview-warning" {
+		marker = fmt.Sprintf("<!-- suparship-warning:%s/%s/%s/%s -->", app.ProjectName, app.Name, event.Environment, event.ContextID)
+	}
+	if event.Kind == "preview-deleted" {
+		event.URLs = nil
+		// Keep the deployment record intact, including its original links.
+		marker = strings.Replace(marker, "suparship-preview:", "suparship-removed:", 1)
+		event.Timeline = nil
+		event.Message = ""
+	}
+	return writePreviewComment(ctx, client, repository, token, event.PullRequest, marker, githubNotification(app, event))
+}
+
+func writePreviewComment(ctx context.Context, client *http.Client, repository, token string, pr int, marker, text string) error {
+	body := marker + "\n" + text
 	// A public marker alone is not proof of ownership: PR participants can copy
 	// it. Only update comments belonging to the configured integration account.
 	identityJSON, err := notificationRequest(ctx, client, http.MethodGet, "https://api.github.com/user", token, nil)
@@ -227,7 +235,7 @@ func upsertPreviewComment(ctx context.Context, client *http.Client, repository, 
 	if json.Unmarshal(identityJSON, &identity) != nil || identity.ID <= 0 {
 		return fmt.Errorf("invalid GitHub integration identity")
 	}
-	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/issues/%d/comments", repository, event.PullRequest)
+	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/issues/%d/comments", repository, pr)
 	for page := 1; page <= 10; page++ {
 		data, err := notificationRequest(ctx, client, http.MethodGet, fmt.Sprintf("%s?per_page=100&page=%d", endpoint, page), token, nil)
 		if err != nil {

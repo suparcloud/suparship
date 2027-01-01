@@ -384,3 +384,15 @@ func TestSlackDeploymentStyles(t *testing.T) {
 		t.Fatalf("missing styles %v", want)
 	}
 }
+
+func TestPreviewRemovalPostsSeparately(t *testing.T) {
+	ah, app, calls := slackFixture(t)
+	event := cdNotification{Environment: "pr-6269", PullRequest: 6269, Kind: "success", ContextID: "deployment/first"}
+	sendThreadEvent(t, ah, app, "CONE", event)
+	event.Kind = "preview-deleted"
+	event.Removal = &previewRemoval{}
+	sendThreadEvent(t, ah, app, "CONE", event)
+	if len(*calls) != 2 || (*calls)[1].payload["thread_ts"] != nil || !strings.Contains(fmt.Sprint((*calls)[1].payload["text"]), "Preview removed") {
+		t.Fatal(*calls)
+	}
+}

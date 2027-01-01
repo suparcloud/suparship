@@ -69,6 +69,13 @@ func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObs
 	if ov, ok := app.Spec.EnvironmentDefaults[env.EnvName]; ok && ov.Deploy != nil && !*ov.Deploy {
 		failed = false
 	}
+	timeline := previewTimeline(env)
+	suffix := ""
+	if timeline != nil {
+		healthy = healthy && timeline.ReadyAt != nil
+		failed = failed || timeline.FailedAt != nil
+		suffix = fmt.Sprintf("/%d/%t/%t/%s", timeline.RequestedAt.UnixNano(), timeline.SyncedAt != nil, timeline.ReadyAt != nil, timeline.Failure)
+	}
 	message := "Deployment is reconciling; waiting for ArgoCD sync and ready workloads."
 	if healthy {
 		message = "Deployment is healthy."
@@ -97,10 +104,16 @@ func runtimeCDObservation(app *domain.App, env *domain.AppEnvironment) cdLiveObs
 		detail += " · " + notificationDetail(env.Status.Diagnostics[0].Title)
 	}
 	event := cdNotification{SlackDetail: detail, Environment: env.EnvName, Tag: tag, PullRequest: env.PullRequest, URLs: env.URLs, Message: message}
+	deployed := env.Status.LastDeployed
 	if env.EnvType == domain.AppEnvPreview {
+		// Preview attempts are identified by the timeline or legacy release tag.
+		deployed = ""
 		event.Kind = "preview-status"
+		event.PreviewCreatedAt = previewCreatedAt(env)
+		event.Timeline = timeline
+		event.Message += leaseMessage(env)
 	}
-	return cdLiveObservation{app: app, key: notificationKey(app, event), state: env.Status.Phase + "/" + tag + "/" + env.Status.LastDeployed, release: tag, event: event, failed: failed, healthy: healthy}
+	return cdLiveObservation{app: app, key: notificationKey(app, event), state: env.Status.Phase + "/" + tag + "/" + deployed + suffix, release: tag, event: event, failed: failed, healthy: healthy}
 }
 
 func notificationDetail(value string) string {

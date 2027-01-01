@@ -55,6 +55,9 @@ export interface CreatePreviewRequest {
 
 /** Body for the app-scoped preview create endpoint. */
 export interface CreateAppPreviewRequest {
+  overrides?: Record<string, PreviewOverride>;
+  duration?: string;
+  services?: string[];
   /** GitHub pull request to update with preview deployment status. */
   pullRequest?: number;
   name: string;
@@ -72,7 +75,50 @@ export interface CreateAppPreviewRequest {
 }
 
 /** Response from the app-scoped preview create/list endpoints. */
+export interface PreviewDependency {
+  resource: string;
+  service: string;
+  claim: string;
+  name: string;
+  mountPath: string;
+}
+
+export interface PreviewMount {
+  sourceEnv?: string;
+  resource?: string;
+  name: string;
+  mountPath: string;
+  mode: "empty" | "isolated-directory" | "shared-read-only" | "shared-read-write";
+  storageClass?: string;
+  size?: string;
+  namespace?: string;
+  claim?: string;
+}
+
+export interface PreviewOverride {
+  values?: Record<string, unknown>;
+  vars?: Record<string, string>;
+}
+
+export interface PreviewLease {
+  createdAt?: string;
+  timeline?: {
+    requestedAt: string;
+    publishedAt?: string;
+    syncedAt?: string;
+    readyAt?: string;
+    failedAt?: string;
+    failure?: string;
+  };
+  overrides?: Record<string, PreviewOverride>;
+  storage?: Record<string,PreviewMount[]>;
+  services?: string[];
+  owner: string;
+  expiresAt: string;
+}
+
 export interface AppPreviewSummary {
+  lease?: PreviewLease;
   pullRequest?: number;
   name: string;
   appName: string;
@@ -629,6 +675,8 @@ export interface AppSecretRef {
 }
 
 export interface ComponentSummary {
+  previewOverrides?: Record<string, PreviewOverride>;
+  enabled?: boolean;
   name: string;
   type: "web" | "worker" | "cron" | "job";
   enabledInPreview: boolean;
@@ -711,6 +759,7 @@ export interface ComponentRuntimeStatus {
 }
 
 export interface PreviewMeta {
+  lease?: PreviewLease;
   previewName: string;
   /** Stable env this preview clones (e.g. "staging"). Empty for older previews. */
   baseEnv?: string;
@@ -797,6 +846,8 @@ export interface AppDetail {
   deliveryMode?: string;
   // Whether this app supports preview (ephemeral PR) environments. Default true.
   previewsEnabled: boolean;
+  previewDependencies?: Record<string,PreviewDependency[] | null>;
+  previewStorage?: Record<string,Omit<PreviewMount,"name"|"mountPath">[]>;
   // Newest archived version of the app's PRIMARY template. Empty when that
   // template isn't version-managed (a built-in with no archives).
   templateLatestVersion?: string;

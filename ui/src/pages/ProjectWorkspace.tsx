@@ -10,8 +10,9 @@ import { WorkspaceRelease } from "../components/WorkspaceRelease";
 import { WorkspaceAddService } from "../components/WorkspaceAddService";
 import { ChangeReviews } from "../components/ChangeReviews";
 import { CompareEnvironments } from "../components/CompareEnvironments";
-import { deleteProjectPreview, listProjectPreviews, projectPreviewPath } from "../lib/previews";
-import { SettingsTab, PreviewsTab } from "./AppDetail";
+import { ProjectPreviews, PreviewCI } from "../components/ProjectPreviews";
+import { listProjectPreviews } from "../lib/previews";
+import { SettingsTab } from "./AppDetail";
 import { lazy, Suspense, useState, useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -407,20 +408,26 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
   const stable = envs
     .filter((e) => e.envType !== "preview")
     .sort((a, b) => a.order - b.order);
+  const [policy,setPolicy]=useState({defaultHours:8,maxHours:168});
+  const previewService=params.get("service")||"";
+  const eligibleServices = app?.previewsEnabled
+    ? (app.components ?? []).filter(c => c.enabledInPreview) : [];
+  const canPreview = !!app?.previewsEnabled &&
+    (!previewService || eligibleServices.some(c => c.name === previewService));
   const [previews, setPreviews] = useState<AppEnvironmentSummary[]>();
   useEffect(() => {
     if (tab !== "previews" || !app) return;
     let live = true;
-    setPreviews(undefined);
-    listProjectPreviews(p.id).then(({ previews }) => {
+    listProjectPreviews(p.id).then(({ previews, policy }) => {
       if (!live) return;
+      if(policy)setPolicy(policy);
       setPreviews(previews.map(item => {
         // Use the fresh list for membership and the runtime view for live health.
         const runtime = app.environments.find(e => e.envType === "preview" && e.envName === item.name);
-        return runtime ?? {
+        return { ...(runtime ?? {
           envName: item.name, envType: "preview", order: 0, isBase: false, deploy: true,
           namespace: item.namespace, urls: item.urls, status: item.status,
-          preview: { previewName: item.name, baseEnv: item.baseEnv },
+          }), preview: { previewName: item.name, baseEnv: item.baseEnv, lease:item.lease },
         };
       }));
     }).catch(err => {
@@ -428,10 +435,30 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
     });
     return () => { live = false; };
   }, [app, p.id, tab]);
+  const deploying = previews?.some(item => {
+    const timeline = item.preview?.lease?.timeline;
+    return timeline && !timeline.readyAt;
+  });
+  useEffect(() => {
+    if (tab !== "previews" || !deploying || pending) return;
+    const timer = setInterval(() => refresh(n => n + 1), 15000);
+    return () => clearInterval(timer);
+  }, [tab, deploying, pending]);
   const selection = params.get("env") ?? params.get("environment");
   const selected: Record<string,string> = selection ? { environment: selection } : {};
   const current = selection ? envs.find(e => e.envName === selection) : stable[0];
-  if (app && selection && !current) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
+  // Preview membership can change ahead of the runtime snapshot. Keep the
+  // list accessible while it loads, then retire stale selections in place.
+  useEffect(() => {
+    if (tab !== "previews" || !selection || !previews) return;
+    if (current && current.envType !== "preview") return;
+    if (previews.some(item => item.envName === selection)) return;
+    const next = new URLSearchParams(params);
+    next.delete("env");
+    next.delete("environment");
+    change(next, { replace: true });
+  }, [tab, selection, current, previews, params, change]);
+  if (tab !== "previews" && app && selection && !current) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
   if (!p.canManage && (tab === "add" || params.has("configure"))) return <p role="alert">Project administrator access is required to configure services. <Link className="underline" to={nativeProjectPath(p)}>Back to project</Link></p>;
   const configuring = p.services.find(s=>s.id===params.get("configure"));
   const inventory = p.services.map((s) => {
@@ -642,7 +669,7 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           <details className="pw-panel p-5 mb-4">
             <summary className="cursor-pointer font-semibold">
               Environments &amp; delivery{" "}
-              <small>Targets, namespaces, notifications and previews</small>
+              <small>Targets, namespaces and notifications</small>
             </summary>
             <section className="pw-head my-4">
               <h2>Delivery, notifications and targets</h2>
@@ -792,10 +819,21 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
           )}
         </>
       )}
-      {p.canDevelop && path && app && tab === "previews" && (
+      {path && app && tab === "previews" && !canPreview && (
+        <p className="rounded-lg border border-slate-200 bg-white p-4 text-sm">
+          {previewService ? "This service is unavailable for new previews." : "No services are enabled for previews."}
+          {" "}A project administrator can enable previews in Configure Service → Settings.
+        </p>
+      )}
+      {p.canDevelop && path && app && tab === "previews" && canPreview && (
         <WorkspaceRelease
           projectId={p.id}
+          key={previewService}
+          canManage={p.canManage}
+          previewPolicy={policy}
+          previewService={previewService || undefined}
           previewsOnly
+          previews={previews}
           app={app}
           environment={current?.envName}
           onChanged={() =>
@@ -806,32 +844,15 @@ export function ProjectWorkspace({ project: p }: { project: NativeProject }) {
       {path && tab === "previews" && app && (
         <div className="mt-4">
           <fieldset disabled={pending}>
-            <details className="mb-4 rounded-lg border border-gray-200 p-3 text-sm">
-              <summary className="cursor-pointer font-medium">Trigger a project preview from CI</summary>
-              <p className="my-2">
-                Use a developer token scoped to {app.project}. Set SUPARSHIP_TOKEN in CI secrets,
-                PR_NUMBER to the pull request number and IMAGE_TAG to the tag you pushed.
-                Set ACTION to the PR event action. Run this Bash script with jq after pushing the image or when the PR closes.
-              </p>
-              <pre className="overflow-auto rounded bg-gray-50 p-3">{`url="${window.location.origin}/api/v2${projectPreviewPath(p.id)}"
-headers=(-H "Authorization: Bearer $SUPARSHIP_TOKEN")
-
-case "$ACTION" in
-  opened|reopened|synchronize)
-    curl -fsS "\${headers[@]}" -H "Content-Type: application/json" -X POST "$url" -d "$(jq -nc --arg tag "$IMAGE_TAG" --argjson pr "$PR_NUMBER" '{name:("pr-"+($pr|tostring)),pullRequest:$pr,imageTag:$tag}')"
-    ;;
-  closed)
-    curl -fsS "\${headers[@]}" -X DELETE "$url/pr-$PR_NUMBER"
-    ;;
-esac`}</pre>
-            </details>
-            {previews && <PreviewsTab
-              allowDelete={p.canDevelop === true}
-              previewEnvs={previews}
-              onDeletePreview={(name) =>
-                void manage(() => deleteProjectPreview(p.id, name))
-              }
-            />}
+            <PreviewCI id={p.id}/>
+            <label className="mb-4 block text-sm">Service scope
+              <select className="ml-2 rounded border bg-white p-2" value={previewService} onChange={e=>change({tab,service:e.target.value})}>
+                <option value="">All services</option>
+                {(app.components ?? []).map(c=><option key={c.name}>{c.name}</option>)}
+              </select>
+            </label>
+            {previews && <ProjectPreviews project={p} hours={policy.defaultHours} manage={manage}
+              items={previews.filter(e=>!previewService || e.preview?.lease?.services?.includes(previewService) || (!e.preview?.lease && app.components?.some(c=>c.name===previewService && c.enabledInPreview)))}/>}
           </fieldset>
         </div>
       )}

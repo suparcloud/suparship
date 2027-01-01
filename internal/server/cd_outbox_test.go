@@ -413,3 +413,34 @@ func TestStageSuccessOncePerHealthyFreight(t *testing.T) {
 	poll("recovery")
 	poll("")
 }
+
+func TestPreviewSuccessOncePerAttempt(t *testing.T) {
+	state, obs := observationFixture()
+	now := time.Now()
+	obs.event = cdNotification{Kind: "preview-status", Environment: "pr-6269", PullRequest: 6269, Timeline: &domain.PreviewTimeline{RequestedAt: now, ReadyAt: &now}}
+	obs.key = notificationKey(obs.app, obs.event)
+	obs.healthy, obs.successEnabled, obs.failed, obs.terminal = true, true, false, false
+	obs.state, obs.release = "healthy/v1/first", "v1"
+	applyCDObservation(state, obs)
+	if state.Pending[obs.key].Event.Kind != "success" {
+		t.Fatal("missing first success")
+	}
+	delete(state.Pending, obs.key)
+	obs.state = "healthy/v1/refreshed"
+	applyCDObservation(state, obs)
+	if state.Pending[obs.key].Event.Kind == "success" {
+		t.Fatal("duplicate after refresh")
+	}
+	obs.healthy, obs.failed, obs.state = false, true, "progressing"
+	applyCDObservation(state, obs)
+	obs.healthy, obs.failed, obs.state = true, false, "healthy/v1/again"
+	applyCDObservation(state, obs)
+	if state.Pending[obs.key].Event.Kind != "preview-status" {
+		t.Fatal("transient dip should only update PR")
+	}
+	obs.event.Timeline = &domain.PreviewTimeline{RequestedAt: now.Add(time.Minute), ReadyAt: &now}
+	applyCDObservation(state, obs)
+	if state.Pending[obs.key].Event.Kind != "success" {
+		t.Fatal("missing redeployment success")
+	}
+}

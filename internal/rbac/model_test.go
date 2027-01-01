@@ -506,3 +506,20 @@ roleBindings:
 		t.Fatal("nil org must be effectively secure")
 	}
 }
+
+func TestPreviewTarget(t *testing.T) {
+	org := Org{Environments: []OrgEnvironment{{Name: "staging", ActiveClusterRef: "aks", ClusterRefs: []string{"aks", "eks"}}}}
+	app := &domain.App{}
+	app.Spec.EnvironmentDefaults = map[string]domain.EnvironmentOverride{"staging": {TargetClusters: []string{"eks"}}}
+	if got, err := org.PreviewTarget(app, "staging"); err != nil || got != "eks" {
+		t.Fatalf("project target %s: %v", got, err)
+	}
+	app.Spec.EnvironmentDefaults["staging"] = domain.EnvironmentOverride{TargetClusters: []string{"missing"}}
+	if _, err := org.PreviewTarget(app, "staging"); err == nil {
+		t.Fatal("unexpected fallback")
+	}
+	delete(app.Spec.EnvironmentDefaults, "staging")
+	if got, err := org.PreviewTarget(app, "staging"); err != nil || got != "aks" {
+		t.Fatal("lost default target")
+	}
+}

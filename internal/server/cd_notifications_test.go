@@ -63,8 +63,8 @@ func TestSlackNotificationPolicy(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		for _, success := range []bool{false, true} {
 			for _, kind := range []string{"configuration-requested", "failure", "recovery", "success", "promotion", "image-build", "preview-published", "preview-deleted"} {
-				want := enabled && (kind == "configuration-requested" || kind == "failure" || kind == "recovery" || (success && kind == "success"))
-				if got := shouldNotifySlack(rbac.SlackIntegration{Enabled: enabled, NotifyOnSuccess: success}, cdNotification{Kind: kind}); got != want {
+				want := enabled && (kind == "preview-deleted" || kind == "configuration-requested" || kind == "failure" || kind == "recovery" || (success && kind == "success"))
+				if got := shouldNotifySlack(rbac.SlackIntegration{Enabled: enabled, NotifyOnSuccess: success}, cdNotification{Kind: kind, Removal: &previewRemoval{}}); got != want {
 					t.Fatalf("enabled=%v success=%v kind=%s", enabled, success, kind)
 				}
 			}
@@ -121,7 +121,7 @@ func TestNotificationRedirectDoesNotLeakCredentials(t *testing.T) {
 
 func TestGitHubPreviewCommentOwnershipAndUpsert(t *testing.T) {
 	marker := "<!-- suparship-preview:p/a/pr-1 -->"
-	wantBody := marker + "\n```text\ncurrent\n```"
+	wantBody := marker + "\n### 🔄 Deployment update\n\n**Suparship** · `p/a` · `pr-1`\n\n`current`"
 	for _, tc := range []struct{ name, comments, wantMethod, wantPath string }{
 		{"create", "[]", "POST", "/repos/org/repo/issues/7/comments"},
 		{"update owned", `[{"id":10,"body":"` + marker + `\nold","user":{"id":42}}]`, "PATCH", "/repos/org/repo/issues/comments/10"},
@@ -153,7 +153,7 @@ func TestGitHubPreviewCommentOwnershipAndUpsert(t *testing.T) {
 				}
 				return notificationResponse(200, `{}`), nil
 			})}
-			err := upsertPreviewComment(context.Background(), client, "org/repo", "private-token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7}, "current")
+			err := upsertPreviewComment(context.Background(), client, "org/repo", "private-token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7, Message: "current"})
 			if err != nil || writes != 1 {
 				t.Fatalf("err=%v writes=%d", err, writes)
 			}
@@ -170,7 +170,7 @@ func TestGitHubPreviewCommentOwnershipAndUpsert(t *testing.T) {
 			}
 			return notificationResponse(200, string(comments)), nil
 		})}
-		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7}, "current"); err != nil {
+		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", &domain.App{ProjectName: "p", Name: "a"}, cdNotification{Environment: "pr-1", PullRequest: 7, Message: "current"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -219,5 +219,74 @@ func TestSlackTargetProject(t *testing.T) {
 	raw, err := json.Marshal(slackPayload(app, cdNotification{Environment: "staging"}, "channel"))
 	if err != nil || strings.Contains(string(raw), "voiceai/old") || !strings.Contains(string(raw), "telephony") {
 		t.Fatalf("payload %s, %v", raw, err)
+	}
+}
+
+func TestRecreatedPreviewComment(t *testing.T) {
+	app := &domain.App{ProjectName: "p", Name: "a"}
+	first := time.Unix(100, 0).UTC()
+	second := first.Add(time.Hour)
+	event := cdNotification{Environment: "pr-1", PullRequest: 7, Kind: "preview-published", PreviewCreatedAt: &first}
+	key := notificationKey(app, event)
+	comments := "[]"
+	var writes []string
+	client := &http.Client{Transport: notificationTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/user" {
+			return notificationResponse(200, `{"id":42}`), nil
+		}
+		if req.Method == "GET" {
+			return notificationResponse(200, comments), nil
+		}
+		writes = append(writes, req.Method)
+		var body map[string]string
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body["body"], "Preview created "+event.PreviewCreatedAt.Format(time.RFC1123)) {
+			t.Fatal(body)
+		}
+		data, _ := json.Marshal(body["body"])
+		comments = `[{"id":1,"user":{"id":42},"body":` + string(data) + `}]`
+		return notificationResponse(200, "{}"), nil
+	})}
+	for i, kind := range []string{"preview-published", "preview-warning", "preview-extended", "preview-published", "preview-status"} {
+		event.Kind = kind
+		if i == 3 {
+			event.PreviewCreatedAt = &second
+			if key == notificationKey(app, event) {
+				t.Fatal("reused lease key")
+			}
+		}
+		if err := upsertPreviewComment(context.Background(), client, "org/repo", "token", app, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(writes, ",") != "POST,PATCH,PATCH,POST,PATCH" {
+		t.Fatal(writes)
+	}
+}
+
+func TestRichPreviewNotifications(t *testing.T) {
+	const endpoint = "https://pr-6269-crm-v2-web.preview.example.org"
+	app := notificationApp(&domain.App{TargetProject: "crm-v2"}, "org/crm")
+	e := cdNotification{Kind: "preview-status", PullRequest: 6269, Environment: "pr-6269", Message: "Deployment is healthy.\nServices: web, worker\nExpires: tomorrow\n@everyone ` [spoof](javascript:bad)", URLs: []string{endpoint, endpoint, "javascript:bad", "https://user:secret@example.org", "https://example.org/>[spoof]"}}
+	body := githubNotification(app, e)
+	for _, want := range []string{"### ✅ Preview ready", "**Services** `web, worker`", "**Expires**", "[Open preview · pr-6269-crm-v2-web.preview.example.org](<" + endpoint + ">)", "`@everyone ' [spoof](javascript:bad)`"} {
+		if !strings.Contains(body, want) {
+			t.Fatal(body)
+		}
+	}
+	if strings.Count(body, "🔗") != 1 || strings.Contains(body, "secret") {
+		t.Fatal(body)
+	}
+	payload := slackPayload(app, e, "C1")
+	blocks, _ := json.Marshal(payload["blocks"])
+	for _, want := range []string{"✅ Preview ready", "https://github.com/org/crm/pull/6269", "Open preview", endpoint} {
+		if !strings.Contains(string(blocks), want) {
+			t.Fatal(string(blocks))
+		}
+	}
+	if strings.Contains(string(blocks), "secret") || len(notificationLinks(e)) != 1 {
+		t.Fatal(string(blocks))
 	}
 }

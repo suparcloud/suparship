@@ -27,6 +27,7 @@ const cdOutboxLimit = 128
 const cdDeploymentGracePeriod = 10 * time.Minute
 
 type cdObservation struct {
+	LastHealthyPreview string `json:",omitempty"`
 	LastHealthyFreight string `json:",omitempty"`
 	Promotion          string
 	ContextID          string
@@ -150,9 +151,15 @@ func mutateCDOutbox(ctx context.Context, client kubernetes.Interface, mutate fun
 }
 
 func notificationKey(app *domain.App, event cdNotification) string {
+	if event.Kind == "preview-warning" {
+		return app.ProjectName + "/" + app.Name + "/warning/" + event.Environment
+	}
 	kind := "stage"
 	if event.PullRequest > 0 || strings.HasPrefix(event.Kind, "preview") {
 		kind = "preview"
+		if event.PreviewCreatedAt != nil {
+			return app.ProjectName + "/" + app.Name + "/preview/" + event.Environment + "/" + event.PreviewCreatedAt.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	return app.ProjectName + "/" + app.Name + "/" + kind + "/" + event.Environment
 }
@@ -161,11 +168,18 @@ func queueCD(state *cdOutbox, key string, app *domain.App, event cdNotification)
 	if _, exists := state.Pending[key]; !exists && len(state.Pending) >= cdOutboxLimit {
 		return false
 	}
-	if event.ContextID == "" {
+	// Removal needs its own channel post, independent of the deployment thread.
+	if event.Kind == "preview-deleted" {
+		event.ContextID = "removal/" + string(uuid.NewUUID())
+	} else if event.ContextID == "" {
 		event.ContextID = state.Observed[key].ContextID
 		if event.ContextID == "" {
 			event.ContextID = "deployment/" + string(uuid.NewUUID())
 		}
+	}
+	if event.Timeline != nil {
+		now := time.Now().UTC()
+		event.ObservedAt = &now
 	}
 	entry := cdOutboxEntry{ID: string(uuid.NewUUID()), Project: app.ProjectName, App: app.Name, Key: key, Event: event, CreatedAt: time.Now()}
 	if current, ok := state.Pending[key]; ok && current.LeaseUntil.After(time.Now()) {
@@ -260,6 +274,19 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 	// A stage can briefly lose readiness during reconciliation. Only a new
 	// healthy Freight merits a success. Delivered failures recover independently.
 	successChanged := previous.State != observation.state
+	if observation.event.Kind == "preview-status" && observation.healthy {
+		// A readiness dip or refreshed LastDeployed timestamp isn't a new attempt.
+		// Legacy leases lack an attempt timestamp, so use the release within the lease.
+		attempt := "release/" + observation.release
+		if t := observation.event.Timeline; t != nil {
+			attempt = "request/" + t.RequestedAt.UTC().Format(time.RFC3339Nano)
+		}
+		successChanged = attempt != previous.LastHealthyPreview
+		if previous.LastHealthyPreview == "" && strings.HasPrefix(previous.State, domain.StatusHealthy+"/") && previous.Release == observation.release && observation.event.Timeline == nil {
+			successChanged = false
+		}
+		next.LastHealthyPreview = attempt
+	}
 	if observation.kargoStage {
 		// Seed pre-upgrade records even if the first poll catches a transient dip.
 		if next.LastHealthyFreight == "" && previous.Release != "" && previous.State == "Steady/Healthy/"+previous.Release+"/false" {
@@ -281,6 +308,9 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		}
 	}
 	event := observation.event
+	if pending, ok := state.Pending[observation.key]; ok && (pending.Event.Kind == "preview-deleted" || pending.Successor != nil && pending.Successor.Event.Kind == "preview-deleted") {
+		return false
+	}
 	event.Actor = next.Actor
 	event.ContextID = next.ContextID
 	shouldQueue := false
@@ -310,7 +340,7 @@ func applyCDObservationAt(state *cdOutbox, observation cdLiveObservation, now ti
 		event.Message = "Deployment recovered. " + event.Message
 		shouldQueue = true
 		next.FailureNotified = false
-	} else if exists && successChanged && observation.healthy && observation.successEnabled && !suppressSlack {
+	} else if (exists || event.Timeline != nil && event.Timeline.ReadyAt != nil) && successChanged && observation.healthy && observation.successEnabled && !suppressSlack {
 		event.Kind = "success"
 		shouldQueue = true
 	} else if (!exists || previous.State != observation.state) && event.PullRequest > 0 && !pendingFailure(state.Pending[observation.key]) {
@@ -345,10 +375,14 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 		return
 	}
 	org, err := ah.orgProvider.GetOrg(ctx)
-	if err != nil || org == nil || (!org.Integrations.Slack.Enabled && !org.Integrations.GitHub.Enabled) {
+	if err != nil || org == nil {
 		return
 	}
-	configurationActive := ah.observeConfigurationRollouts(ctx, org)
+	notify := org.Integrations.Slack.Enabled || org.Integrations.GitHub.Enabled
+	var configurationActive map[string]configRollout
+	if notify {
+		configurationActive = ah.observeConfigurationRollouts(ctx, org)
+	}
 	projects, err := ah.projectStore.List(ctx)
 	if err != nil {
 		ah.flushCDOutbox(ctx)
@@ -402,7 +436,27 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 					continue
 				}
 				env := *stored
+				t := previewTimeline(&env)
+				if !notify && (t == nil || t.PublishedAt == nil || t.ReadyAt != nil) {
+					continue
+				}
+				key := notificationKey(app, cdNotification{Kind: "preview-status", Environment: env.EnvName, PreviewCreatedAt: previewCreatedAt(&env)})
+				if t != nil {
+					seen[key] = true
+					if t.PublishedAt == nil {
+						continue
+					}
+				}
 				ah.enrichEnvBounded(ctx, app.Name, &env)
+				if t != nil {
+					if err := ah.observePreviewTimeline(ctx, app, &env); err != nil {
+						slog.Warn("preview observation skipped", "preview", env.EnvName, "error", err)
+						continue
+					}
+				}
+				if !notify {
+					continue
+				}
 				observation := runtimeCDObservation(app, &env)
 				rollout, active := configurationActive[configRolloutKey(app.ProjectName, app.Name, env.EnvName)]
 				observation.configurationRollout = active && rollout.Release == observation.release
@@ -410,6 +464,9 @@ func (ah *appHandler) runCDNotificationsOnce(ctx context.Context) {
 				observations = append(observations, observation)
 			}
 		}
+	}
+	if !notify {
+		return
 	}
 	if err := mutateCDOutbox(ctx, ah.kubeClient, func(state *cdOutbox) bool {
 		changed := false
@@ -515,7 +572,50 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 		ah.finishCDEntry(ctx, entry, fmt.Errorf("notification app unavailable"))
 		return
 	}
+	// Discard queued reports from deleted or superseded preview attempts.
+	published := entry.Event.Timeline != nil && entry.Event.Timeline.PublishedAt != nil
+	parts := strings.SplitN(entry.Key, "/", 4)
+	runtimeReport := len(parts) == 4 && parts[2] == "preview" && (entry.Event.Kind == "success" || entry.Event.Kind == "recovery" || entry.Event.Kind == "preview-status" || entry.Event.Kind == "failure" && entry.Event.Timeline == nil)
+	if entry.Event.Kind != "preview-deleted" && (published || runtimeReport) {
+		env, err := ah.appStore.GetAppEnvironment(deliveryCtx, entry.Project, entry.App, entry.Event.Environment)
+		var missing *domain.NotFoundError
+		if err != nil && !errors.As(err, &missing) {
+			ah.finishCDEntry(ctx, entry, err)
+			return
+		}
+		stale := env == nil
+		if !stale && entry.Event.PreviewCreatedAt != nil {
+			created := previewCreatedAt(env)
+			stale = created == nil || !created.Equal(*entry.Event.PreviewCreatedAt)
+		}
+		if !stale && published {
+			timeline := previewTimeline(env)
+			stale = timeline == nil || !timeline.RequestedAt.Equal(entry.Event.Timeline.RequestedAt)
+		}
+		if stale {
+			entry.SlackDelivered, entry.GitHubDelivered = true, true
+			ah.finishCDEntry(ctx, entry, nil)
+			return
+		}
+	}
+	if entry.Event.Kind == "preview-warning" {
+		env, readErr := ah.appStore.GetAppEnvironment(deliveryCtx, entry.Project, entry.App, entry.Event.Environment)
+		if readErr != nil {
+			var missing *domain.NotFoundError
+			if errors.As(readErr, &missing) {
+				readErr = nil
+			}
+			ah.finishCDEntry(ctx, entry, readErr)
+			return
+		}
+		l := env.PreviewLease
+		if l == nil || !l.ExpiresAt.After(time.Now()) || l.ExpiresAt.UTC().Format(time.RFC3339Nano) != entry.Event.ContextID {
+			ah.finishCDEntry(ctx, entry, nil)
+			return
+		}
+	}
 	cfg := org.Integrations
+	app = notificationApp(app, cfg.GitHub.DefaultRepository)
 	var deliveryErr error
 	if !entry.SlackDelivered {
 		if shouldNotifySlack(cfg.Slack, entry.Event) {
@@ -539,9 +639,6 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 			token, credentialErr := loadIntegrationCredential(deliveryCtx, ah.kubeClient, ah.platformCredentials, cfg, "githubToken")
 			creds := map[string][]byte{"githubToken": token}
 			repository := app.Spec.GitHubRepository
-			if repository == "" {
-				repository = cfg.GitHub.DefaultRepository
-			}
 			if credentialErr != nil || repository == "" || len(token) == 0 {
 				deliveryErr = fmt.Errorf("GitHub credentials or repository missing")
 			} else {

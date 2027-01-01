@@ -27,8 +27,12 @@ func TestArgoLinks(t *testing.T) {
 		t.Fatalf("mixed: %+v", got)
 	}
 	env = appTestPreviewEnv()
-	if got := links(); len(got) != 1 || got[0].Name != "hello-pr-1" || len(got[0].Components) != 2 {
+	if got := links(); len(got) != 2 || got[0].Name != "hello-pr-1-web" || got[1].Name != "hello-pr-1-worker" || !got[0].Dedicated {
 		t.Fatalf("preview: %+v", got)
+	}
+	env.PreviewLease = &domain.PreviewLease{Services: []string{"web"}}
+	if got := links(); len(got) != 1 || got[0].Name != "hello-pr-1-web" {
+		t.Fatal(got)
 	}
 	env = appTestStagingEnv()
 	app.Spec.Components[0].Stateful = true
@@ -121,7 +125,7 @@ func TestLiveServiceLinks(t *testing.T) {
 			items = append(items, obj)
 		}
 	}
-	got := liveArgoLinks("https://argo.example/ui/", app, items)
+	got := liveArgoLinks("https://argo.example/ui/", app, items, "")
 	if len(got) != 4 {
 		t.Fatalf("targets %+v", got)
 	}
@@ -129,6 +133,19 @@ func TestLiveServiceLinks(t *testing.T) {
 		want := []string{"east-cache", "east-web", "west-cache", "west-web"}[i]
 		if !link.Dedicated || link.URL != "https://argo.example/ui/applications/argo-system/telephony-"+want || len(link.Components) != 1 || link.Cluster+"-"+link.Components[0] != want {
 			t.Fatalf("link %+v", link)
+		}
+	}
+}
+
+func TestLivePreviewWithoutClusterLabel(t *testing.T) {
+	app := &domain.App{Name: "crm-v2"}
+	item := unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"sources": []any{map[string]any{"helm": map[string]any{"releaseName": "crm-v2-web"}}}}}}
+	item.SetNamespace("argocd")
+	for _, name := range []string{"crm-v2-pr-6269-web", "crm-v2-pr-6269"} {
+		item.SetName(name)
+		links := liveArgoLinks("https://argo.example", app, []unstructured.Unstructured{item}, "pr-6269")
+		if len(links) != 1 || links[0].URL != "https://argo.example/applications/argocd/"+name || links[0].Components[0] != "web" {
+			t.Fatal(links)
 		}
 	}
 }
