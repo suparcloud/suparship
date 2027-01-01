@@ -131,7 +131,7 @@ func deliverCDProviders(ctx context.Context, client *http.Client, cfg rbac.OrgIn
 }
 
 func shouldNotifySlack(cfg rbac.SlackIntegration, event cdNotification) bool {
-	return cfg.Enabled && ((event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
+	return cfg.Enabled && (event.Kind == "preview-warning" || (event.SummaryOnly && event.Kind == "success") || event.Kind == "configuration-requested" || event.Kind == "failure" || event.Kind == "recovery" || (cfg.NotifyOnSuccess && event.Kind == "success"))
 }
 
 func postNotification(ctx context.Context, client *http.Client, endpoint, token string, payload any) ([]byte, error) {
@@ -213,6 +213,9 @@ func waitNotification(ctx context.Context, delay time.Duration) error {
 // Requests use only fixed GitHub API destinations and validated repository names.
 func upsertPreviewComment(ctx context.Context, client *http.Client, repository, token string, app *domain.App, event cdNotification, text string) error {
 	marker := fmt.Sprintf("<!-- suparship-preview:%s/%s/%s -->", app.ProjectName, app.Name, event.Environment)
+	if event.Kind == "preview-warning" {
+		marker = fmt.Sprintf("<!-- suparship-warning:%s/%s/%s/%s -->", app.ProjectName, app.Name, event.Environment, event.ContextID)
+	}
 	// Render untrusted values as code, avoiding mentions and Markdown injection.
 	body := marker + "\n```text\n" + strings.ReplaceAll(text, "`", "'") + "\n```"
 	// A public marker alone is not proof of ownership: PR participants can copy

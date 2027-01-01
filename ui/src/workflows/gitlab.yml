@@ -1,0 +1,39 @@
+# Include in .gitlab-ci.yml for trusted same-project merge request pipelines.
+.suparship_preview:
+  image:
+    name: curlimages/curl:8.12.1
+    entrypoint: [""]
+  stage: .post
+  resource_group: preview-$CI_MERGE_REQUEST_IID
+  variables:
+    GIT_STRATEGY: none
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_EVENT_TYPE == "detached"'
+      when: manual
+      allow_failure: true
+  before_script:
+    - |
+      set -eu
+      url="${SUPARSHIP_PREVIEW_URL:?}"
+      auth="Authorization: Bearer ${SUPARSHIP_TOKEN:?}"
+      preview="mr-${CI_MERGE_REQUEST_IID:?}"
+
+suparship_deploy:
+  extends: .suparship_preview
+  environment:
+    name: review/$CI_MERGE_REQUEST_IID
+    on_stop: suparship_stop
+  script:
+    - |
+      curl -fsS -o /dev/null -H "$auth" -H 'Content-Type: application/json' \
+        -d "{\"name\":\"$preview\",\"imageTag\":\"${CI_COMMIT_SHA:?}\"}" "$url"
+
+suparship_stop:
+  extends: .suparship_preview
+  environment:
+    name: review/$CI_MERGE_REQUEST_IID
+    action: stop
+  script:
+    - |
+      code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$auth" "$url/$preview")
+      case "$code" in 200|204|404) ;; *) echo "Delete failed ($code)"; exit 1 ;; esac

@@ -401,7 +401,9 @@ func TestPreviewServiceRoutes(t *testing.T) {
 	a.Spec.Components[2].PreviewEnabled = &off
 	check("https://pr-42.shipnotes-frontend.preview.demo.test")
 	a.Spec.Components[0].PreviewEnabled = &off
-	check()
+	if _, err := CreatePreview(PreviewRequest{App: a, PreviewName: "pr-42"}); err == nil {
+		t.Fatal("preview with no eligible services was accepted")
+	}
 	a.Spec.Components = []domain.ComponentSpec{web}
 	check("https://pr-42.shipnotes.preview.demo.test")
 }

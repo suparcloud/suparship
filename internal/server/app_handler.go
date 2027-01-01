@@ -40,6 +40,7 @@ import (
 // projectStore is non-nil. The logs route is registered when logsProvider
 // is non-nil.
 type appHandler struct {
+	previewLocks        sync.Map
 	resources           resourceHistory
 	releaseRunner       http.HandlerFunc
 	platformCredentials secrets.PlatformCredentialStore
@@ -667,6 +668,8 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	prevComponents := append([]domain.ComponentSpec(nil), app.Spec.Components...)
 	prevCD := app.Spec.CD
 	prevPreviewsEnabled := app.Spec.PreviewsEnabled
+	prevStorage := app.Spec.PreviewStorage
+	app.Spec.PreviewStorage = maps.Clone(prevStorage)
 
 	if req.Values != nil {
 		newValues := *req.Values
@@ -1167,7 +1170,29 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 						publishErr = fmt.Errorf("preview %s is missing its base environment or image tag", env.EnvName)
 						break
 					}
-					targets = append(targets, PreviewPublishTarget{App: app, Preview: &domain.EnvironmentInstance{
+					target := app
+					if env.PreviewLease != nil {
+						lockCtx, unlock, lockErr := ah.lockPreview(ctx, app.ProjectName, app.Name, env.EnvName)
+						if lockErr != nil {
+							publishErr = lockErr
+							break
+						}
+						defer unlock()
+						fresh, readErr := ah.appStore.GetAppEnvironment(lockCtx, app.ProjectName, app.Name, env.EnvName)
+						if readErr != nil || fresh.PreviewLease == nil || fresh.EnvType != domain.AppEnvPreview || !fresh.PreviewLease.ExpiresAt.After(time.Now()) || fresh.Release == nil || fresh.Release.Tag == "" {
+							publishErr = fmt.Errorf("preview %s expired or changed", env.EnvName)
+							break
+						}
+						env = fresh
+						target, _, publishErr = selectPreviewServices(app, env.PreviewLease, nil)
+						if publishErr == nil {
+							publishErr = ah.checkPreviewStorage(lockCtx, target, env.BaseEnv, env.Namespace)
+						}
+						if publishErr != nil {
+							break
+						}
+					}
+					targets = append(targets, PreviewPublishTarget{App: target, Preview: &domain.EnvironmentInstance{
 						AppName: app.Name, ProjectName: app.ProjectName, EnvName: env.EnvName,
 						EnvType: domain.AppEnvPreview, Namespace: env.Namespace,
 					}, BaseEnv: env.BaseEnv, ImageTag: env.Release.Tag})
@@ -1193,6 +1218,7 @@ func (ah *appHandler) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 				app.Spec.Components = prevComponents
 				app.Spec.CD = prevCD
 				app.Spec.PreviewsEnabled = prevPreviewsEnabled
+				app.Spec.PreviewStorage = prevStorage
 				_ = ah.appStore.SaveApp(ctx, projectName, app)
 				slog.Error("update-app: publish failed; rolled back config change",
 					"project", projectName, "app", appName, "err", err)
@@ -1751,6 +1777,7 @@ func (ah *appHandler) handleListAppPreviews(w http.ResponseWriter, r *http.Reque
 	}
 
 	writeJSON(w, http.StatusOK, AppPreviewsResponse{
+		Policy:   ah.previewPolicy(r.Context()),
 		Project:  projectName,
 		AppName:  appName,
 		Previews: dtos,
@@ -1761,8 +1788,7 @@ func (ah *appHandler) handleListAppPreviews(w http.ResponseWriter, r *http.Reque
 //
 // The raw preview name from the request body is sanitized via
 // domain.SanitizePreviewName (deterministic, branch-name-friendly) before
-// validation and storage. Previews are gated only by the app's PreviewsEnabled
-// opt-in (an app-level concept); an app that has opted out returns 422.
+// validation and storage. A project with no eligible services returns 422.
 //
 // Internally, the handler delegates to domainapp.CreatePreview which builds
 // the EnvironmentInstance, generates Helm values (the same mapping the base env
@@ -1787,7 +1813,7 @@ var errPreviewsDisabled = errors.New("previews disabled")
 // git. Shared by the single-app upsert and the batched stack-preview path so the
 // spec/store prep can run concurrently across members before one batch publish.
 func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, previewName, baseEnv, imageTag, baseDomain, namespacePattern, namespaceOverride string, secure bool) (inst *domain.EnvironmentInstance, env, prior *domain.AppEnvironment, existed bool, err error) {
-	if !a.Spec.PreviewsEnabled {
+	if !a.Spec.CanPreview() {
 		return nil, nil, nil, false, fmt.Errorf("app %q: %w", a.Name, errPreviewsDisabled)
 	}
 	previewResult, err := domainapp.CreatePreview(domainapp.PreviewRequest{
@@ -1804,6 +1830,9 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	if namespaceOverride != "" {
 		inst.Namespace = namespaceOverride // co-locate stack-preview members
 	}
+	if err := ah.checkPreviewStorage(ctx, a, baseEnv, inst.Namespace); err != nil {
+		return nil, nil, nil, false, err
+	}
 	imageTag = strings.TrimSpace(imageTag)
 
 	// Upsert: capture the prior env so a failed publish can roll back cleanly.
@@ -1812,6 +1841,9 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	existed = getErr == nil
 	if existed && (prior.EnvType != domain.AppEnvPreview || prior.AppName != a.Name || prior.ProjectName != a.ProjectName || prior.EnvName != previewName) {
 		return nil, nil, nil, false, fmt.Errorf("preview name conflicts with an existing environment")
+	}
+	if existed && prior.PreviewLease != nil && ctx.Value(previewLeaseKey{}) == nil {
+		return nil, nil, nil, false, fmt.Errorf("project preview is managed by its shared lease")
 	}
 	if existed && prior.BaseEnv != "" && prior.BaseEnv != baseEnv {
 		return nil, nil, nil, false, fmt.Errorf("delete the preview before changing its base environment")
@@ -1829,9 +1861,13 @@ func (ah *appHandler) prepAppPreview(ctx context.Context, a *domain.App, preview
 	}
 	if existed {
 		env.PullRequest = prior.PullRequest
+		env.PreviewLease = prior.PreviewLease
 	}
 	if pr, ok := ctx.Value(previewPullRequestKey{}).(int); ok && pr > 0 {
 		env.PullRequest = pr
+	}
+	if lease, ok := ctx.Value(previewLeaseKey{}).(*domain.PreviewLease); ok {
+		env.PreviewLease = lease
 	}
 	if imageTag != "" {
 		env.Release = &domain.AppReleaseRef{Tag: imageTag}
@@ -1959,6 +1995,8 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	req.BaseEnv = baseEnv
+
 	// Run the full preview upsert (EnvironmentInstance + Helm values + ArgoCD
 	// Application + publish). The base env's domain drives the preview routing
 	// host so the stored URL matches what the chart renders. 201 on first create,
@@ -1966,13 +2004,23 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 	// clones/commits/pushes the gitops repo, so it's deferred when the caller opts
 	// into async (Prefer: respond-async / ?async=1) to avoid a gateway 504.
 	op := func(ctx context.Context) (int, any, error) {
+		ctx, unlock, err := ah.lockPreview(ctx, projectName, appName, sanitized)
+		if err != nil {
+			return 409, nil, err
+		}
+		defer unlock()
+		target, lease, err := ah.planPreview(ctx, a, sanitized, req)
+		if err != nil {
+			return 422, nil, err
+		}
+		ctx = context.WithValue(ctx, previewLeaseKey{}, lease)
 		ctx = context.WithValue(ctx, previewPullRequestKey{}, req.PullRequest)
 		baseDomain, secure := ah.previewRoutingForEnv(ctx, baseEnv)
-		existed, env, err := ah.upsertAppPreview(ctx, a, sanitized, baseEnv, req.ImageTag,
+		existed, env, err := ah.upsertAppPreview(ctx, target, sanitized, baseEnv, req.ImageTag,
 			baseDomain, ah.previewNamespacePattern(ctx, projectName), "", secure)
 		if err != nil {
 			code := http.StatusInternalServerError
-			if errors.Is(err, errPreviewsDisabled) {
+			if errors.Is(err, errPreviewsDisabled) || errors.Is(err, errPreviewStorage) {
 				code = http.StatusUnprocessableEntity
 			}
 			return code, nil, err
@@ -1981,7 +2029,7 @@ func (ah *appHandler) handleCreateAppPreview(w http.ResponseWriter, r *http.Requ
 		if existed {
 			status = http.StatusOK
 		}
-		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-published", Environment: env.EnvName, Tag: req.ImageTag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview manifests published; deployment requested"})
+		ah.notifyCD(ctx, a, cdNotification{Kind: "preview-published", Environment: env.EnvName, Tag: req.ImageTag, PullRequest: env.PullRequest, URLs: env.URLs, Message: "Preview manifests published; deployment requested" + leaseMessage(env)})
 		return status, appPreviewToDTO(env), nil
 	}
 	dispatchOp(w, r, ah.async, "preview-app", projectName, op)
@@ -2015,16 +2063,17 @@ func (ah *appHandler) handleDeleteAppPreview(w http.ResponseWriter, r *http.Requ
 	// orphaning a running Application with no store entry. The gitops prune
 	// clones/commits/pushes, so it's deferred when the caller opts into async.
 	op := func(ctx context.Context) (int, any, error) {
-		if d, ok := ah.gitOpsPublisher.(AppPreviewDeleter); ok {
-			if err := d.DeleteAppPreview(ctx, projectName, previewName, appName, env.BaseEnv); err != nil {
-				return http.StatusInternalServerError, nil, fmt.Errorf("failed to remove preview from gitops")
-			}
+		ctx, unlock, err := ah.lockPreview(ctx, projectName, appName, previewName)
+		if err != nil {
+			return 409, nil, err
 		}
-		if err := ah.appStore.DeleteAppEnvironment(ctx, projectName, appName, previewName); err != nil {
-			return http.StatusInternalServerError, nil, fmt.Errorf("failed to delete preview")
+		defer unlock()
+		fresh, err := ah.appStore.GetAppEnvironment(ctx, projectName, appName, previewName)
+		if err != nil || fresh.EnvType != domain.AppEnvPreview {
+			return 409, nil, fmt.Errorf("preview changed")
 		}
-		if app, err := ah.appStore.GetApp(ctx, projectName, appName); err == nil {
-			ah.notifyCD(ctx, app, cdNotification{Kind: "preview-deleted", Environment: previewName, PullRequest: env.PullRequest, Message: "Preview removed"})
+		if err := ah.removePreview(ctx, projectName, appName, previewName, fresh); err != nil {
+			return 500, nil, err
 		}
 		// 204 No Content: nil result → dispatchOp writes just the status, no body.
 		return http.StatusNoContent, nil, nil
@@ -4809,7 +4858,7 @@ func (ah *appHandler) enrichEnvWithLiveStatus(ctx context.Context, appName strin
 			if app, err := ah.appOnce(ctx, env.ProjectName, appName); err == nil && app != nil && app.Spec.IsComposed() {
 				enabled := map[string]bool{}
 				for _, c := range app.Spec.ComposedComponents() {
-					enabled[c.Name] = c.Template != nil && c.EnabledInPreview()
+					enabled[c.Name] = c.Template != nil && c.EnabledInPreview() && (env.PreviewLease == nil || len(env.PreviewLease.Services) == 0 || slices.Contains(env.PreviewLease.Services, c.Name))
 				}
 				filtered := make([]domain.WorkloadInstance, 0, len(instances))
 				for _, wi := range instances {
@@ -5596,8 +5645,14 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 	// Environments in promotion order with resolved Deploy/IsBase flags (shared
 	// with the list view so both agree on ordering and deploy state).
 	envDTOs := buildEnvSummaryDTOs(app, envs)
-
+	deps := map[string][]domain.PreviewDependency{}
+	for _, env := range envs {
+		if env.EnvType != domain.AppEnvPreview {
+			deps[env.EnvName] = app.Spec.PreviewDependencies(env.EnvName)
+		}
+	}
 	return AppDetailDTO{
+		PreviewDependencies:         deps,
 		LegacyService:               app.LegacyService,
 		DeploymentAlertDelayMinutes: app.Spec.DeploymentAlertDelayMinutes,
 		SlackChannel:                app.Spec.SlackChannel,
@@ -5623,7 +5678,8 @@ func appToDetailDTO(app *domain.App, envs []*domain.AppEnvironment) AppDetailDTO
 		CD:                  CDConfigDTO{ReleaseValidationManaged: &app.Spec.CD.ReleaseValidationManaged, ReleaseValidationMode: &app.Spec.CD.ReleaseValidationMode, PromotionSources: promotionSources, ReleaseValidationEnvironment: &app.Spec.CD.ReleaseValidationEnvironment, Managed: app.Spec.CD.Managed, AutoPromote: app.Spec.CD.AutoPromote, ImagesConfigured: app.Spec.CD.ImagesConfigured, Verification: app.Spec.CD.Verification},
 		Images:              appImageBindingsToDTO(app.Spec.Images),
 		DeliveryMode:        string(app.Spec.DeliveryMode),
-		PreviewsEnabled:     app.Spec.PreviewsEnabled,
+		PreviewsEnabled:     app.Spec.CanPreview(),
+		PreviewStorage:      app.Spec.PreviewStorage,
 	}
 }
 
@@ -6003,6 +6059,11 @@ func pruneRemovedComponentEnvState(spec *domain.AppSpec) {
 	for _, c := range spec.Components {
 		live[c.Name] = true
 	}
+	for name := range spec.PreviewStorage {
+		if !live[name] {
+			delete(spec.PreviewStorage, name)
+		}
+	}
 	for envName, ov := range spec.EnvironmentDefaults {
 		for name := range ov.ComponentValues {
 			if !live[name] {
@@ -6174,6 +6235,7 @@ func appPreviewToDTO(env *domain.AppEnvironment) AppPreviewSummaryDTO {
 		urls = []string{}
 	}
 	dto := AppPreviewSummaryDTO{
+		Lease:       env.PreviewLease,
 		Name:        env.EnvName,
 		AppName:     env.AppName,
 		Project:     env.ProjectName,

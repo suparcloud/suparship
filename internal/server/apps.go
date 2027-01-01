@@ -1,6 +1,9 @@
 package server
 
-import "github.com/suparcloud/suparship/internal/domain"
+import (
+	"github.com/suparcloud/suparship/internal/domain"
+	"github.com/suparcloud/suparship/internal/rbac"
+)
 
 // This file defines app-oriented API DTOs. Routes and handlers that serve
 // these types are registered in rbac.go via appHandler. Legacy service-oriented
@@ -216,15 +219,17 @@ type AppSummaryDTO struct {
 // component topology, template reference, curated values, and secret refs.
 // Secret values are never included; only reference strings are returned.
 type AppDetailDTO struct {
-	LegacyService               bool              `json:"legacyService,omitempty"`
-	DeploymentAlertDelayMinutes int               `json:"deploymentAlertDelayMinutes,omitempty"`
-	SlackChannel                string            `json:"slackChannel,omitempty"`
-	GitHubRepository            string            `json:"githubRepository,omitempty"`
-	Name                        string            `json:"name"`
-	Project                     string            `json:"project"`
-	DisplayName                 string            `json:"displayName,omitempty"`
-	Description                 string            `json:"description,omitempty"`
-	Template                    AppTemplateRefDTO `json:"template"`
+	PreviewDependencies         map[string][]domain.PreviewDependency `json:"previewDependencies,omitempty"`
+	PreviewStorage              map[string][]domain.PreviewMount      `json:"previewStorage,omitempty"`
+	LegacyService               bool                                  `json:"legacyService,omitempty"`
+	DeploymentAlertDelayMinutes int                                   `json:"deploymentAlertDelayMinutes,omitempty"`
+	SlackChannel                string                                `json:"slackChannel,omitempty"`
+	GitHubRepository            string                                `json:"githubRepository,omitempty"`
+	Name                        string                                `json:"name"`
+	Project                     string                                `json:"project"`
+	DisplayName                 string                                `json:"displayName,omitempty"`
+	Description                 string                                `json:"description,omitempty"`
+	Template                    AppTemplateRefDTO                     `json:"template"`
 	// Values holds the curated (non-secret) template input values.
 	Values     map[string]any        `json:"values"`
 	SecretRefs []AppSecretRefDTO     `json:"secretRefs"`
@@ -622,11 +627,12 @@ type updateAppResponse struct {
 // Unlike the service-scoped PreviewDTO, this type references the owning app by
 // name rather than the internal service name, and embeds a full status summary.
 type AppPreviewSummaryDTO struct {
-	PullRequest int    `json:"pullRequest,omitempty"`
-	Name        string `json:"name"`
-	AppName     string `json:"appName"`
-	Project     string `json:"project"`
-	Namespace   string `json:"namespace"`
+	Lease       *domain.PreviewLease `json:"lease,omitempty"`
+	PullRequest int                  `json:"pullRequest,omitempty"`
+	Name        string               `json:"name"`
+	AppName     string               `json:"appName"`
+	Project     string               `json:"project"`
+	Namespace   string               `json:"namespace"`
 	// BaseEnv is the stable env this preview clones (e.g. "staging"). Empty for
 	// previews created before this was tracked.
 	BaseEnv string              `json:"baseEnv,omitempty"`
@@ -642,6 +648,7 @@ type AppPreviewSummaryDTO struct {
 // AppPreviewsResponse is the JSON body for app-scoped preview list responses
 // (GET /api/v1/projects/{project}/apps/{app}/previews).
 type AppPreviewsResponse struct {
+	Policy   rbac.PreviewPolicy     `json:"policy"`
 	Project  string                 `json:"project"`
 	AppName  string                 `json:"appName"`
 	Previews []AppPreviewSummaryDTO `json:"previews"`
@@ -654,6 +661,8 @@ type AppPreviewsResponse struct {
 // or PR ref ("PR-42"). It is sanitized deterministically via
 // domain.SanitizePreviewName before validation and storage.
 type CreateAppPreviewRequest struct {
+	Services []string `json:"services,omitempty"`
+	Duration string   `json:"duration,omitempty"`
 	// PullRequest optionally links this preview to a GitHub PR in the configured repository.
 	PullRequest int    `json:"pullRequest,omitempty"`
 	Name        string `json:"name"`

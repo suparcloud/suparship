@@ -1,0 +1,84 @@
+# Install on the default branch. Never run PR code in this privileged job.
+name: SuparShip preview
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [closed]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: preview-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == '/preview' || startsWith(github.event.comment.body, '/preview ')))
+    runs-on: ubuntu-latest
+    env:
+      PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+      COMMAND: ${{ github.event.comment.body }}
+      DEFAULT_SERVICE: ${{ vars.SUPARSHIP_SERVICE }}
+    steps:
+      - name: Authorize command and resolve current head
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          permission=$(gh api "$repo/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|write|maintain) ;;
+            *) echo "Write access required"; exit 1 ;;
+          esac
+          if [[ "$COMMAND" == '/preview destroy' ]]; then exit 0; fi
+          sha=$(gh api "$repo/pulls/$PR" | jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.state == "open" and .head.repo.full_name == $repo)
+            | .head.sha | select(test("^[0-9a-f]{40}$"))')
+          echo "IMAGE_TAG=$sha" >> "$GITHUB_ENV"
+      - name: Manage preview
+        env:
+          URL: ${{ vars.SUPARSHIP_PREVIEW_URL }}
+          TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
+        run: |
+          set -euo pipefail
+          url="${URL:?}"
+          auth="Authorization: Bearer ${TOKEN:?}"
+          post() {
+            curl --fail-with-body -sS -H "$auth" -H 'Content-Type: application/json' -d "$2" "$1"
+          }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target || "$COMMAND" == '/preview destroy' ]]; then
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$auth" "$url/pr-$PR")
+            case "$code" in 200|204|404) exit 0 ;; *) echo "Delete failed ($code)"; exit 1 ;; esac
+          fi
+          [[ "$COMMAND" != *$'\n'* ]] || { echo "Invalid preview command"; exit 1; }
+          read -ra args <<< "$COMMAND"
+          [[ "${args[0]}" == /preview ]] || { echo "Invalid preview command"; exit 1; }
+          duration=""
+          if [[ "${args[1]:-}" == extend ]]; then
+            [[ ${#args[@]} -le 3 ]] || { echo "Invalid preview command"; exit 1; }
+            duration=${args[2]:-}
+            [[ -z "$duration" || "$duration" =~ ^[1-9][0-9]*h$ ]] || { echo "Invalid preview command"; exit 1; }
+            post "$url/pr-$PR/extend" "$(jq -nc --arg duration "$duration" '{duration:$duration}')"
+            exit 0
+          fi
+          services=()
+          for arg in "${args[@]:1}"; do
+            if [[ "$arg" =~ ^(--duration=)?([1-9][0-9]*h)$ ]]; then
+              [[ -z "$duration" ]] || { echo "Invalid preview command"; exit 1; }
+              duration=${BASH_REMATCH[2]}
+            elif [[ "$arg" =~ ^[a-z][a-z0-9-]*$ ]]; then
+              services+=("$arg")
+            else
+              echo 'Expected /preview [service ...] [--duration=96h]'; exit 1
+            fi
+          done
+          if (( ${#services[@]} == 0 )); then services=("${DEFAULT_SERVICE:-all}"); fi
+          payload=$(jq -nc --argjson pr "$PR" --arg tag "${IMAGE_TAG:?}" --arg d "$duration" \
+            --args '{name:("pr-"+($pr|tostring)),pullRequest:$pr,imageTag:$tag,duration:$d}
+              + (if $ARGS.positional==["all"] then {} else {services:$ARGS.positional} end)' "${services[@]}")
+          post "$url" "$payload"

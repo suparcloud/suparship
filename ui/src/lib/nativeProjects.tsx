@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { ApiError, readV2 } from "./api";
 
 export interface NativeService {
+  previewEnabled?: boolean;
   id: string;
   name: string;
   kind: string;

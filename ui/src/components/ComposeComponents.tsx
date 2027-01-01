@@ -287,7 +287,7 @@ export function ComposeComponents({
   environments,
   initialEnv,
   appRef,
-  focusedIndex,
+  focusedIndex, definitionOnly = false,
   projectName,secretDraft,
   service = false,
   wizard=false, startWithValues = false,
@@ -296,6 +296,7 @@ export function ComposeComponents({
   service?: boolean;
   wizard?: boolean; startWithValues?: boolean;
   focusedIndex?: number | null;
+  definitionOnly?: boolean;
   templates: TemplateSummary[];
   components: ComponentDraft[];
   onChange: React.Dispatch<React.SetStateAction<ComponentDraft[]>>;
@@ -378,6 +379,7 @@ export function ComposeComponents({
   const templateKey = components.map((c) => c.template).join(",");
   const envKey = envs.join(",");
   useEffect(() => {
+    if (definitionOnly) return;
     for (const name of new Set(components.map((c) => c.template).filter(Boolean))) {
       // Env-agnostic chart base — one per template, for the effective reference.
       if (!fetchedChart.current.has(name)) {
@@ -558,7 +560,7 @@ export function ComposeComponents({
       {/* Canvas-wide env context — one selector for EVERY component below, so
           rows can't silently sit on different envs. Dots mark envs that carry
           any component's override. */}
-      {envs.length > 1 && (
+      {!definitionOnly && envs.length > 1 && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-gray-600">Environment</span>
           {envs.map((e) => {
@@ -586,7 +588,7 @@ export function ComposeComponents({
           </span>
         </div>
       )}
-      {components.map((c, i) => (
+      {components.map((c, i) => definitionOnly && focusedIndex !== i ? null : (
         <div
           key={i}
           hidden={focusedIndex != null && focusedIndex !== i}
@@ -618,9 +620,11 @@ export function ComposeComponents({
               </label>
               <select
                 className={inputCls}
+                aria-label={definitionOnly ? "Template" : undefined}
                 value={c.template}
                 onChange={(e) => onTemplateChange(i, e.target.value)}
               >
+                {definitionOnly && !templates.some(t=>t.name===c.template) && <option value={c.template}>{c.template}</option>}
                 {templates.map((t) => (
                   <option key={t.name} value={t.name}>
                     {t.title}
@@ -674,7 +678,7 @@ export function ComposeComponents({
               highlighted and only the diff is saved as that env's component overlay.
               Same surface as the app-detail per-component card. On-demand
               (collapsed) so adding several components isn't cluttered. */}
-          {(() => {
+          {!definitionOnly && (() => {
             const env = canvasEnv;
             const base = seedBaseFor(c, env);
             const hasOverride = Object.values(c.envValues).some(
@@ -1025,7 +1029,7 @@ export function ComposeComponents({
             {/* Preview inclusion: when the app creates a preview (PR) env, only
                 components with this on are rendered into it. Defaults by type
                 (web/worker on; stateful + job/cron off). */}
-            <div className="mt-3">
+            {!definitionOnly && <div className="mt-3">
               <label className="flex items-center gap-2 text-sm text-gray-700">
                 <input
                   type="checkbox"
@@ -1041,7 +1045,7 @@ export function ComposeComponents({
                 Rendered into ephemeral PR preview envs when on. Defaults:
                 web/worker on; databases and one-shot job/cron off.
               </p>
-            </div>
+            </div>}
 
             <div className="mt-3">
               <label className="flex items-center gap-2 text-sm text-gray-700">

@@ -69,11 +69,8 @@ type PreviewResult struct {
 // CreatePreview is the end-to-end preview creation pipeline. It is a pure
 // function with no I/O; the caller is responsible for persistence.
 //
-// Previews are an app-level concept: a preview clones the app's base env and is
-// gated solely by the app's PreviewsEnabled opt-in — there is no per-component
-// preview gate. A preview renders exactly what the base env renders (the same
-// components, with the same enabled flags), so apps that deploy via a chart /
-// raw values without enumerated components preview correctly too.
+// The project opt-out and service settings determine preview eligibility.
+// A standalone chart without components represents one implicit service.
 //
 // Steps:
 //  1. Validate that app is non-nil and previewName is non-empty.
@@ -94,7 +91,7 @@ func CreatePreview(req PreviewRequest) (*PreviewResult, error) {
 		return nil, fmt.Errorf("preview name must not be empty")
 	}
 
-	if !req.App.Spec.PreviewsEnabled {
+	if !req.App.Spec.CanPreview() {
 		return nil, fmt.Errorf("app %q has previews disabled", req.App.Name)
 	}
 

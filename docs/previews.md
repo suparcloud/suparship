@@ -41,15 +41,21 @@ config, and secrets. You layer small, app-wide preview overrides on top — you 
 not hand-configure each PR. The bias is toward a sensible default over a
 per-preview knob.
 
+## Preview storage
+
+Configure [empty volumes, isolated directories or shared network storage](preview-storage.md) once in the PVC service’s settings. Storage selection is fixed for each new preview lease.
+
 ## Opting in
 
-An app supports previews when **`AppSpec.PreviewsEnabled`** is true (the default
-for new apps). Previews are an **app-level** concept: the preview mirrors exactly
-what the base env deploys — there is no per-component preview gate — so worker-only
-apps (e.g. a LiveKit agent) and apps that deploy via a chart / raw values without
-enumerated components preview fine. Toggle it on **Overview → Previews enabled**,
-or via the app update API (`previewsEnabled: true|false`). When disabled, the
-**Preview** button is greyed out and the create API returns `422`.
+Project administrators can change **Configure Service → Settings → Enable previews for this service**.
+Web services and workers default to enabled. Jobs, cron jobs and stateful services default to disabled.
+A standalone chart has one service. The project offers creation when at least one service is eligible.
+The selection controls new deployments. Existing environments keep their leases and can still be removed.
+
+A project previously disabled with the legacy `previewsEnabled` flag stays disabled until an administrator
+enables a service. The first opt-in keeps every sibling disabled. The service catalog reports the effective
+`previewEnabled` value. To change one service, POST `{"enabled":true}` or `{"enabled":false}` to
+`/api/v2/projects/{projectID}/services/{serviceID}/preview-settings`. No stable release is published.
 
 ## Base environment
 
@@ -168,10 +174,31 @@ DELETE /api/v2/projects/{projectId}/previews/pr-42
 Preview names are sanitised to a DNS label; raw inputs like `feature/my-branch`
 or `PR-42` are accepted and normalised.
 
+### Shared preview leases
+
+A project preview has one namespace assignment, owner and expiration time for all selected services. From **Project → Previews**, choose eligible services and set the duration in whole hours. Opening **Previews** from a service filters the same records and preselects that service. Extending or deleting affects the entire preview.
+
+Organization administrators can edit **Preview leases** alongside deployment notification settings. New previews default to 8 hours with at most 168 hours remaining. Policy changes affect new leases and extensions. Redeployments keep the original expiry. An extension adds time to the existing expiry and cannot revive an expired preview.
+
+Send a Developer-authorized POST to `/api/v2/projects/{projectID}/previews` with a body such as
+
+```json
+{"name":"pr-42","pullRequest":42,"services":["api","worker"],"imageTag":"abc123","duration":"96h"}
+```
+
+Omitting services on creation selects all eligible services. Subsequent requests preserve membership. Change the selection by deleting and recreating the preview. To renew, POST `{"duration":"24h"}` to `/api/v2/projects/{projectID}/previews/pr-42/extend`. An empty object uses the organization default. The app-scoped v1 endpoints support the same fields and extension suffix.
+
+The server checks leases every minute. Within the final hour it queues a separate GitHub reminder for linked PRs and a Slack warning when enabled. A renewal schedules another warning for the new deadline. At expiry the server requests GitOps removal and retries failed cleanup. Argo CD pruning is asynchronous. The preview disappearing from SuparShip does not confirm that all cluster resources have terminated.
+
+Existing unleased previews keep their behavior until explicitly republished with a duration or service selection. Legacy stack batch previews remain separate from project leases.
+
 ### Trigger a project preview from CI
 
+Use the [copy-ready GitHub Actions, GitLab CI and Gitea Actions workflows](../examples/previews/README.md) for on-demand previews. The following example shows automatic GitHub deployment instead.
+
+
 Open **Projects → your project → Previews → Trigger a project preview from CI**
-for the exact URL. Enable previews in delivery settings first. One request
+for the exact URL. Enable previews in Configure Service → Settings first. One request
 covers all services enabled for preview in the project.
 
 - Set `SUPARSHIP_URL` to the server origin without a trailing slash or API suffix.
@@ -230,7 +257,7 @@ DELETE /api/v1/projects/{project}/stacks/{stack}/previews/{name}
 - **Upsert**, per member — re-POSTing re-points every member at a new `imageTag`,
   so CI can call it once per PR **push**. The response is a per-app summary
   (`{app, ok, skipped, message, error}` rows).
-- **Skips** members with previews disabled (`PreviewsEnabled=false`) — a skipped
+- **Skips** members with no eligible services — a skipped
   row, not a failure — so a mixed stack previews cleanly.
 - **`imageTag` applies to every member.** This fits the monorepo case where all
   apps are built from one commit SHA. If members use different tags, omit it (each

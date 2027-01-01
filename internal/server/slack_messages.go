@@ -39,6 +39,8 @@ func slackStatus(event cdNotification) string {
 		noun = "Configuration rollout"
 	}
 	switch event.Kind {
+	case "preview-warning":
+		return "Preview expires within one hour"
 	case "configuration-requested":
 		return "🚀 Configuration update requested"
 	case "failure":

@@ -52,6 +52,7 @@ type Service struct {
 // ServiceSpec describes one chart and its configuration. Legacy chart value
 // shapes and variable selection are retained until the chart is migrated.
 type ServiceSpec struct {
+	PreviewStorage              []domain.PreviewMount                 `json:"previewStorage,omitempty"`
 	Template                    domain.AppTemplateRef                 `json:"template"`
 	Type                        domain.ComponentType                  `json:"type,omitempty"`
 	Enabled                     bool                                  `json:"enabled"`

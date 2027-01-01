@@ -1,4 +1,6 @@
 import { TargetSettings } from "../components/DeploymentPlan";
+import { PreviewStorage, storageModes } from "../components/PreviewStorage";
+import { writeV2 } from "../lib/api";
 import { ArgoLink, ArgoLinks } from "../components/ArgoLinks";
 import { ServiceResources } from "../components/ServiceResources";
 import { imageLabel } from "../lib/imageLabel";
@@ -34,6 +36,7 @@ import {
   useNativeProjects,
   legacyAppPath,
   nativeProjectPath,
+  nativeServicePath,
   type NativeProject,
   type NativeService,
 } from "../lib/nativeProjects";
@@ -98,6 +101,24 @@ export function ServiceWorkspace({
   const catalog = useNativeProjects();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [savingPreview, setSavingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  async function savePreview(enabled: boolean) {
+    setSavingPreview(true);
+    setPreviewError("");
+    try {
+      await writeV2(
+        "/projects/" + encodeURIComponent(project.id) + "/services/" +
+          encodeURIComponent(service.id) + "/preview-settings",
+        "POST", { enabled },
+      );
+      await reload();
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : "Could not save preview settings.");
+    } finally {
+      setSavingPreview(false);
+    }
+  }
   async function removeService() {
     if (!app || deleting) return;
     if (window.prompt(`Type ${service.name} to remove this service from ${project.name} in all environments. Argo CD may prune its workloads.`) !== service.name) return;
@@ -154,10 +175,15 @@ export function ServiceWorkspace({
   const mapped =
     app && (source ? !!component : (app.components ?? []).length <= 1);
   const envs = mapped ? (app.environments ?? []) : [];
+  const previewComponent = component ?? (!source ? app?.components?.[0] : undefined);
+  const previewEnabled = !!app?.previewsEnabled &&
+    (!previewComponent || (previewComponent.enabledInPreview ?? service.previewEnabled ?? !source));
   const selection = params.get("env") ?? params.get("environment");
   const env = selection ? envs.find(e => e.envName === selection) : envs[0];
   const name = env?.envName ?? "";
   const template = source ? component?.template : app?.template?.name;
+  const isPVC = template === "persistent-volume-claim";
+  const storageOwner = source || previewComponent?.name || app?.name || "";
   const version =
     app?.envTemplateVersions?.[name]?.[source ?? ""] ??
     (source ? component?.templateVersion : app?.template?.version);
@@ -174,7 +200,6 @@ export function ServiceWorkspace({
     "Logs",
     "Metrics",
     service.stateful ? "Storage" : "Networking",
-    "Settings",
   ];
   const tab =
     tabs.find((t) => t.toLowerCase() === params.get("tab")) ?? "Overview";
@@ -204,10 +229,10 @@ export function ServiceWorkspace({
     if(overview)return overview.reload();
     refresh((v) => v + 1);
   }
-  const projectTab = (section: string) =>
+  const projectTab = (section: string, environment = name) =>
     nativeProjectPath(project) +
     "?" +
-    new URLSearchParams({ tab: section, environment: name });
+    new URLSearchParams({ tab: section, environment });
   const state = env ? runtime(env, source) : undefined;
   const status = state?.status;
   const observations = env?.status.clusters;
@@ -219,6 +244,12 @@ export function ServiceWorkspace({
   // Preserve bookmarks from the former service variables tab.
   useEffect(() => {
     const oldTab = params.get("tab")?.toLowerCase();
+    if (!overview && oldTab === "settings" && env && project.canManage && env.envType !== "preview") {
+      const next = new URLSearchParams(configure("settings"));
+      next.delete("tab");
+      change(next, {replace:true});
+      return;
+    }
     if (overview || !env || (oldTab !== "variables & secrets" && oldTab !== "variables")) return;
     if (!canInspect) {
       navigate(projectTab("variables"), {replace:true});
@@ -231,6 +262,112 @@ export function ServiceWorkspace({
   const isOverview = tab === "Overview";
   const deployments = tab === "Deployments";
   if (mapped && selection && !env) return <p role="alert">Environment {selection} is unavailable. <Link className="underline" to={nativeProjectPath(project)}>Back to project</Link></p>;
+  const previewPath = nativeProjectPath(project)+"?tab=previews"+(previewEnabled && previewComponent ? "&service="+encodeURIComponent(previewComponent.name) : "");
+  function serviceSettings(name: string) {
+    const env = envs.find(e => e.envName === name);
+    if (!app || !env) return null;
+    const clusters = env.status.clusters?.length ? env.status.clusters.map(c=>c.clusterRef) : targets(app,name,org);
+    const version = app.envTemplateVersions?.[name]?.[source ?? ""] ?? component?.templateVersion ?? app.template.version;
+    const dependencies = (app.previewDependencies?.[name] ?? []).filter(d =>
+      (isPVC ? d.resource : d.service) === storageOwner);
+
+    return (
+      <section className={panel}>
+        <div className={row}>
+          <h2 className={heading}>Service details</h2>
+          <span>
+            {template} {version}
+          </span>
+        </div>
+        <p>Service ID · {service.id}</p>
+        {mapped && !isPVC && project.canManage && (
+          <div className="space-y-1 border-t border-slate-200 pt-4">
+            <label className="flex items-center gap-2 font-medium">
+              <input type="checkbox" checked={previewEnabled} disabled={savingPreview}
+                onChange={e => void savePreview(e.target.checked)} />
+              Enable previews for this service
+            </label>
+            <p className="text-sm text-slate-600">
+              {savingPreview ? "Saving…" : "Allow this service in project previews. Turning this off keeps running previews until deletion or expiry."}
+            </p>
+            {previewError && <p role="alert" className="text-red-700">{previewError}</p>}
+          </div>
+        )}
+        {app && (isPVC || dependencies.length > 0) && env.envType !== "preview" && (
+          <section className="space-y-2 border-t border-slate-200 pt-4 text-sm">
+            <h3 className="font-semibold">{isPVC ? "Used by" : "Inherited preview storage"} · {name}</h3>
+            {!dependencies.length && <p>No workload references detected in this environment.</p>}
+            {dependencies.map((d,i) => {
+              const peer = isPVC ? d.service : d.resource;
+              const target = project.services.find(s=>s.sourceComponent===peer);
+              const mode = app.previewStorage?.[d.resource]?.[0]?.mode;
+              return <p key={i}>
+                {target ? <Link className="text-blue-700" to={nativeServicePath(project,target)+"?tab=settings&env="+encodeURIComponent(name)}>{peer}</Link> : peer}
+                {" · "}<code>{d.mountPath || "Missing mount path"}</code>
+                {!isPVC && (" · "+(mode ? storageModes[mode] : "Disabled"))}
+              </p>;
+            })}
+          </section>
+        )}
+        {project.canManage && app && isPVC && env.envType !== "preview" && (
+          <PreviewStorage key={service.id} projectID={project.id}
+            service={storageOwner} owner={app.project+"/"+app.name}
+            saved={app.previewStorage?.[storageOwner]??[]} reload={reload} />
+        )}
+        <div className="flex flex-wrap gap-3">
+          {project.canManage && <button className={button} onClick={() => setCompare(true)}>
+            Compare environments
+          </button>}
+        </div>
+        {project.canManage && env.envType !== "preview" && org.filter(o => o.name === name && (o.clusterRefs?.length ?? 0) > 1).map(o =>
+          <TargetSettings key={name} app={app} env={o} reload={reload} />
+        )}
+        <details className="border-t border-slate-200 pt-4">
+          <summary className="cursor-pointer font-semibold">
+            Delivery &amp; clusters
+          </summary>
+          <p className="mt-2">
+            {app.deliveryMode === "direct" ? "Direct" : "Pipeline"} ·{" "}
+            {name} · {clusters.join(", ") || "No targets reported"}
+          </p>
+          <Link className="text-blue-700" to={projectTab("deployments", name)}>
+            Project deployments →
+          </Link>
+        </details>
+        <details className="border-t border-slate-200 pt-4">
+          <summary className="cursor-pointer font-semibold">
+            Workload &amp; previews
+          </summary>
+          <p className="my-2">
+            {service.kind} · {service.stateful ? "Stateful" : "Stateless"}{" "}
+            · {env.namespace}
+          </p>
+          <Link className="text-blue-700" to={previewPath}>
+            Preview environments →
+          </Link>
+        </details>
+        <details className="border-t border-slate-200 pt-4">
+          <summary className="cursor-pointer font-semibold">
+            Notifications &amp; change reviews
+          </summary>
+          <p className="my-2">
+            Delivery notifications are managed in project settings.
+          </p>
+          <Link className="text-blue-700" to={nativeServicePath(project,service)+"?"+new URLSearchParams({tab:"change reviews",env:name})}>
+            View change reviews →
+          </Link>
+        </details>
+        <Link className="block text-blue-700" to={projectTab("settings", name)}>
+          Project settings →
+        </Link>
+        {project.canManage && <div className="flex items-center justify-between border-t border-red-100 pt-4">
+          <h3 className="font-semibold text-red-700">Danger zone</h3>
+          {deleteButton}
+          {deleteError && <p role="alert">{deleteError}</p>}
+        </div>}
+      </section>
+    );
+  }
   const editors = project.canManage && app && env && <>
           {canInspect && (
             <ComponentDraftWorkspace data={app} onSaved={reload}>
@@ -238,6 +375,7 @@ export function ServiceWorkspace({
                 <ComponentsTable
                   projectName={project.name}
                   serviceScope={{
+                    settings: serviceSettings,
                     component: editorTarget!,
                     title: service.name,
                     clusters: (environment) => {
@@ -272,9 +410,10 @@ export function ServiceWorkspace({
                 description="Edit service defaults and environment overrides."
                 onClose={() => choose(tab, name, true)}
               >
-                {project.canManage && <button className={button} onClick={() => setCompare(true)}>
-                  Compare environments
-                </button>}
+                <details open={params.get("section")==="settings"} className="mb-4">
+                  <summary className="cursor-pointer font-semibold">Settings</summary>
+                  {serviceSettings(name)}
+                </details>
                 <AppValuesEditor
                   identity={{project: project.name, service: service.name}}
                   data={app}
@@ -360,7 +499,6 @@ export function ServiceWorkspace({
           )}
         </div>
       </header>
-      {deleteError && <p role="alert" className="text-red-700">{deleteError}</p>}
       <nav
         aria-label="Service sections"
         className="flex flex-wrap gap-x-6 border-b border-slate-200"
@@ -726,95 +864,13 @@ export function ServiceWorkspace({
             </section>
           )}
           {editors}
-          {tab === "Settings" && (
-            <section className={panel}>
-              <div className={row}>
-                <h2 className={heading}>Service details</h2>
-                <span>
-                  {template} {version}
-                </span>
-              </div>
-              <p>Service ID · {service.id}</p>
-              <div className="flex flex-wrap gap-3">
-                {project.canManage && env.envType !== "preview" && (
-                  <Link to={configure("settings")} className={primary}>
-                    Edit service settings
-                  </Link>
-                )}
-                {project.canManage && <button className={button} onClick={() => setCompare(true)}>
-                  Compare environments
-                </button>}
-              </div>
-              {project.canManage && env.envType !== "preview" && org.filter(o => o.name === name && (o.clusterRefs?.length ?? 0) > 1).map(o =>
-                <TargetSettings key={name} app={app} env={o} reload={reload} />
-              )}
-              <details className="border-t border-slate-200 pt-4">
-                <summary className="cursor-pointer font-semibold">
-                  Delivery &amp; clusters
-                </summary>
-                <p className="mt-2">
-                  {app.deliveryMode === "direct" ? "Direct" : "Pipeline"} ·{" "}
-                  {name} · {clusters.join(", ") || "No targets reported"}
-                </p>
-                <Link className="text-blue-700" to={projectTab("deployments")}>
-                  Project deployments →
-                </Link>
-              </details>
-              <details className="border-t border-slate-200 pt-4">
-                <summary className="cursor-pointer font-semibold">
-                  Workload &amp; previews
-                </summary>
-                <p className="my-2">
-                  {service.kind} · {service.stateful ? "Stateful" : "Stateless"}{" "}
-                  · {env.namespace}
-                </p>
-                <Link className="text-blue-700" to={projectTab("previews")}>
-                  Preview environments →
-                </Link>
-              </details>
-              <details className="border-t border-slate-200 pt-4">
-                <summary className="cursor-pointer font-semibold">
-                  Image tracking
-                </summary>
-                <p className="my-2 font-mono text-xs">
-                  {state?.image || state?.tag || "No image reported"}
-                </p>
-                <button
-                  className="text-blue-700"
-                  onClick={() => choose("Deployments")}
-                >
-                  View deployments →
-                </button>
-              </details>
-              <details className="border-t border-slate-200 pt-4">
-                <summary className="cursor-pointer font-semibold">
-                  Notifications &amp; change reviews
-                </summary>
-                <p className="my-2">
-                  Delivery notifications are managed in project settings.
-                </p>
-                <button
-                  className="text-blue-700"
-                  onClick={() => choose("Change reviews")}
-                >
-                  View change reviews →
-                </button>
-              </details>
-              <Link className="block text-blue-700" to={projectTab("settings")}>
-                Project settings →
-              </Link>
-              {project.canManage && <div className="flex items-center justify-between border-t border-red-100 pt-4">
-                <h3 className="font-semibold text-red-700">Danger zone</h3>
-                {deleteButton}
-              </div>}
-            </section>
-          )}
+          {!project.canManage && isOverview && serviceSettings(name)}
         </>
       )}
       {legacy && (
         <footer className="flex flex-wrap gap-4 text-sm text-blue-700">
           <span className="text-slate-500">Project tools</span>
-          <Link to={projectTab("previews")}>Previews</Link>
+          <Link to={previewPath}>{previewEnabled ? "Previews for "+service.name : "Previews"}</Link>
         </footer>
       )}
     </div>

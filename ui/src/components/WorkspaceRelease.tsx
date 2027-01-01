@@ -1,10 +1,13 @@
 import { ReleaseTargets } from "./ReleaseTargets";
 import { AppDetail } from "../pages/AppDetail";
-import type { AppDetail as Details } from "../types";
+import type { AppDetail as Details, AppEnvironmentSummary } from "../types";
 
 export type ReleaseContext = {
   projectId: string;
   previewsOnly?: boolean;
+  previews?: AppEnvironmentSummary[];
+  previewService?: string;
+  previewPolicy?: {defaultHours:number;maxHours:number};
   app: Details;
   environment?: string;
   onChanged: () => void;

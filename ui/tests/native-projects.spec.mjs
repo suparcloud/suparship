@@ -1317,3 +1317,185 @@ test("SSO callback restores the service once in the same tab", async ({page}) =>
   await page.goto(baseURL+"/");
   await expect(page.locator("main a.pw-card")).toHaveCount(2);
 });
+
+test("service view renews the shared preview and offers project CI workflows", async ({page})=>{
+  await mock(page);
+  const path="/api/v2/projects/"+projectID+"/previews";
+  const lease={owner:"bob",services:["api","worker"],expiresAt:new Date(Date.now()+1800000).toISOString()};
+  let extension;
+  await page.route("**"+path+"**",route=>{
+    if(route.request().method()==="POST"){
+      expect(new URL(route.request().url()).pathname).toBe(path+"/pr-42/extend");
+      extension=route.request().postDataJSON();
+      lease.expiresAt=new Date(Date.now()+24*3600000).toISOString();
+      return route.fulfill({json:{lease}});
+    }
+    return route.fulfill({json:{policy:{defaultHours:4,maxHours:96},previews:[
+      {...environment,name:"pr-42",lease},
+      {...environment,name:"pr-43",lease:{...lease,services:["worker"]}},
+    ]}});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"?tab=previews&service=api");
+  const main=page.locator("main");
+  await expect(main.getByText("pr-43",{exact:true})).toHaveCount(0);
+  const row=main.locator("article").filter({hasText:"pr-42"});
+  await expect(row.getByText("worker",{exact:true})).toBeVisible();
+  await expect(row.getByText(/0h 30m left/)).toBeVisible();
+  await row.getByText("Extend lease").click();
+  await expect(row.getByLabel("Hours to add")).toHaveValue("4");
+  await row.getByLabel("Hours to add").fill("24");
+  await row.getByText("Extend all services").click();
+  await expect(row.getByText(/24h 0m left/)).toBeVisible();
+  expect(extension).toEqual({duration:"24h"});
+  await main.getByText("Trigger a project preview from CI").click();
+  for(const [provider,trigger] of [["GitHub Actions","issue_comment"],["GitLab CI","merge_request_event"],["Gitea Actions","workflow_dispatch"]]){
+    await main.getByRole("button",{name:provider}).click();
+    await expect(main.locator("pre").last()).toContainText(trigger);
+  }
+});
+
+test("service settings save preview storage separately from stable releases", async ({page})=>{
+  const {writes}=await mock(page);
+  let saved;
+  await page.route("**/projects/demo/apps/shipnotes",r=>r.fulfill({json:{app:{
+    ...app,components:[app.components[0],{...app.components[1],template:"persistent-volume-claim"}],
+    previewDependencies:{staging:[{resource:"worker",service:"api",claim:"worker",name:"uploads",mountPath:"/uploads"}]},
+    previewStorage:{worker:saved?.mounts??[]},
+  }}}));
+  await page.route("**/api/v2/projects/"+projectID+"/preview-storage",route=>{
+    saved=route.request().postDataJSON();
+    return route.fulfill({json:saved});
+  });
+  await page.goto("http://127.0.0.1:5188/projects/"+projectID+"/services/"+apiID+"?tab=settings");
+  await expect(page.getByText(/Inherited preview storage/)).toBeVisible();
+  await expect(page.getByText("/uploads",{exact:true})).toBeVisible();
+  await page.locator("section").filter({hasText:"Inherited preview storage"}).last().getByRole("link",{name:"worker",exact:true}).click();
+  await expect(page.getByText(/Used by · staging/)).toBeVisible();
+  await expect(page.getByLabel("Enable previews for this service")).toHaveCount(0);
+  const form=page.locator("form").filter({hasText:"Preview storage"});
+  await form.getByLabel("Storage strategy").selectOption("isolated-directory");
+  await expect(form.getByText(/private directory/)).toBeVisible();
+  await form.getByLabel("Storage strategy").selectOption("shared-read-write");
+  await expect(form.getByText(/Every preview can change/)).toBeVisible();
+  await form.getByLabel("Storage strategy").selectOption("shared-read-only");
+  await form.getByLabel("Preview namespace").fill("demo-previews");
+  await form.getByLabel("Existing RWX claim").fill("files");
+  await form.getByRole("button",{name:"Save preview storage"}).click();
+  await expect(form.getByRole("status")).toHaveText("Saved for new previews.");
+  expect(saved).toEqual({service:"worker",mounts:[{mode:"shared-read-only",namespace:"demo-previews",claim:"files"}]});
+  expect(writes).toEqual([]);
+});
+
+test("service settings control preview eligibility", async ({page}) => {
+  await mock(page);
+  let enabled = false;
+  await page.route("**/projects/demo/apps/shipnotes", route => route.fulfill({json:{app:{
+    ...app, previewsEnabled:enabled,
+    components:app.components.map(c => ({...c, enabledInPreview:c.name==="api" && enabled})),
+  }}}));
+  await page.route("**/api/v2/projects/"+projectID+"/services/"+apiID+"/preview-settings", route => {
+    enabled = route.request().postDataJSON().enabled;
+    return route.fulfill({json:{enabled}});
+  });
+  const base = "http://127.0.0.1:5188/projects/"+projectID;
+  const main = page.locator("main");
+  await page.goto(base+"?tab=settings");
+  await main.locator("summary").filter({hasText:"Environments & delivery"}).click();
+  await expect(main.getByText("Previews enabled",{exact:true})).toHaveCount(0);
+  await page.goto(base+"?tab=previews");
+  await expect(main.getByText(/No services are enabled for previews/)).toBeVisible();
+  await page.goto(base+"/services/"+apiID);
+  const nav = page.getByLabel("Service sections");
+  await expect(nav.getByRole("button").first()).toHaveText("Overview");
+  await expect(nav.getByText(/^(Settings|Previews)$/)).toHaveCount(0);
+  await main.getByRole("link",{name:"Configure Service",exact:true}).click();
+  const drawer = page.locator(".service-inspector:visible");
+  await drawer.getByRole("button",{name:"Settings",exact:true}).click();
+  const toggle = main.getByRole("checkbox",{name:"Enable previews for this service"});
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(main.getByRole("link",{name:"Previews for api"})).toHaveAttribute("href",/tab=previews&service=api/);
+  await page.goto(base+"/services/"+apiID+"?tab=settings");
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+});
+
+test("service definition stays inline and publishes through the drawer review", async ({page})=>{
+  await mock(page);
+  const payloads=[];
+  await page.route(/shipnotes(\?async=1)?$/,route=>{
+    if(route.request().method()!=="GET") payloads.push(route.request().postDataJSON());
+    return route.fulfill({json:{app}});
+  });
+  await page.route("**/templates",route=>route.fulfill({json:{templates:[{name:"web",title:"Web",version:"1"}]}}));
+  await page.goto(projectURL);
+  await page.getByRole("button",{name:"Configure api",exact:true}).click();
+  const drawer=page.locator(".service-inspector:visible");
+  await drawer.getByRole("button",{name:"Settings",exact:true}).click();
+  await expect(drawer).toHaveCount(1);
+  await expect(drawer.getByLabel("Service name")).toHaveValue("api");
+  await expect(drawer.getByText(/Include in previews|Edit service definition|Show all services/)).toHaveCount(0);
+  await expect(drawer.getByLabel("Enable previews for this service")).toHaveCount(1);
+  const validation=drawer.getByLabel("Include in release validation");
+  await validation.uncheck();
+  page.once("dialog",dialog=>dialog.accept());
+  await drawer.getByRole("button",{name:"Discard",exact:true}).click();
+  await expect(validation).toBeChecked();
+  await validation.uncheck();
+  await drawer.getByText("Values",{exact:true}).first().click();
+  await drawer.getByRole("button",{name:"Settings",exact:true}).click();
+  await expect(validation).not.toBeChecked();
+  await drawer.getByRole("button",{name:/Review changes/}).click();
+  const review=page.getByRole("dialog",{name:"Review service changes"});
+  await expect(review).toContainText("releaseValidation");
+  expect(payloads).toEqual([]);
+  await review.getByText("Publish changes").click();
+  await expect.poll(()=>payloads.length).toBe(1);
+  expect(payloads[0].components.map(c=>[c.name,c.releaseValidationEnabled])).toEqual([["api",false],["worker",true]]);
+  expect(payloads[0].envComponentValues).toBeUndefined();
+  expect(payloads[0].componentImages).toBeUndefined();
+});
+
+test("preview form resolves shared PVCs by workload and base, retaining existing lease storage", async ({page})=>{
+  await mock(page);
+  const dep = service => ({resource:"public-uploads",service,claim:"files",name:"assets",mountPath:"/assets"});
+  await page.route("**/projects/demo/apps/shipnotes",route=>route.fulfill({json:{app:{
+    ...app,components:[...app.components.map(c=>({...c,enabledInPreview:true})),
+      {name:"public-uploads",template:"persistent-volume-claim",enabledInPreview:false}],
+    environments:[environment,{...environment,envName:"production",envType:"prod",order:2}],
+    previewDependencies:{staging:[dep("api"),dep("worker"),dep("api")],
+      production:[{...dep("api"),resource:"private-files"}]},
+    previewStorage:{"public-uploads":[{mode:"shared-read-write"}]},
+  }}}));
+  await page.route("**/api/v2/projects/*/previews",r=>r.fulfill({json:{previews:[
+    {...environment,name:"pr-42",baseEnv:"production",lease:{services:["api"],owner:"alice",
+      expiresAt:new Date(Date.now()+3600000).toISOString(),
+      storage:{api:[{...dep("api"),mode:"shared-read-only"}]}}}
+  ]}}));
+  await page.goto(projectURL+"?tab=previews");
+  const main=page.locator("main");
+  await main.getByRole("button",{name:"Create preview",exact:true}).click();
+  await expect(main.getByRole("button",{name:/Delete app|Delete service/})).toHaveCount(0);
+  const form=main.locator("form").filter({has:page.locator("#preview-name")});
+  const storage=form.getByRole("region",{name:"Storage dependencies"});
+  await expect(form.getByRole("checkbox",{name:"public-uploads"})).toHaveCount(0);
+  await expect(storage.getByRole("row")).toHaveCount(2);
+  await expect(storage).toContainText("api, worker");
+  await expect(storage).toContainText("Shared read-write");
+  await form.getByLabel("worker").uncheck();
+  await expect(storage).not.toContainText("worker");
+  await form.getByLabel("api").uncheck();
+  await expect(storage).toHaveCount(0);
+  await form.getByLabel("api").check();
+  await form.getByLabel("Preview name").fill("pr-43");
+  await form.getByLabel("Base env").selectOption("production");
+  await expect(storage).toContainText("private-files");
+  await expect(storage.getByRole("alert")).toBeVisible();
+  const create=form.getByRole("button",{name:"Create",exact:true});
+  await expect(create).toBeDisabled();
+  await form.getByLabel("Preview name").fill("PR_42");
+  await expect(storage).toContainText("Shared read-only");
+  await expect(create).toBeEnabled();
+});

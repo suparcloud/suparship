@@ -1,0 +1,45 @@
+# Copy to .gitea/workflows/suparship-preview.yml. Run from the trusted default branch.
+name: SuparShip preview
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      operation:
+        description: deploy or destroy
+        required: true
+        default: deploy
+        type: string
+      sha:
+        description: Full commit SHA of the published image (deploy only)
+        required: false
+        type: string
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request deployment or remove preview
+        shell: bash
+        env:
+          PR: ${{ inputs.pr }}
+          OPERATION: ${{ inputs.operation }}
+          SHA: ${{ inputs.sha }}
+          URL: ${{ vars.SUPARSHIP_PREVIEW_URL }}
+          TOKEN: ${{ secrets.SUPARSHIP_TOKEN }}
+        run: |
+          set -eu
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number"; exit 1; }
+          url="${URL:?}"
+          auth="Authorization: Bearer ${TOKEN:?}"
+          case "$OPERATION" in
+            deploy)
+              [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected full commit SHA"; exit 1; }
+              curl -fsS -o /dev/null -H "$auth" -H 'Content-Type: application/json' \
+                -d "{\"name\":\"pr-$PR\",\"imageTag\":\"$SHA\"}" "$url" ;;
+            destroy)
+              code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$auth" "$url/pr-$PR")
+              case "$code" in 200|204|404) ;; *) echo "Delete failed ($code)"; exit 1 ;; esac ;;
+            *) echo "Expected deploy or destroy"; exit 1 ;;
+          esac

@@ -150,6 +150,9 @@ func mutateCDOutbox(ctx context.Context, client kubernetes.Interface, mutate fun
 }
 
 func notificationKey(app *domain.App, event cdNotification) string {
+	if event.Kind == "preview-warning" {
+		return app.ProjectName + "/" + app.Name + "/warning/" + event.Environment
+	}
 	kind := "stage"
 	if event.PullRequest > 0 || strings.HasPrefix(event.Kind, "preview") {
 		kind = "preview"
@@ -514,6 +517,23 @@ func (ah *appHandler) deliverCDEntry(ctx context.Context, entry cdOutboxEntry) {
 	if err != nil {
 		ah.finishCDEntry(ctx, entry, fmt.Errorf("notification app unavailable"))
 		return
+	}
+	// A renewal or deletion can supersede a warning while a provider is down.
+	if entry.Event.Kind == "preview-warning" {
+		env, readErr := ah.appStore.GetAppEnvironment(deliveryCtx, entry.Project, entry.App, entry.Event.Environment)
+		if readErr != nil {
+			var missing *domain.NotFoundError
+			if errors.As(readErr, &missing) {
+				readErr = nil
+			}
+			ah.finishCDEntry(ctx, entry, readErr)
+			return
+		}
+		l := env.PreviewLease
+		if l == nil || !l.ExpiresAt.After(time.Now()) || l.ExpiresAt.UTC().Format(time.RFC3339Nano) != entry.Event.ContextID {
+			ah.finishCDEntry(ctx, entry, nil)
+			return
+		}
 	}
 	cfg := org.Integrations
 	var deliveryErr error

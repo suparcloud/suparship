@@ -263,7 +263,7 @@ func (rh *rbacHandler) createStackPreviewExec(ctx context.Context, project, name
 	}
 	prepStart := time.Now()
 	preps := prepMembers(members, func(a *domain.App) previewPrep {
-		if !a.Spec.PreviewsEnabled {
+		if !a.Spec.CanPreview() {
 			return previewPrep{app: a, skip: "previews disabled"}
 		}
 		inst, _, prior, existed, err := ah.prepAppPreview(ctx, a, preview, baseEnv, imageTag, baseDomain, "", ns, secure)
@@ -336,6 +336,10 @@ func (rh *rbacHandler) handleDeleteStackPreview(w http.ResponseWriter, r *http.R
 			env, err := rh.appHandler.appStore.GetAppEnvironment(ctx, project, a.Name, preview)
 			if err != nil || env.EnvType != domain.AppEnvPreview {
 				continue // app has no such preview — skip silently
+			}
+			if env.PreviewLease != nil {
+				results = append(results, errResult(a.Name, fmt.Errorf("use project previews to remove a leased preview")))
+				continue
 			}
 			// baseEnv locates the preview's gitops tree (previews/{baseEnv}/...).
 			// Fall back to the app's first stable env for records created before

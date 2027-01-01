@@ -349,7 +349,7 @@ type AppPreviewDeleter interface {
 }
 
 // DeleteAppPreview delegates to the held publisher when it implements
-// AppPreviewDeleter; otherwise it is a no-op. This lets PublisherHolder satisfy
+// AppPreviewDeleter. Keep the record retryable during publisher outages. This satisfies
 // AppPreviewDeleter without widening the GitOpsPublisher interface.
 func (h *PublisherHolder) DeleteAppPreview(ctx context.Context, projectName, previewName, appName, baseEnv string) error {
 	h.mu.RLock()
@@ -358,7 +358,7 @@ func (h *PublisherHolder) DeleteAppPreview(ctx context.Context, projectName, pre
 	if d, ok := p.(AppPreviewDeleter); ok {
 		return d.DeleteAppPreview(ctx, projectName, previewName, appName, baseEnv)
 	}
-	return nil
+	return fmt.Errorf("preview cleanup publisher unavailable")
 }
 
 // AppDriftDetector reports the gitops files of an app that differ from what
@@ -754,6 +754,18 @@ func (s *Server) StartCDNotificationLoop(ctx context.Context, interval time.Dura
 	if s.appHandler == nil || interval <= 0 {
 		return
 	}
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			s.appHandler.runPreviewLeases(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()

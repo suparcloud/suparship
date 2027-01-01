@@ -3179,6 +3179,9 @@ func (p *Publisher) publishOnePreview(ctx context.Context, repoDir string, app *
 		return err
 	}
 	app = withLayoutProject(app, native)
+	if err := p.prunePreviewClaims(repoDir, app, preview); err != nil {
+		return err
+	}
 	if app.Spec.IsComposed() {
 		return p.publishComposedPreviewFiles(ctx, repoDir, app, preview)
 	}
@@ -3256,6 +3259,14 @@ func (p *Publisher) publishPreviewFiles(repoDir string, app *domain.App, preview
 	// CD-bound images deploy the PR build even when the app's values carry a
 	// literal tag — see the same step in publishComposedPreviewFiles.
 	overlay = applyPreviewImageTag(overlay, appImageTagKeys(app.Spec.Images), preview.ImageTag)
+	service := app.Name
+	if len(app.Spec.Components) == 1 {
+		service = app.Spec.Components[0].Name
+	}
+	overlay, err = p.previewStorageValues(repoDir, app, preview, service, overlay)
+	if err != nil {
+		return err
+	}
 	pv := helmvalues.MapPlatformValuesForEnv(app, preview.PreviewName, domain.AppEnvPreview, preview.BaseDomain, preview.Namespace, "", previewOrgName, p.cfg.RoutingProfiles, nil, nil)
 	// Expose the per-PR tag as ((platform.imageTag)) for overlay/raw-values token
 	// interpolation, independent of the chart's image-mapping shape.
@@ -3455,6 +3466,10 @@ func (p *Publisher) publishComposedPreviewFiles(ctx context.Context, repoDir str
 		// would render the base env's build. Mirrors the pin step in
 		// publishComposedAppFiles; empty ImageTag inherits the base env's tag.
 		overlay = applyPreviewImageTag(overlay, componentImageTagKeys(c.Images), preview.ImageTag)
+		overlay, err = p.previewStorageValues(repoDir, app, preview, c.Name, overlay)
+		if err != nil {
+			return err
+		}
 		hvBytes, err := marshalPassthroughValues(pv, overlay, preview.EnvVars)
 		if err != nil {
 			return fmt.Errorf("marshal preview values for component %s: %w", c.Name, err)
